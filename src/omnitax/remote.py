@@ -76,11 +76,8 @@ class RemoteStore:
     def subtree(self, id: str) -> Iterator[tuple[Rec, bool]]:
         return ((from_wire(w), w[5]) for w in self.client.lines(f"{self._path}/subtree?id={quote(id, safe='')}"))
 
-    def genomes_under(self, id: str, limit: int | None = None) -> list[tuple[str, str, str]]:
-        answer = self.client.post(f"{self._path}/genomes_under", {"id": id})
-        if answer["truncated"]:
-            raise ValueError(f"too many genomes under {id} for the server to list them; translate on a local copy")
-        return [tuple(g) for g in answer["genomes"]]  # type: ignore[misc]
+    def genomes_under(self, id: str) -> Iterator[tuple[str, str, str]]:
+        return (tuple(g) for g in self.client.lines(f"{self._path}/genomes_under?id={quote(id, safe='')}"))  # type: ignore[misc]
 
     def rows(self) -> Rows:
         def part(name: str) -> Iterator[Any]:

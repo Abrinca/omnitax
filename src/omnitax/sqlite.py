@@ -250,14 +250,15 @@ class SqliteStore:
         else:  # a node in a cycle has no subtree
             yield start[id], True
 
-    def genomes_under(self, id: str, limit: int | None = None) -> list[tuple[str, str, str]]:
+    def genomes_under(self, id: str) -> Iterator[tuple[str, str, str]]:
         if not (start := self.nodes([id])) or not (span := self._span(start[id].id)):
-            return []
+            return
         sql = (
             "SELECT g.accession, g.node, g.source FROM node n INDEXED BY node_by_lft CROSS JOIN genome g INDEXED BY genome_by_node ON g.taxonomy = n.taxonomy AND g.node = n.id "
-            "WHERE n.taxonomy = ? AND n.lft BETWEEN ? AND ?" + (f" LIMIT {limit + 1}" if limit is not None else "")
+            "WHERE n.taxonomy = ? AND n.lft BETWEEN ? AND ?"
         )
-        return [(accession, node, self._source_label[source]) for accession, node, source in self._db.execute(sql, (self.id, *span))]
+        for accession, node, source in self._db.execute(sql, (self.id, *span)):
+            yield accession, node, self._source_label[source]
 
     # -- search -------------------------------------------------------------
 

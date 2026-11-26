@@ -57,8 +57,8 @@ class TestEndpoints:
         assert self._post(client, "search", {"text": "escherichia", "rank": "genus"})["hits"][0][0] == "561"
 
     def test_genomes(self, client) -> None:
-        linked = self._post(client, "genomes_under", {"id": "561"}, "ncbi:linked")
-        assert sorted(linked["genomes"]) == [["GCA_000000001.1", "562", "gtdb:232"], ["GCA_000000003.1", "561", "gtdb:232"], ["GCA_000000005.1", "562", "gtdb:232"], ["GCF_000000002.1", "564", "gtdb:232"], ["GCF_000005845.2", "83333", "gtdb:232"]]
+        linked = [json.loads(line) for line in client.get("/ncbi:linked/genomes_under", params={"id": "561"}).text.splitlines()]
+        assert sorted(linked) == [["GCA_000000001.1", "562", "gtdb:232"], ["GCA_000000003.1", "561", "gtdb:232"], ["GCA_000000005.1", "562", "gtdb:232"], ["GCF_000000002.1", "564", "gtdb:232"], ["GCF_000005845.2", "83333", "gtdb:232"]]
         genomes = self._post(client, "genomes", {"bases": ["GCF_000005845", "x"]}, "ncbi:linked")["genomes"]
         assert genomes == {"GCF_000005845": [["GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655", "gtdb:232"]]}  # all versions and sources, with the organism
 
@@ -102,7 +102,6 @@ class TestEndpoints:
             ("search", {"text": "a", "match": "regex"}, 400),
             ("genomes", {"bases": "x"}, 400),
             ("ancestors", {"ids": ["1"], "attrs": "no"}, 400),
-            ("genomes_under", {}, 400),
         ],
     )
     def test_bad_requests(self, client, path, body, status) -> None:
@@ -121,10 +120,8 @@ class TestEndpoints:
         assert client.get("/nope").status_code == 404 and "error" in client.get("/nope").json()
         assert client.get("/ncbi/nodes").status_code == 405
 
-    def test_genomes_under_is_capped(self, client, monkeypatch) -> None:
-        monkeypatch.setattr(server, "MAX_GENOMES", 2)
-        answer = client.post("/ncbi:linked/genomes_under", json={"id": "1"}).json()
-        assert len(answer["genomes"]) == 2 and answer["truncated"] is True
+    def test_genomes_under_needs_an_id(self, client) -> None:
+        assert client.get("/ncbi:linked/genomes_under").status_code == 400
 
     def test_rows_stream_as_ndjson(self, client) -> None:
         lines = client.get("/ncbi:current/rows/nodes").text.splitlines()
@@ -214,11 +211,12 @@ class TestRemoteStore:
         assert tax["562"].lineage()[-1].attrs["genetic_code"] == 11 and bodies[-1]["attrs"] is True
         assert tax.consensus(["999"], formal=True).id == "561"  # the lift reads attrs
 
-    def test_too_many_genomes_for_the_server_to_list(self, ncbi_file, monkeypatch) -> None:
-        monkeypatch.setattr(server, "MAX_GENOMES", 1)
+    def test_genomes_under_streams_without_a_cap_and_translate_works_remotely(self, ncbi_file) -> None:
         linked = api._wrap(RemoteStore(client_for_app(create_app(ncbi_file)), "ncbi:linked"))
-        with pytest.raises(ValueError, match="too many genomes"):
-            linked.translate("1", linked)
+        local = omnitax.open(ncbi_file, "ncbi:linked")
+        assert sorted(linked.store.genomes_under("1")) == sorted(local.store.genomes_under("1")) and len(list(local.store.genomes_under("1"))) > 1
+        remote, here = linked.translate("1", linked, details=True), local.translate("1", local, details=True)
+        assert (remote.taxon.id, remote.support, remote.total, [(t.id, w) for t, w in remote.votes]) == (here.taxon.id, here.support, here.total, [(t.id, w) for t, w in here.votes])
 
     def test_a_server_error_is_a_client_error(self, ncbi_file) -> None:
         from omnitax.client import ClientError

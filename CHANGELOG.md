@@ -69,6 +69,12 @@ schema 1 file) is replaced and files must be rebuilt.
 - A file of a URL is recorded under its URL also when it was found in the `--cache-dir` (with its `path`).
 - Names that tie are ordered by node id numerically when it is digits (`9` before `10`) in every store; `annotate` prefixes an added column that clashes with an input header (`omnitax_id`, or `--prefix`) and its summary reads `4 rows, 2 resolved, 1 ids not found, 1 ambiguous`.
 - `headers=` on `Client` and `omnitax.connect`, and a repeatable `--header "Name: value"` on the commands that talk to a server: sent with every request (streams and retries too), replacing a default of the same name (`User-Agent`); the values are never logged or shown in errors.
+- Faster `translate` of large clades (d__Bacteria of GTDB 232 to NCBI: 10.1 s to 6.9 s, peak memory 760 MB to 440 MB): accessions are matched in batches
+  keeping only the node, a lone link skips the sort, exclusions are checked per node, a Placement reuses the fetched lineages.
+- `genomes_under` is streamed (`GET /{taxonomy}/genomes_under?id=`, NDJSON; API version 2): remote `translate` works at any size, the 500 000
+  cap and its `truncated` error are gone.
+- `Placement.support`, `total` and the vote weights are rounded to 12 significant digits (no more `187784.99999999988`).
+- Documented: genome links may carry merged taxids (moved to the current node) or deleted ones (dropped).
 - `omnitax annotate`: appends id, name, rank, lineage, `lineage_string` or a rank (`genus`) of the taxa a column of a table names (by
   id, exact name or genome accession), a batch of rows at a time; `omnitax.annotate.annotate`; `Taxonomy.lookup` and the store
   primitive `by_name` (`POST /{taxonomy}/by_name`): exact names for many texts at once.

@@ -16,7 +16,7 @@ from types import MappingProxyType
 from typing import NamedTuple, Protocol
 
 #: Version of the HTTP API of :mod:`omnitax.server`; :class:`~omnitax.remote.RemoteStore` refuses another.
-API_VERSION = 1
+API_VERSION = 2
 
 #: Longest alias chain (merged ids merged again) and longest lineage the stores follow.
 MAX_ALIAS_HOPS = 100
@@ -193,20 +193,19 @@ class Rows(NamedTuple):
     meta: Mapping[str, object] = EMPTY
 
 
-_SOURCE_PREFIX = re.compile(r"^(RS|GB)_")
-_VERSION = re.compile(r"\.(\d+)$")
 
 
 def genome_key(accession: str) -> str:
     """The key stores keep a genome under: the accession in upper case, without the ``RS_`` or
     ``GB_`` that GTDB puts in front (``RS_GCF_000005845.2`` is ``GCF_000005845.2``).  The version stays."""
-    return _SOURCE_PREFIX.sub("", accession.strip().upper())
+    key = accession.strip().upper()
+    return key[3:] if key[:3] in ("RS_", "GB_") else key
 
 
 def split_accession(key: str) -> tuple[str, str]:
     """``("GCF_000005845", "2")``; the version is ``""`` when there is none."""
-    match = _VERSION.search(key)
-    return (key[: match.start()], match[1]) if match else (key, "")
+    base, dot, version = key.rpartition(".")
+    return (base, version) if dot and version.isascii() and version.isdigit() else (key, "")
 
 
 def _other_database(base: str) -> str:
@@ -237,6 +236,8 @@ def match_genome(accession: str, stored: Mapping[str, Sequence[GenomeRow]], gca_
     key = genome_key(accession)
     base, version = split_accession(key)
     rank = {s: i for i, s in enumerate(sources)}
+    if not gca_gcf and len(only := stored.get(base, ())) == 1:  # the common case, and the same answer: one link is the match if its source is wanted
+        return list(only) if not rank or only[0].source in rank else []
     found = sorted((g for b in ({base, _other_database(base)} if gca_gcf else {base}) for g in stored.get(b, ()) if not rank or g.source in rank), key=lambda g: (g.accession, rank.get(g.source, 0)))
     if (same := [g for g in found if g.accession == key]) or (version and (same := [g for g in found if split_accession(g.accession)[1] == version])):
         found = same
@@ -297,8 +298,8 @@ class Store(Protocol):
         """The links of each versionless accession (see :func:`genome_bases`): every version, every source."""
         ...
 
-    def genomes_under(self, id: str, limit: int | None = None) -> list[tuple[str, str, str]]:
-        """``(accession, node id, source)`` of the links at ``id`` and everything below; ``limit``: stops after more than that."""
+    def genomes_under(self, id: str) -> Iterator[tuple[str, str, str]]:
+        """``(accession, node id, source)`` of the links at ``id`` and everything below, streamed (there may be millions)."""
         ...
 
     def rows(self) -> Rows:

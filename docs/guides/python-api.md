@@ -155,7 +155,7 @@ taxon: `taxon` (or `None`), `support` (the weight at or below it), `total` (the 
 `share` (`support / total`) and `votes`, every vote as `(taxon, weight)`, heaviest first.
 
 ```python
-p = gtdb.translate("g__Escherichia", ncbi, details=True)
+p = gtdb.translate("g__Escherichia", ncbi, details=True)   # support, total and the weights are rounded to 12 significant digits
 p.taxon, p.share                       # Escherichia (genus), 0.97
 [(t.name, round(w, 2)) for t, w in p.votes[:3]]    # the distribution over NCBI: multitax's translate(counts=True)
 ```
@@ -201,6 +201,13 @@ warns how many accessions the sources put on different nodes.
 
 The organism name comes from NCBI's assembly summaries and GTDB's metadata (`ncbi_organism_name`);
 `with_genomes` takes `(accession, node)` or `(accession, node, organism)`.
+
+**Links may carry old taxids.** Real NCBI assembly summaries and GTDB's metadata name taxids that NCBI has since merged
+into another node, and some that it deleted. A link of a merged id is **resolved to the current node** when the taxonomy
+is built or loaded (through a chain of merges, at most 100 steps; `omnitax.load("ncbi", assemblies=...)`,
+`with_genomes`, `save`), so `ncbi.genome("GCA_000000005.1").taxon` is the current node and you never see the old id. A link
+of a **deleted** taxid, of an unknown one, or one that sits in a cycle of merges is **dropped**, silently, as if it was not
+there (`omnitax.taxonomies(path)[...]["genomes"]` counts the links that were kept).
 
 ### Lineage strings
 

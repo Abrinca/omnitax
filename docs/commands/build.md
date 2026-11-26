@@ -56,6 +56,10 @@ NCBI's assembly summaries name its taxid. Two modifiers of `ncbi` add them as ge
   downloads of about 100 MB; `--file gtdb-links=PATH` for local copies). It is much smaller than the
   assembly summaries, and it covers exactly the genomes GTDB knows.
 
+Genome links often carry **old taxids**: real assembly summaries and GTDB metadata name taxids that NCBI has merged into
+others (and a few it deleted). The build moves such a link to the node the id was merged into (through chains of merges) and
+**drops** links of deleted or unknown taxids, so every stored link points at a node of the taxonomy.
+
 Both can be combined (`ncbi+assemblies+gtdb:232`). The two *sources* overlap and may disagree (GTDB's taxids
 are a snapshot of the release): every link is kept with its source (`ncbi-assemblies`, `gtdb:232`), nothing is dropped,
 and the build reports how many accessions the sources put on different nodes. Which source decides is a choice at query

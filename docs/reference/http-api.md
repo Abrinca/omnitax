@@ -26,7 +26,7 @@ curl --unix-socket "$XDG_RUNTIME_DIR/omnitax.sock" http://localhost/ncbi/nodes -
 | `POST /{taxonomy}/by_name` | the nodes that many names name exactly |
 | `POST /{taxonomy}/search` | exact, prefix and fuzzy name search |
 | `POST /{taxonomy}/genomes` | the genomes of accession numbers, all versions |
-| `POST /{taxonomy}/genomes_under` | the genomes at and below a node |
+| `GET /{taxonomy}/genomes_under?id=` | the genomes at and below a node, streamed as NDJSON (not capped; `--no-export` does not refuse it) |
 | `GET /{taxonomy}/meta` | the taxonomy's metadata tables |
 | `GET /{taxonomy}/rank/{rank}` | the nodes of a rank, as NDJSON |
 | `GET /{taxonomy}/subtree?id=ID` | a node and everything below it in pre-order, as NDJSON |
@@ -37,7 +37,7 @@ string); lists hold at most `max_batch` (1000) entries.
 
 ## Taxonomies
 
-`GET /taxonomies` answers `{"api_version": 1, "max_batch": 1000, "taxonomies": [entry, ...]}`. The API
+`GET /taxonomies` answers `{"api_version": 2, "max_batch": 1000, "taxonomies": [entry, ...]}`. The API
 version is an integer that changes with the wire format; `RemoteStore` refuses a server whose version is
 not its own (strict equality). An entry has `id`,
 `label` (`kind:version`), `kind`, `version`, `sources`, `built`, `fuzzy`, `nodes`, `names`,
@@ -59,7 +59,6 @@ node, under the id you asked for.
 | `search` | `{"text": "escherichia c", "rank": null, "match": "prefix", "limit": 10, "classes": null, "within": null}` | `{"hits": [[id, parent, rank, name, attrs, matched name, name class], ...]}`: a record followed by the name that matched and its class; `within` is the id of a node: only it and what is below it is searched (an id that is no node is a `400`); best first, one hit per node, `limit` at most 100. What matches and how it is ranked is in the [Python guide](../guides/python-api.md#taxa); `within` is the id of a node (the answer is its subtree, itself included; an id that is not a node is a `400`), `classes` is a list of name classes to look in (`null`: all for `"exact"`, all but `authority` otherwise), `text` is at most 200 characters, empty text gives no hits. A `rank` or class the taxonomy does not have, and fuzzy search on a taxonomy saved without its index, are a `400` |
 | `by_name` | `{"texts": ["Homo sapiens", ...]}` | `{"hits": {text: [[id, parent, rank, name, attrs, matched name, name class], ...]}}`: for each text the nodes it names exactly (any class; compared as in `search`), each once, best first; texts that name nothing are left out. What `search` with `"match": "exact"` finds, for many texts at once |
 | `genomes` | `{"bases": ["GCF_000005845"]}` | `{"genomes": {base: [[accession, node id, organism or null, source], ...]}}`: a base is an accession without its version (upper case, no `RS_`/`GB_`), the answer lists every stored version and source of it; unknown bases are left out. Choosing among versions is the client's job (see the [design](../project/design.md#genome-links-between-taxonomies)) |
-| `genomes_under` | `{"id": "561"}` | `{"genomes": [[accession, node id, source], ...], "truncated": false}`; at most 500 000 links, more is `truncated` |
 
 `meta` answers the tables of the taxonomy (NCBI: `divisions`, `genetic_codes`; `{}` for others).
 

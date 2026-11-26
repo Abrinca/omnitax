@@ -239,9 +239,8 @@ class MemoryStore:
         for node in self._subtree_ids(id):
             yield self._nodes[node], node not in span or span[node][0] == span[node][1]
 
-    def genomes_under(self, id: str, limit: int | None = None) -> list[tuple[str, str, str]]:
-        found = [(g.accession, node, g.source) for node in self._subtree_ids(id) for g in self._genomes_by[1].get(node, ())]
-        return found if limit is None else found[: limit + 1]
+    def genomes_under(self, id: str) -> Iterator[tuple[str, str, str]]:
+        return ((g.accession, node, g.source) for node in self._subtree_ids(id) for g in self._genomes_by[1].get(node, ()))
 
     def close(self) -> None:
         pass

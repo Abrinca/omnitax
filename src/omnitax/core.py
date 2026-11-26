@@ -28,6 +28,7 @@ DEFAULT_THRESHOLD = 0.9
 #: Relative slack of weight comparisons, so that sums of fractional weights (1/3 + 1/3 + 1/3) do not
 #: turn an exact tie into a coin toss.
 EPSILON = 1e-9
+MATCH_BATCH = 20_000  # accessions whose links are fetched at a time when translating
 
 #: How ``translate`` weighs the genomes below a node.
 WEIGHTS = ("leaf", "genome")
@@ -193,6 +194,11 @@ class Taxon:
     def leaves(self) -> list[Taxon]:
         """The leaves below; this node itself when it has no children."""
         return [self.taxonomy._taxon(r) for r, leaf in self.taxonomy._subtrees([self._rec]) if leaf]
+
+
+def _tidy(weight: float) -> float:
+    """``weight`` without the noise of adding fractions (187784.99999999988 is 187785.0)."""
+    return float(f"{weight:.12g}")
 
 
 def _votes(lineages: Mapping[str, list[Rec]], weights: Mapping[str, float], skip: set[str]) -> list[tuple[list[Rec], float]]:
@@ -415,10 +421,15 @@ class Taxonomy:
 
     def _match(self, accessions: Iterable[str], gca_gcf: bool, sources: list[str], first: bool) -> dict[str, list[GenomeRow]]:
         """The links each accession stands for (:func:`~omnitax.store.match_genome`); unknown ones are left out."""
-        accessions = list(accessions)
-        stored = self.store.genomes(genome_bases(accessions, gca_gcf))
-        matches = {a: match_genome(a, stored, gca_gcf, sources, first) for a in accessions}
-        return {a: m for a, m in matches.items() if m}
+        return dict(self._matches(accessions, gca_gcf, sources, first))
+
+    def _matches(self, accessions: Iterable[str], gca_gcf: bool, sources: list[str], first: bool) -> Iterator[tuple[str, list[GenomeRow]]]:
+        """:meth:`_match` lazily, ``MATCH_BATCH`` accessions at a time, so that a million accessions never have all their links in memory."""
+        for chunk in batched(accessions, MATCH_BATCH):
+            stored = self.store.genomes(genome_bases(chunk, gca_gcf))
+            for accession in chunk:
+                if found := match_genome(accession, stored, gca_gcf, sources, first):
+                    yield accession, found
 
     def _genomes_under(self, id: str, sources: list[str]) -> dict[str, str]:
         """``{accession: node}`` of the genomes below ``id``, each by the first of ``sources`` that links it
@@ -486,7 +497,7 @@ class Taxonomy:
         :class:`Placement` (the taxon, its support, the voting weight and the votes) instead of the taxon.
         """
         weights = {_id(k): w for k, w in nodes.items()} if isinstance(nodes, Mapping) else Counter(_ids(nodes))
-        lineages = self.store.ancestors(list(weights), attrs=formal)  # only ids vote; attrs tell the informal species
+        lineages = self.store.ancestors(list(weights), attrs=formal or details)  # only ids vote; attrs tell the informal species (and fill the taxa of a Placement)
         skip = {r.id for r in self.store.nodes(_ids(exclude)).values()}
         votes = _votes(lineages, weights, skip)
         taxon = self._answer(_decide(votes, threshold, top), votes, ranks, formal)
@@ -502,11 +513,11 @@ class Taxonomy:
         return self.get(rec.id) if rec else None  # fetched again: the lineage may have come without attrs
 
     def _placement(self, taxon: Taxon | None, votes: Sequence[tuple[list[Rec], float]]) -> Placement:
+        """The evidence of an answer; the lineages of the votes came with their attributes (``details``), so no fetch.  The
+        weights are sums of fractions: rounded to 12 significant digits, which is far above their float noise."""
         support = sum(w for chain, w in votes if taxon and any(r.id == taxon.id for r in chain))
-        leaves = [chain[-1].id for chain, _ in votes]
-        taxa = dict(zip(leaves, self.many(leaves), strict=True))
-        ordered = sorted(((taxa[chain[-1].id], w) for chain, w in votes), key=lambda v: (-v[1], v[0].id))
-        return Placement(taxon, support, sum(w for _, w in votes), ordered)
+        ordered = sorted(((self._taxon(chain[-1]), _tidy(w)) for chain, w in votes), key=lambda v: (-v[1], v[0].id))
+        return Placement(taxon, _tidy(support), _tidy(sum(w for _, w in votes)), ordered)
 
     @overload
     def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool = False, gca_gcf: bool = False, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, details: Literal[False] = False) -> Taxon | None: ...
@@ -537,11 +548,12 @@ class Taxonomy:
             raise ValueError(f"weight is one of {', '.join(WEIGHTS)}")
         source = self[node]
         under = self._genomes_under(source.id, self._precedence(sources))  # accession -> the source node holding it
-        mapped = {a: m[0].node for a, m in other._match(under, gca_gcf, other._precedence(other_sources), first=True).items() if len(m) == 1}
+        mapped = {a: m[0].node for a, m in other._matches(under, gca_gcf, other._precedence(other_sources), first=True) if len(m) == 1}
         skip = {r.id for r in other.store.nodes(_ids(exclude)).values()}
-        lineages = other.store.ancestors(sorted(set(mapped.values())), attrs=formal)  # one fetch, for the exclusion and the vote
+        lineages = other.store.ancestors(sorted(set(mapped.values())), attrs=formal or details)  # one fetch, for the exclusion, the vote and the Placement
         if skip:  # genomes of excluded nodes do not vote, nor share a leaf's weight
-            mapped = {a: n for a, n in mapped.items() if not any(r.id in skip for r in lineages.get(n, ()))}
+            excluded = {n for n in set(mapped.values()) if any(r.id in skip for r in lineages.get(n, ()))}  # per node, not per genome
+            mapped = {a: n for a, n in mapped.items() if n not in excluded}
         if weight == "genome":
             counts: Counter[str] = Counter(mapped.values())
         else:

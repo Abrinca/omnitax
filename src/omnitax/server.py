@@ -49,8 +49,6 @@ MAX_BODY = 1 << 20
 MAX_BATCH = 1000
 #: Most hits of a search.
 MAX_SEARCH = 100
-#: Most genomes ``genomes_under`` answers (more is ``truncated``: translate locally instead).
-MAX_GENOMES = 500_000
 
 
 class RequestError(Exception):
@@ -187,11 +185,6 @@ def _genomes(store: SqliteStore, body: dict[str, Any]) -> Any:
     return {"genomes": store.genomes(_strings(body, "bases"))}
 
 
-def _genomes_under(store: SqliteStore, body: dict[str, Any]) -> Any:
-    found = store.genomes_under(_text(body.get("id"), "'id'"), MAX_GENOMES)
-    return {"genomes": found[:MAX_GENOMES], "truncated": len(found) > MAX_GENOMES}
-
-
 def _ndjson(items: Iterable[Any], wire: Callable[[Any], Any]) -> StreamingResponse:
     """Newline-delimited JSON, one value per line."""
 
@@ -242,6 +235,13 @@ def taxonomy_routes(catalog: Catalog) -> list[Route]:
         return _ndjson(_exported(request).subtree(id), lambda item: [*to_wire(item[0]), item[1]])
 
     @answers_errors
+    async def genomes_under(request: Request) -> StreamingResponse:
+        """``genomes_under?id=``: ``[accession, node id, source]`` of the links at and below a node, streamed at any size (``translate`` needs
+        them, so ``--no-export`` does not refuse it)."""
+        id = _text(request.query_params.get("id"), "'id'")
+        return _ndjson(catalog.store(request.path_params["taxonomy"]).genomes_under(id), list)
+
+    @answers_errors
     async def of_rank(request: Request) -> StreamingResponse:
         """``rank/{rank}``: the nodes of a rank, streamed."""
         return _ndjson(_exported(request).of_rank(request.path_params["rank"]), to_wire)
@@ -256,6 +256,7 @@ def taxonomy_routes(catalog: Catalog) -> list[Route]:
         Route("/{taxonomy}/rows/{part}", rows, methods=["GET"]),
         Route("/{taxonomy}/rank/{rank}", of_rank, methods=["GET"]),
         Route("/{taxonomy}/subtree", subtree, methods=["GET"]),
+        Route("/{taxonomy}/genomes_under", genomes_under, methods=["GET"]),
         Route("/{taxonomy}/meta", meta, methods=["GET"]),
         post("nodes", _nodes),
         post("ancestors", _ancestors),
@@ -264,7 +265,6 @@ def taxonomy_routes(catalog: Catalog) -> list[Route]:
         post("search", _search),
         post("by_name", _by_name),
         post("genomes", _genomes),
-        post("genomes_under", _genomes_under),
     ]
 
 
@@ -281,7 +281,7 @@ def _json_http_error(request: Request, error: Exception) -> JSONResponse:
 ENDPOINTS = [
     "/health",
     "/taxonomies",
-    "/{taxonomy}/{nodes,ancestors,children,names,search,by_name,genomes,genomes_under}",
+    "/{taxonomy}/{nodes,ancestors,children,names,search,by_name,genomes}",
     "/{taxonomy}/{meta,rank/RANK,subtree?id=ID,rows/{nodes,names,aliases,genomes}}",
 ]
 

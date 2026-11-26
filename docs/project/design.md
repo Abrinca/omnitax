@@ -108,7 +108,7 @@ id asked); `meta` is an attribute, not a call:
 | `names(ids)` | `{id: [(name, class)]}`, the best first |
 | `of_rank(rank)` | every `Rec` of a rank, streamed |
 | `genomes(bases)` | `{versionless accession: [GenomeRow]}`: every stored version, with node and organism |
-| `genomes_under(id, limit)` | `[(accession, node id, source)]` at and below a node |
+| `genomes_under(id)` | `(accession, node id, source)` at and below a node, an iterator (streamed: there may be millions) |
 | `rows()` | everything |
 
 A node of a taxonomy with several top nodes (GTDB, SILVA, Greengenes) hangs
@@ -132,7 +132,9 @@ genome, by default they are two.  Translation is a join on accessions.  GTDB's
 metadata files carry the NCBI taxid of each genome; rather than a second kind
 of link, these are *genomes of the NCBI taxonomy*: `gtdb_links(version)`
 yields `(accession, ncbi taxid, organism, source)`, and `load("ncbi", assemblies=links)` (or
-`ncbi.with_genomes(links)`) adds them, merged taxids resolved.  `assemblies=True`
+`ncbi.with_genomes(links)`) adds them.  Real links carry old taxids (assembly summaries and GTDB metadata name taxids that were merged
+since, and deleted ones): at build or load (`MemoryStore`, `write_taxonomy`; the same rule, tested on every store) a merged taxid moves to its current node
+(through at most `MAX_ALIAS_HOPS` merges) and a link of a deleted, unknown or cyclic one is dropped, so stored links always point at nodes.  `assemblies=True`
 streams NCBI's RefSeq and GenBank assembly summaries instead.  No special
 cross-taxonomy machinery: one table shape, one join, either direction.
 
@@ -165,7 +167,11 @@ on first use and an edited copy is a new store, so it renumbers.  What it replac
   `children()` walks of `descendants()`, `leaves()`, `subset(descendants=True)` and `prune`; it streams one range of an
   index, and over the wire one request (`GET /{taxonomy}/subtree?id=`) instead of one per level;
 * `genomes_under(id)` is one join of the subtree range with the genomes (`genome_by_node`) instead of a query per level; it
-  is what `translate` collects its votes with;
+  is what `translate` collects its votes with, streamed (a SQL cursor, an NDJSON response: no cap, any size, over a socket too);
+  `translate` looks the accessions up in the other taxonomy `MATCH_BATCH` (20 000) at a time and keeps only the node of each, so
+  its memory is the `{accession: node}` of the clade and not a link object per genome (d__Bacteria, 700 000 genomes: 760 MB to 440 MB), a link
+  that is alone for its number skips the sort of `match_genome`, a Placement is built from the lineages the vote already
+  fetched, and the weights of a Placement are rounded to 12 significant digits (sums of fractions carry float noise such as 187784.99999999988);
 * `search(..., within=id)` restricts the names to a subtree.  Every plan joins the node already, so the range is one more
   condition (`n.lft BETWEEN ? AND ?`); when the subtree has fewer than 20 000 nodes the search reads the names of those nodes
   (`name_by_node`) in one query, like it does for a rare rank or class.  Names of the best rank are still read first, so a
@@ -372,8 +378,7 @@ which can be mounted anywhere without shared names.  Endpoints mirror the store 
 `GET /taxonomies` (with the batch limit, so `RemoteStore` splits to it, and the integer `api_version`, which
 `RemoteStore` compares for equality with its own `store.API_VERSION`: a different server is refused),
 `POST /{taxonomy}/nodes`,
-`/ancestors`, `/children`, `/names`, `/search`, `/genomes`, `/genomes_under` (capped at 500 000
-keys; a client that gets `truncated` refuses and says to translate locally) and
+`/ancestors`, `/children`, `/names`, `/search`, `/genomes`, `/genomes_under` (`GET /{taxonomy}/genomes_under?id=`, NDJSON like `subtree`, so any size; API version 2) and
 `GET /{taxonomy}/meta`, `GET /{taxonomy}/rank/{rank}` and `GET /{taxonomy}/rows/{nodes,names,aliases,genomes}` as NDJSON (four independent streams, because
 `Rows` has four independent iterables; `--no-export` refuses them).  Algorithms run in the client.
 
