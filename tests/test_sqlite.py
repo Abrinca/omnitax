@@ -13,7 +13,7 @@ from conftest import DATA, gtdb_links, load_gtdb
 import omnitax
 from omnitax import Taxonomy
 from omnitax.dbwrite import write_taxonomy
-from omnitax.store import name_pref
+from omnitax.store import name_pref, node_key
 
 
 def test_save_and_open_several_taxonomies(ncbi_file: Path) -> None:
@@ -106,8 +106,8 @@ def test_every_foreign_key_holds_and_the_names_are_in_the_order_of_their_rank(nc
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []  # the keys are declared (and checked at every write of the tests)
         for (tid,) in db.execute("SELECT id FROM taxonomy").fetchall():
             names = db.execute("SELECT m.id, m.lc, c.name, m.rank, m.node FROM name m JOIN name_class c ON c.id = m.class WHERE m.taxonomy = ? ORDER BY m.id", (tid,)).fetchall()
-            keys = [(name_pref(lc, cls, rank), lc, node) for _, lc, cls, rank, node in names]
-            assert keys == sorted(keys), "the ids of the names of a taxonomy are their ranking order (name_pref, lc, node)"
+            keys = [(name_pref(lc, cls, rank), lc, node_key(node)) for _, lc, cls, rank, node in names]
+            assert keys == sorted(keys), "the ids of the names of a taxonomy are their ranking order (name_pref, lc, node_key)"
             first, last = db.execute("SELECT name_from, name_to FROM taxonomy WHERE id = ?", (tid,)).fetchone()
             assert (names[0][0], names[-1][0]) == (first, last) if names else first is None
             own = db.execute("SELECT count(*) FROM node n JOIN name m ON m.id = n.name JOIN name_class c ON c.id = m.class WHERE n.taxonomy = ? AND (c.name != 'name' OR m.node != n.id)", (tid,)).fetchone()[0]

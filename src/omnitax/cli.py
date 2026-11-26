@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from itertools import chain
 
 from . import STANDARD_RANKS, Taxon, Taxonomy, __version__, api
-from .annotate import BY, COLUMNS
+from .annotate import BY, COLUMNS, column_names
 from .client import ClientError
 from .core import WEIGHTS
 from .paths import check_socket_path, default_socket_path, parse_tcp
@@ -91,6 +91,7 @@ def build_parser() -> argparse.ArgumentParser:
     annotate.add_argument("--by", choices=BY, default="id", help="what the column holds: id (merged ids work), name (exact; homonyms are ambiguous), genome (accessions) [id]")
     annotate.add_argument("--add", default="id,name,rank", metavar="COLUMNS", help=f"columns to append, comma separated: {', '.join(COLUMNS)}, or a rank of the taxonomy such as genus or species [id,name,rank]")
     annotate.add_argument("--sep", metavar="CHAR", help="the delimiter of the table (also of the output) [a tab if the first line has one, else a comma]; tab spelled \\t works")
+    annotate.add_argument("--prefix", metavar="TEXT", help="put TEXT before the added column names [none; but omnitax_ before a name the table already has]")
     annotate.add_argument("--no-header", action="store_true", help="the first line is data")
     annotate.add_argument("--ambiguous", choices=("empty", "first"), default="empty", help="a name of several taxa, or an accession of several genomes: leave empty, or take the best [empty]")
     annotate.add_argument("--gca-gcf", action="store_true", help="for --by genome: GCA_ and GCF_ accessions of one number are one genome")
@@ -260,7 +261,7 @@ def cmd_annotate(args: argparse.Namespace) -> int:
         tax = stack.enter_context(_connect(args))
         writer = csv.writer(out, delimiter=sep, lineterminator="\n")
         if header is not None:
-            writer.writerow([*header, *add])
+            writer.writerow([*header, *column_names(header, add, args.prefix)])
         writer.writerows(annotate(tax, rows, column, args.by, add, ambiguous=args.ambiguous, sources=args.source, gca_gcf=args.gca_gcf))
     return 0
 

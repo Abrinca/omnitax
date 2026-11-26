@@ -67,7 +67,7 @@ CREATE INDEX genome_by_base ON genome (taxonomy, base);
   (a root); `alias.new` refers to nodes by id only where it can: it may name a node that is not there.
 - `name` holds **every** name of a node (class `name` for its own, then synonyms, common names, `unique name`s such as
   `Morus <bird>`, authorities, ...). **Invariant: the ids of a taxonomy's names are in the order of rank**, the order of
-  `omnitax.store.name_pref` and then `lc`, then the node id: the id of a name is its rank, best first, so the best
+  `omnitax.store.name_pref` and then `lc`, then the node id (numerically for ids of digits, else as text: `store.node_key`): the id of a name is its rank, best first, so the best
   names of a prefix are the first ids, `names()` is `ORDER BY id` and the word index yields names best first
   (`tests/test_sqlite.py` checks it of every taxonomy it writes). `name_from` and `name_to` bound them.
 - A node's own name is **a row of `name`** (class `name`), `node.name` is its id: the name is stored once, and a node is

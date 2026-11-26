@@ -75,6 +75,9 @@ CREATE INDEX IF NOT EXISTS genome_by_node ON genome (taxonomy, node);
 CREATE INDEX IF NOT EXISTS genome_by_base ON genome (taxonomy, base);
 """
 
+# store.node_key in SQL: ids of digits (up to 18) by number, then the others as text
+_DIGITS = "(s.node != '' AND s.node NOT GLOB '*[^0-9]*' AND length(s.node) <= 18)"
+_NODE_ORDER = f"NOT {_DIGITS}, CASE WHEN {_DIGITS} THEN CAST(s.node AS INTEGER) END, s.node"
 _STANDARD = ",".join(f"'{r}'" for r in STANDARD_RANKS)
 BATCH = 50_000
 
@@ -161,7 +164,7 @@ def _sort_names(db: sqlite3.Connection, tid: int) -> None:
     db.execute("INSERT INTO name_class (taxonomy, name, count) SELECT taxonomy, class, count(*) FROM name_stage WHERE taxonomy = ? GROUP BY class ORDER BY count(*) DESC", (tid,))
     db.execute(
         "INSERT INTO name (taxonomy, node, name, class, lc, rank) SELECT s.taxonomy, s.node, s.name, c.id, s.lc, s.rank FROM name_stage s "
-        "JOIN name_class c ON c.taxonomy = s.taxonomy AND c.name = s.class WHERE s.taxonomy = ? ORDER BY s.pref, s.lc, s.node, s.seq",
+        f"JOIN name_class c ON c.taxonomy = s.taxonomy AND c.name = s.class WHERE s.taxonomy = ? ORDER BY s.pref, s.lc, {_NODE_ORDER}, s.seq",
         (tid,),
     )
     db.execute("DELETE FROM name_stage WHERE taxonomy = ?", (tid,))

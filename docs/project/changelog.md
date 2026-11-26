@@ -67,6 +67,7 @@ schema 1 file) is replaced and files must be rebuilt.
   the counts are in it); every reference is a declared foreign key (enforced when `OMNITAX_FOREIGN_KEYS` is set, as in the
   tests); a parent that is no node is a root.  A test guards that the ids of the names are in their ranking order.
 - A file of a URL is recorded under its URL also when it was found in the `--cache-dir` (with its `path`).
+- Names that tie are ordered by node id numerically when it is digits (`9` before `10`) in every store; `annotate` prefixes an added column that clashes with an input header (`omnitax_id`, or `--prefix`) and its summary reads `4 rows, 2 resolved, 1 ids not found, 1 ambiguous`.
 - `omnitax annotate`: appends id, name, rank, lineage, `lineage_string` or a rank (`genus`) of the taxa a column of a table names (by
   id, exact name or genome accession), a batch of rows at a time; `omnitax.annotate.annotate`; `Taxonomy.lookup` and the store
   primitive `by_name` (`POST /{taxonomy}/by_name`): exact names for many texts at once.

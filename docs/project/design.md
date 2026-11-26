@@ -396,6 +396,7 @@ The server has no authentication and no rate limit: those belong to the host app
   uses local files; `custom:NAME` loads a table.  The spec grammar is `loaders.parse_spec`.  Files are parsed as streams straight into the file.
 * `omnitax list`, `lookup`, `lineage`, `search`, `genome`, `translate`: queries against a file, a server or
   the environment default (`-t kind:version` picks the taxonomy), TSV with a header.
+* Names that tie in rank are ordered by the node id: numerically when it is digits (`9` before `10`), else as text (`store.node_key`; `write_taxonomy` does the same in SQL), so every store, `search`, `by_name` and `annotate` agree.
 * `omnitax annotate [FILE]`: adds columns of taxa (id, name, rank, lineage, a rank such as genus) to a table, one batch of rows at a time:
   the batches are `Taxonomy.many`, `Taxonomy.lookup` (the store primitive `by_name`: exact names for many texts at once, as `search(match="exact")`
   gives them, for one query or one request) and `Taxonomy.genomes`, plus one `ancestors` call for the lineages.  Homonyms (a name of several

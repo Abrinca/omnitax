@@ -26,7 +26,7 @@ def test_by_id_follows_merged_ids_and_leaves_the_unknown_empty(ncbi, caplog) -> 
         out = list(annotate(ncbi, rows, column=1, add=("id", "name", "rank", "genus", "lineage", "lineage_string")))
     coli = ["562", "Escherichia coli", "species", "Escherichia", "1|2|561|562", "d__Bacteria;p__;c__;o__;f__;g__Escherichia;s__Escherichia coli"]
     assert out == [["a", "562", *coli], ["b", "12", *coli], ["c", "nope", *[""] * 6], ["d", "", *[""] * 6], ["e", *[""] * 6], ["f", " 9606 ", "9606", "Homo sapiens", "species", "Homo", "1|2759|9605|9606", "d__Eukaryota;p__;c__;o__;f__;g__Homo;s__Homo sapiens"]]
-    assert "1 of 4 values name no taxon" in caplog.text  # the empty ones are not values
+    assert "annotate: 6 rows, 2 empty, 3 resolved, 1 ids not found, 0 ambiguous" in caplog.text
 
 
 def test_by_name_is_exact_and_homonyms_are_ambiguous(names, caplog) -> None:
@@ -34,8 +34,8 @@ def test_by_name_is_exact_and_homonyms_are_ambiguous(names, caplog) -> None:
     with caplog.at_level(logging.WARNING, logger="omnitax"):
         out = [r[1:] for r in annotate(names, rows, by="name", add=("id", "rank"))]
     assert out == [["2", "species"], ["2", "species"], ["", ""], ["13", "species"], ["7", "species"], ["3", "genus"], ["", ""]]  # Morus names two nodes
-    assert "1 of 7 values name no taxon and 1 name several" in caplog.text
-    assert [r[1] for r in annotate(names, [["Morus"]], by="name", add=("id",), ambiguous="first")] == ["10"]  # the best: equal names, so the smaller id (as text)
+    assert "7 rows, 5 resolved, 1 names not found, 1 ambiguous" in caplog.text
+    assert [r[1] for r in annotate(names, [["Morus"]], by="name", add=("id",), ambiguous="first")] == ["9"]  # the best: equal names, so the smaller id (by number)
 
 
 def test_by_genome_with_versions_and_sources(backend) -> None:
@@ -74,7 +74,7 @@ class TestCommand:
         assert capsys.readouterr().out.splitlines()[0] == "sample\tn\tname\tgenus"
         assert cli.main(["annotate", str(table), "--column", "2", "--add", "id,genus"]) == 0
         captured = capsys.readouterr()
-        assert captured.out.splitlines() == ["sample\tn\tid\tgenus", "s1\t562\t562\tEscherichia", "s2\t999\t999\tEscherichia", "s3\tnope\t\t"] and "1 of 3 values" in captured.err
+        assert captured.out.splitlines() == ["sample\tn\tid\tgenus", "s1\t562\t562\tEscherichia", "s2\t999\t999\tEscherichia", "s3\tnope\t\t"] and "3 rows, 2 resolved, 1 ids not found, 0 ambiguous" in captured.err
 
     def test_csv_from_standard_input_into_a_file(self, tmp_path, monkeypatch, capsys) -> None:
         import io
@@ -89,3 +89,11 @@ class TestCommand:
         table.write_text("id;x\n562;a\n")
         assert cli.main(["annotate", str(table), "--sep", ";", "--add", "rank"]) == 0 and capsys.readouterr().out == "id;x;rank\n562;a;species\n"
         assert cli.main(["annotate", str(table), "--sep", ";", "--column", "nope"]) == 1 and "no column 'nope' (the header has id, x)" in capsys.readouterr().err
+
+    def test_added_columns_that_clash_with_the_header_get_a_prefix(self, tmp_path, capsys) -> None:
+        table = tmp_path / "t.tsv"
+        table.write_text("id\tname\n562\tx\n")
+        assert cli.main(["annotate", str(table), "--add", "id,rank,name"]) == 0
+        assert capsys.readouterr().out == "id\tname\tomnitax_id\trank\tomnitax_name\n562\tx\t562\tspecies\tEscherichia coli\n"
+        assert cli.main(["annotate", str(table), "--add", "id,rank", "--prefix", "tx_"]) == 0
+        assert capsys.readouterr().out.splitlines()[0] == "id\tname\ttx_id\ttx_rank"

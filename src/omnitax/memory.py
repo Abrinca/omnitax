@@ -23,6 +23,7 @@ from .store import (
     abbreviated,
     genome_key,
     name_pref,
+    node_key,
     normalize,
     number_tree,
     query_text,
@@ -44,7 +45,7 @@ class _Entry(NamedTuple):
     rank: str
 
     def sort_key(self) -> tuple:
-        return (self.pref, self.lc, self.node, self.order)
+        return (self.pref, self.lc, node_key(self.node), self.order)
 
 
 class MemoryStore:

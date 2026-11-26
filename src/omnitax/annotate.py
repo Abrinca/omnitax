@@ -29,6 +29,12 @@ def _cell(column: str, taxon: Taxon, chain: Sequence[Rec]) -> str:
             return next((r.name for r in reversed(chain) if r.rank == column), "")
 
 
+def column_names(header: Sequence[str], add: Sequence[str], prefix: str | None = None) -> list[str]:
+    """The headers of the added columns: as they are, unless the input has one of that name (then ``omnitax_`` is put before it);
+    with ``prefix`` every one gets it."""
+    return [f"{prefix}{c}" if prefix is not None else f"omnitax_{c}" if c in header else c for c in add]
+
+
 def annotate(
     tax: Taxonomy,
     rows: Iterable[Sequence[str]],
@@ -52,7 +58,7 @@ def annotate(
         raise ValueError(f"by is one of {', '.join(BY)}; ambiguous is empty or first")
     if bad := [c for c in add if c not in COLUMNS and c not in tax.ranks]:
         raise ValueError(f"cannot add {', '.join(bad)}: the columns are {', '.join(COLUMNS)} and the ranks of the taxonomy ({', '.join(tax.ranks)})")
-    seen = missing = unclear = 0
+    rows_seen = empty = missing = unclear = 0
     for block in batched(rows, batch):
         keys = list(dict.fromkeys(row[column].strip() for row in block if len(row) > column and row[column].strip()))
         found: dict[str, Taxon | None] = {}
@@ -62,12 +68,17 @@ def annotate(
         for row in block:
             key = row[column].strip() if len(row) > column else ""
             taxon = found.get(key) if key else None
-            seen += bool(key)
+            rows_seen += 1
+            empty += not key
             missing += bool(key) and key not in found
             unclear += bool(key) and key in found and taxon is None
             yield [*row, *([_cell(c, taxon, chains[taxon.id]) for c in add] if taxon else [""] * len(add))]
-    if missing or unclear:
-        log.warning("annotate: %s of %s values name no taxon and %s name several (left empty)", f"{missing:,}", f"{seen:,}", f"{unclear:,}")
+    what = "accession" if by == "genome" else "name" if by == "name" else "id"
+    resolved = rows_seen - empty - missing - unclear
+    parts = [f"{rows_seen:,} rows", f"{resolved:,} resolved", f"{missing:,} {what}s not found", f"{unclear:,} ambiguous"]
+    if empty:
+        parts.insert(1, f"{empty:,} empty")
+    log.log(logging.WARNING if missing or unclear else logging.INFO, "annotate: %s%s", ", ".join(parts), " (left empty)" if missing or unclear else "")
 
 
 def _resolve(tax: Taxonomy, keys: list[str], by: str, ambiguous: str, sources: str | Sequence[str] | None, gca_gcf: bool) -> dict[str, Taxon | None]:

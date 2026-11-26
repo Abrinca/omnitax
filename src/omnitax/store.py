@@ -101,6 +101,12 @@ def abbreviated(query: str) -> tuple[str, str] | None:
     return (found[1], found[2]) if found else None
 
 
+def node_key(node: str) -> tuple[int, int, str]:
+    """Orders node ids that tie: numerically when the id is digits (``9`` before ``10``), after those textually.
+    ``write_taxonomy`` sorts the names of a taxonomy by the same rule in SQL."""
+    return (0, int(node), "") if node.isascii() and node.isdigit() and len(node) <= 18 else (1, 0, node)
+
+
 def name_pref(lc: str, name_class: str, rank: str) -> int:
     """How good a name is, whatever the query (smaller is better): the class (:data:`CLASS_RANK`: a node's own
     name, then synonyms and common names, then ``includes`` and the like), then whether the node has a standard
