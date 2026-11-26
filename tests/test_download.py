@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 import omnitax
-from omnitax import _download, loaders
+from omnitax import loaders
 from omnitax._download import DownloadError, download
 
 
@@ -104,7 +104,6 @@ def test_load_downloads_the_current_taxdump(http_server, tmp_path, monkeypatch) 
     before = len(requests)
     assert omnitax.load("ncbi", cache_dir=tmp_path / "cache")["562"].name == cached["562"].name
     assert len(requests) == before  # ... and reused
-    assert _download.CHUNK_SIZE > 0
 
 
 def test_urls_replace_the_default_sources(http_server, tmp_path) -> None:

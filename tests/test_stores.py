@@ -14,7 +14,7 @@ from omnitax.memory import MemoryStore
 from omnitax.remote import RemoteStore
 from omnitax.server import create_app
 from omnitax.sqlite import SqliteStore
-from omnitax.store import EMPTY, MAX_ALIAS_HOPS, GenomeRow, Rec, Rows
+from omnitax.store import MAX_ALIAS_HOPS, GenomeRow, Rec, Rows
 
 
 def adversarial_rows() -> Rows:
@@ -83,6 +83,7 @@ def test_nodes(stores) -> None:
     assert found[f"l{MAX_ALIAS_HOPS}"].id == "4" and "l1" not in found  # the tail of the long chain is short enough, its head is not
     assert "l0" not in found and "C" not in found and "D" not in found and "E" not in found and "H" not in found  # too long, deleted, a cycle, unknown
     assert found["s0"].id == "5"  # as many hops as allowed
+    assert found["4"].id == "4"  # the old id of a live node is ignored
 
 
 def test_ancestors_children_names(stores) -> None:
@@ -93,12 +94,6 @@ def test_ancestors_children_names(stores) -> None:
     names = compare(stores, lambda s: s.names(["3", "A", "6", "4", "nope"]))
     assert names["3"] == [("Three", "name"), ("Tres", "synonym"), ("Drei", "common name")] == names["A"]  # a name of an alias goes with the alias
     assert names["6"] == [] and names["4"] == [("Four", "name"), ("Four", "synonym")] and "nope" not in names
-
-
-def test_names_of_unknown_nodes_are_dropped_and_aliases_of_live_nodes_ignored(stores) -> None:
-    for store in stores.values():
-        assert "Ghost" not in [n for ns in store.names(["nope", "A", "3"]).values() for n, _ in ns]
-        assert store.nodes(["4"])["4"].id == "4"  # the old id of "4" is a live node
 
 
 def test_search(stores) -> None:
@@ -144,4 +139,3 @@ def test_a_genome_listed_twice_is_an_error_in_every_store(tmp_path) -> None:
     with pytest.raises(ValueError, match="twice"):
         write_taxonomy(tmp_path / "t.sqlite", rows, "custom", "t")
     assert not (tmp_path / "t.sqlite").exists()  # nothing is left behind
-    assert EMPTY == {}

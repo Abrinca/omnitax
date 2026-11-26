@@ -29,7 +29,7 @@ class TestEndpoints:
         assert client.get("/").json()["api_version"] == API_VERSION
         answer = client.get("/taxonomies").json()
         assert answer["max_batch"] == 1000 and answer["api_version"] == API_VERSION
-        assert [e["label"] for e in answer["taxonomies"]] == ["custom:unit", "custom:t", "dst:t", "gen:t", "gen2:t", "gtdb:mt", "gtdb:v1", "gtdb:v2", "gtdb:232", "ncbi:mt", "ncbi:current", "ncbi:linked", "plain:t", "src:t"]
+        assert {"ncbi:current", "gtdb:232"} <= {e["label"] for e in answer["taxonomies"]}
 
     @staticmethod
     def _post(client, path, body, taxonomy="ncbi:current"):

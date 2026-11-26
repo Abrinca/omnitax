@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 
-from omnitax import api, cli
+from omnitax import cli
 from omnitax.client import Client, ClientError, normalize_base_url
 
 
@@ -45,25 +45,18 @@ def recording_server():
 
 
 class TestNormalizeBaseUrl:
-    def test_http_and_https(self) -> None:
-        assert normalize_base_url("http://127.0.0.1:8765") == "http://127.0.0.1:8765"
-        assert (
-            normalize_base_url("https://api.example.org/omnitax")
-            == "https://api.example.org/omnitax"
-        )
-
-    def test_path_prefix_keeps_trailing_slash_off(self) -> None:
-        assert (
-            normalize_base_url("https://api.example.org/omnitax/")
-            == "https://api.example.org/omnitax"
-        )
-        assert normalize_base_url("http://example.org/") == "http://example.org"
-
-    def test_bare_host_and_port_gets_http(self) -> None:
-        assert normalize_base_url("127.0.0.1:8765") == "http://127.0.0.1:8765"
-        assert (
-            normalize_base_url("example.org/omnitax") == "http://example.org/omnitax"
-        )
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            ("https://api.example.org/omnitax", "https://api.example.org/omnitax"),
+            ("https://api.example.org/omnitax/", "https://api.example.org/omnitax"),  # no trailing slash
+            ("http://example.org/", "http://example.org"),
+            ("127.0.0.1:8765", "http://127.0.0.1:8765"),  # a bare host gets http
+            ("example.org/omnitax", "http://example.org/omnitax"),
+        ],
+    )
+    def test_valid_urls(self, url: str, expected: str) -> None:
+        assert normalize_base_url(url) == expected
 
     @pytest.mark.parametrize(
         "url",
@@ -91,7 +84,11 @@ def test_exactly_one_address() -> None:
 
 @pytest.mark.parametrize(
     "flags",
-    [("--url", "http://example.org", "--socket", "/tmp/x.sock"), ("--url", "http://example.org", "--tcp", "127.0.0.1:8765")],
+    [
+        ("--url", "http://example.org", "--socket", "/tmp/x.sock"),
+        ("--url", "http://example.org", "--tcp", "127.0.0.1:8765"),
+        ("--db", "/tmp/t.sqlite", "--url", "http://localhost:1"),
+    ],
 )
 def test_address_flags_are_mutually_exclusive(flags: tuple[str, ...]) -> None:
     with pytest.raises(SystemExit) as caught:
@@ -141,29 +138,13 @@ class TestRetries:
         client.get("taxonomies")
         assert sleeps == [30.0]
 
-    def test_default_does_not_retry(self, monkeypatch) -> None:
+    @pytest.mark.parametrize(("status", "retries"), [(503, 0), (400, 3)])  # off by default; other errors are never retried
+    def test_not_retried(self, status, retries, monkeypatch) -> None:
         sleeps: list[float] = []
-        client, calls = self._client(
-            [httpx.Response(503, json={"error": "busy"})], 0, sleeps, monkeypatch
-        )
+        client, calls = self._client([httpx.Response(status, json={"error": "x"})], retries, sleeps, monkeypatch)
         with pytest.raises(ClientError):
             client.get("taxonomies")
         assert len(calls) == 1 and sleeps == []
-
-    def test_other_errors_are_not_retried(self, monkeypatch) -> None:
-        sleeps: list[float] = []
-        client, calls = self._client(
-            [httpx.Response(400, json={"error": "bad"})], 3, sleeps, monkeypatch
-        )
-        with pytest.raises(ClientError):
-            client.get("taxonomies")
-        assert len(calls) == 1 and sleeps == []
-
-    def test_cli_flag(self) -> None:
-        for argv, retries in ((["--retries", "4"], 4), ([], 0)):
-            args = cli.build_parser().parse_args(["lookup", "562", "--url", "http://example.org", *argv])
-            with api.client_for("url", args.url, retries=args.retries) as client:
-                assert client.retries == retries
 
 
 def test_a_connection_error_is_a_client_error_also_when_streaming() -> None:

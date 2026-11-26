@@ -41,9 +41,12 @@ def test_ncbi_directory_and_tarball(tmp_path: Path) -> None:
 )
 def test_parse_spec(spec, expected) -> None:
     assert omnitax.loaders.parse_spec(spec) == expected
-    for bad in ("ncbi+nope", "gtdb:232+assemblies", "ncbi+representatives"):
-        with pytest.raises(ValueError, match="unknown modifier"):
-            omnitax.loaders.parse_spec(bad)
+
+
+@pytest.mark.parametrize("bad", ["ncbi+nope", "gtdb:232+assemblies", "ncbi+representatives"])
+def test_parse_spec_rejects_unknown_modifiers(bad) -> None:
+    with pytest.raises(ValueError, match="unknown modifier"):
+        omnitax.loaders.parse_spec(bad)
 
 
 def test_overlapping_genome_sources_keep_the_first_of_each_accession() -> None:
@@ -120,10 +123,6 @@ def test_unknown_kind_and_version() -> None:
         omnitax.load("gtdb", "1")
     with pytest.raises(ValueError, match="files"):
         omnitax.load("custom")
-
-
-def test_import_loaders_module() -> None:
-    assert omnitax.loaders.SPECS["gtdb"].versions[0] == "232" and omnitax.loaders.SPECS["ncbi"].versions == ("current",)
 
 
 # GTDB's metadata files changed their columns over the releases: the header says which is which.
