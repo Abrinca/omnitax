@@ -1,0 +1,99 @@
+# Goals, positioning and gaps
+
+What omnitax is trying to be, how the docs should present it, and what is
+still missing for each goal. Concrete future items live in ROADMAP.md.
+
+Status at the time of writing: about 7 hours of work, written with LLM coding
+agents, one real downstream user (sylphd), not yet released.
+
+## Goals
+
+1. **Many taxonomies, handled the same way**: downloaders, parsing, unified
+   Python objects, conversion, and export to standard formats.
+2. **One API, several backends**: in memory, a SQLite file, a server (Unix
+   socket or HTTP), with identical answers.
+3. **Benchmarked translation between taxonomies**, with the method and the
+   results published (NCBI ↔ GTDB first).
+4. **Changing taxonomies**: add/remove nodes, declarative overlays that
+   survive taxonomy updates, export and import (taxdump).
+5. **Reproducibility built in**: dated, checksummed snapshots of several
+   taxonomies and versions in one file; NCBI rebuilt from its monthly archive.
+
+## How the docs should present it (instructions for the docs round)
+
+- Plain, human language. No marketing, no AI-speak ("seamless", "powerful",
+  "robust", "leverage", "comprehensive", emoji bullets, "In summary").
+  Short sentences, concrete examples, numbers where we have them.
+- Say up front, on the home page and in the README: omnitax is written with
+  LLM coding agents, reviewed by a human, and still largely untested in
+  practice; APIs may change before 1.0.
+- Don't promise more than exists. Goals are goals; say which parts work today
+  and which are planned (link ROADMAP.md).
+- A "How omnitax differs" page comparing honestly with TaxonKit, ETE,
+  taxopy, multitax, gtdb-taxdump / TaxonKit create-taxdump, gtdb_to_taxdump,
+  get-tax-info (and sylphd, where omnitax came from). For each: what it does
+  better (e.g. TaxonKit: speed, mature CLI, CAMI tools; ETE: tree
+  visualisation and phylogenetics; multitax: simple in-memory API, more
+  years of use; gtdb-taxdump: published releases with history), and where
+  omnitax differs (backends, several taxonomies per file, links and
+  translation, abstention, provenance, overlays). Credit what we borrowed
+  (multitax formats and URLs, TaxonKit's id recipe, get-tax-info).
+- A "Translation" page explaining the method (votes through shared keys,
+  weights per leaf, abstention of placeholder votes, threshold) and showing
+  the GTDB → NCBI results (per-rank precision/recall tables, GlobDB example,
+  what was and was not measured), linking benchmarks/.
+
+## Is it realistic?
+
+Goals 2–5 are largely in place, for NCBI and GTDB. Goal 1 is open-ended:
+"all taxonomies" is not realistic and the docs should not claim it; "the
+common ones for microbiome work, with a pattern to add more" is. The main
+risk is not features but trust: correctness on real data beyond what was
+spot-checked, upstream formats changing (one SILVA URL already moved), and
+maintenance of many loaders.
+
+## What is missing, per goal
+
+### 1. Many taxonomies
+- Loaders exist for NCBI, GTDB (all releases 80–232), SILVA, Greengenes2,
+  OTT, custom TSV and taxdump (gtdb-taxdump, ictv-taxdump, TaxonKit output).
+  SILVA, Greengenes2 and OTT were only smoke-tested on real downloads.
+- Not supported: native ICTV, GBIF backbone, Catalogue of Life, UNITE,
+  PR2, LTP, RDP, BOLD.
+- Export formats: taxdump only. Missing: lineage-string tables
+  (QIIME2 / MetaPhlAn-style), Newick.
+- Links (keys shared with other taxonomies) only loaded for NCBI assemblies
+  and GTDB; SILVA / Greengenes2 / OTT links designed but not implemented.
+
+### 2. Backends
+- Done and tested against each other. Missing: performance work for very
+  large in-memory taxonomies (OTT 3 GB), authentication beyond passing
+  headers, Windows (Unix sockets), packaging (PyPI, CI).
+
+### 3. Translation
+- Measured: GTDB 232 → NCBI 2026-11 (bacteria and archaea; leave-one-
+  species-out and leave-one-genome-out; per-rank precision/recall) and a
+  real GlobDB regression check.
+- Not measured: NCBI → GTDB, GTDB release → release, eukaryotes and viruses,
+  any SILVA / OTT / Greengenes2 pair, comparison with gtdb_to_taxdump's
+  `ncbi-gtdb_map.py` as an external baseline (multitax's rule is in the
+  benchmark as `top=`).
+- No docs page yet that presents method and results.
+
+### 4. Changing taxonomies
+- add/remove/prune/subset, taxdump export and import done; overlays in
+  progress. Missing: release-to-release history in exported merged.dmp /
+  delnodes.dmp, GTDB release-to-release aliases.
+
+### 5. Reproducibility
+- Done: dated NCBI versions, monthly archive rebuilds, per-file sha256 and
+  publisher md5, omnitax version in each file.
+- Missing: `omnitax diff` (and detection of reused NCBI taxids),
+  rebuilding a file from its recorded provenance with checksum
+  verification, reproducible RefSeq genome sets (historical assembly
+  summaries), archives for SILVA / OTT versions.
+
+### Release readiness
+- Final review round (review → refactor → test pruning → docs check).
+- CI, PyPI, docs deployment, a versioning and deprecation policy.
+- More real users and real data than sylphd.
