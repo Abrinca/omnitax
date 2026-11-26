@@ -26,6 +26,12 @@ schema 1 file) is replaced and files must be rebuilt.
 - Commands `list`, `lookup`, `lineage`, `search`, `translate`; `build` takes specs
   (`ncbi+assemblies`, `gtdb:232`, ...).
 
+- `details=True` on `consensus` and `translate` (a `Placement` with support, total and votes);
+  `Taxonomy.genomes` and organism names on genomes; `Taxonomy.of_rank`; `Taxon.lineage(root=)`;
+  `search(match="exact"|"prefix"|"substring"|"fuzzy")` (replacing `fuzzy=`); `Taxonomy.meta` with NCBI's
+  division and genetic code tables; `load(urls=)`; GTDB `representatives=True`; `omnitax genome`;
+  SQLite layout 3.
+
 #### Removed
 
 - `omnitax.taxdb`, `omnitax.taxonomy`, `Match`, `TaxonNotFound`, the `/taxonomy/*` endpoints, taxid

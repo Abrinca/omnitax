@@ -21,7 +21,7 @@ from types import MappingProxyType
 from typing import Any
 
 from .dbwrite import SCHEMA_VERSION
-from .store import NO_ATTRS, Rec, Rows, pick
+from .store import NO_ATTRS, GenomeRow, Rec, Rows, pick
 
 MAX_DEPTH = 10_000
 CHUNK = 500  # ids per IN (...)
@@ -31,6 +31,7 @@ FUZZY_WORDS = 1000  # vocabulary words weighed per query word
 FUZZY_WORD_CUTOFF = 0.7  # lowest similarity of a corrected word
 FUZZY_CUTOFF = 0.7  # lowest similarity of a hit
 FUZZY_SHORT = 6  # words up to this length also try every single-character edit
+SUBSTRING_WORDS = 2000  # vocabulary words a substring search may expand a word to
 _LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 _local = threading.local()
@@ -180,6 +181,20 @@ class SqliteStore:
             out.update(self._db.execute(f"SELECT key, node FROM genome WHERE taxonomy = ? AND key IN ({_marks(len(chunk))})", [self.id, *chunk]))
         return out
 
+    def organisms(self, keys: Sequence[str]) -> dict[str, str]:
+        out, keys = {}, list(keys)
+        for start in range(0, len(keys), CHUNK):
+            chunk = keys[start : start + CHUNK]
+            out.update(self._db.execute(f"SELECT key, organism FROM genome WHERE taxonomy = ? AND organism IS NOT NULL AND key IN ({_marks(len(chunk))})", [self.id, *chunk]))
+        return out
+
+    def of_rank(self, rank: str) -> Iterator[Rec]:
+        for row in self._db.execute(f"{self._NODE} WHERE n.taxonomy = ? AND n.rank = ?", (self.id, rank)):
+            yield self._rec(row)
+
+    def meta(self) -> dict:
+        return json.loads(self._db.execute("SELECT meta FROM taxonomy WHERE id = ?", (self.id,)).fetchone()[0])
+
     def genomes_under(self, id: str) -> dict[str, str]:
         if not (start := self.nodes([id])):
             return {}
@@ -196,22 +211,48 @@ class SqliteStore:
 
     # -- search -------------------------------------------------------------
 
-    def search(self, text: str, rank: str | None, fuzzy: bool, limit: int) -> list[Rec]:
+    def search(self, text: str, rank: str | None, match: str, limit: int) -> list[Rec]:
         text = text.lower().strip()
-        sql = (
-            f"{self._NODE.replace('FROM node n', 'FROM name m JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node')} "
-            "WHERE m.taxonomy = ? AND m.lc >= ?" + (" AND m.lc < ?" if text else "") + (" AND n.rank = ?" if rank else "") + " ORDER BY m.lc, m.id"
-        )
-        params = [self.id, text, *([text[:-1] + chr(ord(text[-1]) + 1)] if text else []), *([rank] if rank else [])]
+        select = self._NODE.replace("FROM node n", "FROM name m JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node")
+        where = "WHERE m.taxonomy = ?" + (" AND n.rank = ?" if rank else "")
+        extra = [self.id, *([rank] if rank else [])]
+        if match == "exact":
+            sql, params = f"{select} {where} AND m.lc = ? ORDER BY m.id", [*extra, text]
+        else:  # names that start with the text; the exact ones come first among them
+            upper = [text[:-1] + chr(ord(text[-1]) + 1)] if text else []
+            sql = f"{select} {where} AND m.lc >= ?" + (" AND m.lc < ?" if text else "") + " ORDER BY m.lc, m.id"
+            params = [*extra, text, *upper]
         found: dict[str, Rec] = {}
-        for row in self._db.execute(sql, params):  # exact names come first among the names that start with the text
+        for row in self._db.execute(sql, params):
             found.setdefault(row[0], self._rec(row))
             if len(found) >= limit:
                 break
-        if fuzzy and len(found) < limit:
+        if match == "substring" and len(found) < limit:
+            for rec in self._substring(text, rank, limit * 5):
+                found.setdefault(rec.id, rec)
+        if match == "fuzzy" and len(found) < limit:
             for rec in self._fuzzy(text, rank, limit):
                 found.setdefault(rec.id, rec)
         return list(found.values())[:limit]
+
+    def _substring(self, text: str, rank: str | None, limit: int) -> list[Rec]:
+        """Names that contain ``text``, shortest first.  The longest word of three letters or more narrows
+        the candidates through the trigram index of the vocabulary (the words that contain it) and
+        the word index (the names with those words); the whole text is then checked on the names (a
+        scan, when no word is long enough or there is no index)."""
+        t = self.id
+        select = self._NODE.replace("FROM node n", "FROM name m JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node")
+        words = [w for w in re.findall(r"[^\W_]+", text) if len(w) >= 3]
+        sql, params = f"{select} WHERE m.taxonomy = ? AND instr(m.lc, ?) > 0" + (" AND n.rank = ?" if rank else ""), [t, text, *([rank] if rank else [])]
+        if words and self.fuzzy:  # the longest word is the most selective; the check on the whole text follows
+            word = max(words, key=len)
+            found = [w for (w,) in self._db.execute(f"SELECT w FROM fw{t} WHERE id IN (SELECT rowid FROM fg{t} WHERE fg{t} MATCH ? LIMIT {SUBSTRING_WORDS})", ('"' + word.replace('"', '""') + '"',))]
+            if not found:
+                return []
+            sql = f"{select} JOIN (SELECT rowid FROM ft{t} WHERE ft{t} MATCH ?) f ON f.rowid = m.id" + sql[len(select) :]
+            params = [" OR ".join('"' + w.replace('"', '""') + '"' for w in found), *params]
+        sql += " ORDER BY length(m.lc), n.id LIMIT ?"
+        return [self._rec(r) for r in self._db.execute(sql, [*params, limit])]
 
     def _similar_words(self, word: str) -> list[str]:
         """The vocabulary words closest to ``word`` (itself first when it exists).  Candidates are
@@ -283,7 +324,8 @@ class SqliteStore:
             (self._rec(r) for r in query("SELECT id, parent, rank, name, attrs FROM node WHERE taxonomy = ?")),
             query("SELECT node, name, class FROM name WHERE taxonomy = ? AND class != 'name' ORDER BY id"),
             query("SELECT old, new FROM alias WHERE taxonomy = ?"),
-            query("SELECT key, node FROM genome WHERE taxonomy = ?"),
+            (GenomeRow(*r) for r in query("SELECT key, node, organism FROM genome WHERE taxonomy = ?")),
+            self.meta(),
         )
 
 

@@ -48,10 +48,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     build = sub.add_parser("build", help="add taxonomies to a SQLite file", description="Each SPEC is kind[:version][+assemblies][+gtdb:VERSION]: ncbi, gtdb:232, silva:ssu_138.2, greengenes, ott, custom:NAME. "
-        "'ncbi+assemblies' adds NCBI's assembly summaries as genomes, 'ncbi+gtdb:232' the NCBI taxids of GTDB 232's genomes, so the two translate. A taxonomy already in the file is replaced.")
+        "'ncbi+assemblies' adds NCBI's assembly summaries as genomes, 'ncbi+gtdb:232' the NCBI taxids of GTDB 232's genomes, so the two translate; 'gtdb:214.1+representatives' keeps only the species-representative genomes. A taxonomy already in the file is replaced.")
     build.add_argument("specs", nargs="+", metavar="SPEC")
     build.add_argument("-o", "--output", required=True, metavar="FILE", help="the SQLite file (created if it does not exist)")
     build.add_argument("--file", action="append", default=[], metavar="KIND=PATH", help="use a local file instead of downloading (repeatable; KIND is a kind, or gtdb-links for the GTDB metadata)")
+    build.add_argument("--url", action="append", default=[], metavar="KIND=URL", help="download from this URL instead of the default (repeatable)")
     build.add_argument("--cache-dir", metavar="DIR", help="keep downloads here and reuse them [default: temporary]")
     build.add_argument("--no-fuzzy", action="store_true", help="skip the fuzzy-search index (about 12%% of an NCBI file)")
     build.add_argument("--columns", default="id,parent,rank,name", help="custom: the columns of the file [id,parent,rank,name]")
@@ -59,13 +60,13 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--header", action="store_true", help="custom: the file has a header line")
     build.add_argument("-q", "--quiet", action="store_true")
 
-    for name, text in (("list", "list the taxonomies"), ("lookup", "taxa by id or exact name"), ("lineage", "lineages of taxa"), ("search", "taxa by the start of a name"), ("translate", "a taxon in another taxonomy, through shared genomes")):
+    for name, text in (("list", "list the taxonomies"), ("lookup", "taxa by id or exact name"), ("lineage", "lineages of taxa"), ("search", "taxa by the start of a name"), ("translate", "a taxon in another taxonomy, through shared genomes"), ("genome", "genomes by accession: their taxon and organism name")):
         command = sub.add_parser(name, help=text, description=text[0].upper() + text[1:] + ".")
-        if name in ("lookup", "lineage", "translate"):
-            command.add_argument("queries", nargs="+", metavar="ID" if name != "lookup" else "ID_OR_NAME")
+        if name in ("lookup", "lineage", "translate", "genome"):
+            command.add_argument("queries", nargs="+", metavar={"lookup": "ID_OR_NAME", "genome": "ACCESSION"}.get(name, "ID"))
         if name == "search":
             command.add_argument("text", metavar="TEXT")
-            command.add_argument("--fuzzy", action="store_true", help="tolerate typos")
+            command.add_argument("--match", choices=["exact", "prefix", "substring", "fuzzy"], default="prefix", help="exact: the whole name; prefix: names that start with TEXT; substring: that contain it; fuzzy: that resemble it [prefix]")
             command.add_argument("--rank", metavar="RANK")
             command.add_argument("--limit", type=int, default=10, metavar="N")
         if name == "lineage":
@@ -73,6 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "translate":
             command.add_argument("--to", required=True, metavar="NAME", help="the taxonomy to translate into, in the same file or server")
             command.add_argument("--weight", choices=["leaf", "genome"], default="leaf", help="leaf: every leaf of the source votes once, splitting its vote among its genomes; genome: every genome votes [leaf]")
+            command.add_argument("--details", action="store_true", help="add the weight behind the answer (support) and the weight that voted (total)")
             command.add_argument("--cap", action="store_true", help="never answer finer than the source node (compared on standard ranks)")
             command.add_argument("--threshold", type=float, default=None, help="the deepest node holding more than this share of the genomes [0.9]")
             command.add_argument("--top", type=float, metavar="SHARE", help="instead: the LCA of the most common nodes covering this share")
@@ -107,9 +109,11 @@ def cmd_build(args: argparse.Namespace) -> int:
     from .dbwrite import write_taxonomy
 
     files: dict[str, list[str]] = defaultdict(list)
-    for item in args.file:
-        kind, _, path = item.partition("=")
-        files[kind].append(path)
+    urls: dict[str, list[str]] = defaultdict(list)
+    for item, where in ((args.file, files), (args.url, urls)):
+        for entry in item:
+            kind, _, path = entry.partition("=")
+            where[kind].append(path)
     log = None if args.quiet else _say
     progress = None if args.quiet else ProgressPrinter(sys.stderr)
     for spec in args.specs:
@@ -118,9 +122,11 @@ def cmd_build(args: argparse.Namespace) -> int:
         options: dict = {}
         if kind == "custom":
             options = {"columns": args.columns.split(","), "sep": args.sep, "header": args.header}
-        pairs: list[Iterable[tuple[str, str]]] = []
+        pairs: list[Iterable[tuple]] = []
         for modifier in modifiers:
-            if kind == "ncbi" and modifier == "assemblies":
+            if kind == "gtdb" and modifier == "representatives":
+                options["representatives"] = True
+            elif kind == "ncbi" and modifier == "assemblies":
                 pairs.append(loaders.ncbi_assemblies(args.cache_dir))
             elif kind == "ncbi" and modifier.startswith("gtdb:"):
                 pairs.append(loaders.gtdb_links(modifier[5:], files["gtdb-links"], args.cache_dir, progress))
@@ -130,7 +136,7 @@ def cmd_build(args: argparse.Namespace) -> int:
             options["assemblies"] = chain(*pairs)
         if log:
             log(f"{spec}")
-        with loaders.source(kind, version or None, files[kind] or None, cache_dir=args.cache_dir, progress=progress, **options) as (rows, version, sources):
+        with loaders.source(kind, version or None, files[kind] or None, urls=urls[kind] or None, cache_dir=args.cache_dir, progress=progress, **options) as (rows, version, sources):
             entry = write_taxonomy(args.output, rows, kind, version, sources, fuzzy=not args.no_fuzzy, log=log)
         if log:
             log(f"wrote {entry['kind']}:{entry['version']} to {args.output}: {entry['nodes']:,} nodes, {entry['names']:,} names, {entry['genomes']:,} genomes")
@@ -180,7 +186,7 @@ def cmd_lookup(args: argparse.Namespace) -> int:
     with _connect(args) as tax:
         _row("id", "name", "rank", "parent")
         for query in args.queries:
-            found = tax.get(query) or next((t for t in tax.search(query, limit=5) if query.lower() in (n.lower() for n, _ in t.names)), None)
+            found = tax.get(query) or next(iter(tax.search(query, match="exact", limit=1)), None)
             if found is None:
                 _say(f"not found: {query}")
                 missing += 1
@@ -206,19 +212,34 @@ def cmd_lineage(args: argparse.Namespace) -> int:
 def cmd_search(args: argparse.Namespace) -> int:
     with _connect(args) as tax:
         _row("id", "name", "rank", "parent")
-        hits = tax.search(args.text, rank=args.rank, fuzzy=args.fuzzy, limit=args.limit)
+        hits = tax.search(args.text, rank=args.rank, match=args.match, limit=args.limit)
         for taxon in hits:
             _taxon_row(taxon)
     return 0 if hits else 1
 
 
+def cmd_genome(args: argparse.Namespace) -> int:
+    with _connect(args) as tax:
+        found = tax.genomes(args.queries)
+        _row("accession", "id", "name", "rank", "organism")
+        for accession in args.queries:
+            if accession in found:
+                taxon, organism = found[accession]
+                _row(accession, taxon.id, taxon.name, taxon.rank, organism)
+            else:
+                _say(f"not found: {accession}")
+    return 0 if len(found) == len(args.queries) else 1
+
+
 def cmd_translate(args: argparse.Namespace) -> int:
     missing = 0
     with _connect(args) as tax, _connect(args, args.to) as other:
-        _row("id", "name", "to_id", "to_name", "to_rank")
+        _row("id", "name", "to_id", "to_name", "to_rank", *(("support", "total") if args.details else ()))
         for query in args.queries:
-            target = tax.translate(query, other, weight=args.weight, cap=args.cap, threshold=args.threshold, top=args.top)
-            _row(query, tax[query].name, *((target.id, target.name, target.rank) if target else (None, None, None)))
+            result = tax.translate(query, other, weight=args.weight, cap=args.cap, threshold=args.threshold, top=args.top, details=args.details)
+            target = result.taxon if args.details else result
+            extra = (f"{result.support:.4g}", f"{result.total:.4g}") if args.details else ()
+            _row(query, tax[query].name, *((target.id, target.name, target.rank) if target else (None, None, None)), *extra)
             missing += target is None
     return 1 if missing else 0
 
@@ -267,7 +288,7 @@ _original_showwarning = warnings.showwarning
 def main(argv: Sequence[str] | None = None) -> int:
     warnings.showwarning = _show_warning
     args = build_parser().parse_args(argv)
-    commands = {"build": cmd_build, "list": cmd_list, "lookup": cmd_lookup, "lineage": cmd_lineage, "search": cmd_search, "translate": cmd_translate, "serve": cmd_serve}
+    commands = {"build": cmd_build, "list": cmd_list, "lookup": cmd_lookup, "lineage": cmd_lineage, "search": cmd_search, "translate": cmd_translate, "genome": cmd_genome, "serve": cmd_serve}
     try:
         return int(commands[args.command](args))
     except KeyboardInterrupt:

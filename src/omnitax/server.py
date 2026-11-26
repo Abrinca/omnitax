@@ -2,7 +2,7 @@
 
 One file serves every taxonomy in it.  The endpoints are the batched primitives of
 :class:`omnitax.store.Store` (``nodes``, ``ancestors``, ``children``, ``names``, ``search``,
-``genomes``, ``genomes_under``) plus ``rows`` for export, so :class:`omnitax.remote.RemoteStore`
+``genomes``, ``organisms``, ``genomes_under``), ``meta``, and ``rank`` and ``rows`` to stream, so :class:`omnitax.remote.RemoteStore`
 gets the same answers from a server as :class:`omnitax.sqlite.SqliteStore` from the file, and
 every algorithm runs in the client.  Records travel as ``[id, parent, rank, name, attrs]``.
 
@@ -48,6 +48,7 @@ from .limits import (
 )
 from .paths import SOCKET_MODE
 from .sqlite import SqliteStore, list_taxonomies
+from .core import MATCHES
 from .store import NO_ATTRS, Rec, pick
 
 log = logging.getLogger("uvicorn.error")
@@ -191,12 +192,12 @@ def _names(store: SqliteStore, body: dict[str, Any]) -> Any:
 
 
 def _search(store: SqliteStore, body: dict[str, Any]) -> Any:
-    text, rank, fuzzy, limit = body.get("text"), body.get("rank"), body.get("fuzzy", False), body.get("limit", 10)
+    text, rank, match, limit = body.get("text"), body.get("rank"), body.get("match", "prefix"), body.get("limit", 10)
     if not isinstance(text, str) or not isinstance(rank, str | None):
         raise RequestError("'text' and 'rank' must be strings")
-    if not isinstance(fuzzy, bool) or not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
-        raise RequestError("'fuzzy' must be true or false and 'limit' a positive integer")
-    hits = store.search(_text(text, "'text'", empty=True), None if rank is None else _text(rank, "'rank'"), fuzzy, min(limit, MAX_SEARCH))
+    if match not in MATCHES or not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise RequestError(f"'match' is one of {', '.join(MATCHES)} and 'limit' a positive integer")
+    hits = store.search(_text(text, "'text'", empty=True), None if rank is None else _text(rank, "'rank'"), match, min(limit, MAX_SEARCH))
     return {"hits": [_wire(r) for r in hits]}
 
 
@@ -215,20 +216,35 @@ async def _list(request: Request) -> JSONResponse:
     return JSONResponse({"max_batch": MAX_BATCH, "taxonomies": entries})
 
 
+def _organisms(store: SqliteStore, body: dict[str, Any]) -> Any:
+    return {"organisms": store.organisms(_strings(body, "keys"))}
+
+
 @answers_errors
-async def _rows(request: Request) -> Any:
-    """Newline-delimited JSON, one record per line: ``nodes``, ``names``, ``aliases`` or ``genomes``."""
+async def _meta(request: Request) -> JSONResponse:
+    store = request.app.state.catalog.store(request.path_params["taxonomy"])
+    return JSONResponse(await anyio.to_thread.run_sync(store.meta))
+
+
+@answers_errors
+async def _stream(request: Request) -> Any:
+    """Newline-delimited JSON, one value per line: ``rows/{nodes,names,aliases,genomes}`` of a
+    taxonomy, or ``rank/{rank}``, the nodes of a rank."""
     catalog: Catalog = request.app.state.catalog
-    part = request.path_params["part"]
+    params = request.path_params
     if not catalog.export:
         raise RequestError("this server does not export whole taxonomies", 403)
-    if part not in ("nodes", "names", "aliases", "genomes"):
+    store = catalog.store(params["taxonomy"])
+    if "rank" in params:
+        stream = store.of_rank(params["rank"])
+    elif params["part"] in ("nodes", "names", "aliases", "genomes"):
+        stream = getattr(store.rows(), params["part"])
+    else:
         raise RequestError("the parts are nodes, names, aliases and genomes", 404)
-    stream = getattr(catalog.store(request.path_params["taxonomy"]).rows(), part)
 
     def lines() -> Iterator[bytes]:
         for item in stream:
-            yield json.dumps(_wire(item) if isinstance(item, Rec) else item, separators=(",", ":")).encode() + b"\n"
+            yield json.dumps(_wire(item) if isinstance(item, Rec) else list(item), separators=(",", ":")).encode() + b"\n"
 
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 
@@ -237,13 +253,16 @@ def taxonomy_routes() -> list[Route]:
     post = lambda name, call: Route(f"/{{taxonomy}}/{name}", _endpoint(call), methods=["POST"])  # noqa: E731
     return [
         Route("/taxonomies", _list, methods=["GET"]),
-        Route("/{taxonomy}/rows/{part}", _rows, methods=["GET"]),
+        Route("/{taxonomy}/rows/{part}", _stream, methods=["GET"]),
+        Route("/{taxonomy}/rank/{rank}", _stream, methods=["GET"]),
+        Route("/{taxonomy}/meta", _meta, methods=["GET"]),
         post("nodes", _nodes),
         post("ancestors", _ancestors),
         post("children", _children),
         post("names", _names),
         post("search", _search),
         post("genomes", _genomes),
+        post("organisms", _organisms),
         post("genomes_under", _genomes_under),
     ]
 
@@ -263,7 +282,7 @@ async def _root(request: Request) -> JSONResponse:
         {
             "service": "omnitax",
             "version": __version__,
-            "endpoints": ["/health", "/taxonomies", "/{taxonomy}/{nodes,ancestors,children,names,search,genomes,genomes_under}", "/{taxonomy}/rows/{nodes,names,aliases,genomes}"],
+            "endpoints": ["/health", "/taxonomies", "/{taxonomy}/{nodes,ancestors,children,names,search,genomes,organisms,genomes_under}", "/{taxonomy}/{meta,rank/RANK,rows/{nodes,names,aliases,genomes}}"],
         }
     )
 

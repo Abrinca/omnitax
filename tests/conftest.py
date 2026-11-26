@@ -21,7 +21,7 @@ def load_gtdb() -> Taxonomy:
     return omnitax.load("gtdb", "232", files=[DATA / "gtdb" / n for n in ("bac120_taxonomy_r232.tsv", "ar53_taxonomy_r232.tsv")])
 
 
-def gtdb_links() -> list[tuple[str, str]]:
+def gtdb_links() -> list[tuple]:
     return list(omnitax.loaders.gtdb_links("232", files=[DATA / "gtdb" / f"{k}_metadata_r232.tsv" for k in ("bac120", "ar53")]))
 
 

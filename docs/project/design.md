@@ -54,12 +54,15 @@ t = tax["562"]                 # Taxon; KeyError when unknown; tax.get() → Non
 t.name, t.rank, t.parent, t.children, t.attrs   # attrs: taxonomy-specific (NCBI genetic codes, specified_species, …)
 t.lineage()                    # root … t, as Taxa
 t.lineage(ranks=omnitax.STANDARD_RANKS)   # fixed slots, None where missing
+t.lineage(root="2")            # cut at an ancestor
 t.at("genus")                  # ancestor-or-self at a rank, or None
 t.closest(ranks=…, formal=True)            # nearest ancestor-or-self with one of the ranks
 t.leaves(), t.descendants()
 
 tax.many(ids)                  # batched lookup
-tax.search("escherichia", rank="genus", fuzzy=True)
+tax.search("escherichia", rank="genus", match="fuzzy")   # "exact" | "prefix" | "substring" | "fuzzy"
+tax.of_rank("genus")           # every node of a rank, streamed
+tax.meta["genetic_codes"]      # tables about the taxonomy (NCBI: divisions, genetic codes)
 tax.genome("GCF_000005845.2")  # accession → Taxon (versioned or not)
 tax.lca(ids)                   # = consensus(ids, threshold=1.0)
 tax.consensus(ids_or_weights, threshold=0.9, exclude=tax.uninformative)
@@ -81,7 +84,8 @@ small.write("tax.tsv", columns=["id", "rank", "name_lineage"])
 
 A taxonomy's data travels as `Rows` (`omnitax.store`): four streams, `nodes`
 (`Rec(id, parent, rank, name, attrs)`), `names` (`node, name, class`),
-`aliases` (`old, new | None`) and `genomes` (`accession, node`).  Loaders
+`aliases` (`old, new | None`), `genomes` (`GenomeRow(accession, node, organism)`, the
+organism optional) and a small `meta` table (JSON-able, per taxonomy).  Loaders
 produce them, `MemoryStore(rows)` takes them in, `Store.rows()` gives them
 out again, so every copying edit is a filter over streams and works the same
 for any store.  The primitives (all batched, unknown ids left out, aliases
@@ -92,8 +96,11 @@ answered with the current node under the id asked):
 | `nodes(ids)` | `{id: Rec}` |
 | `ancestors(ids)` | `{id: [Rec]}`, root first, the node last |
 | `children(ids)` | `{id: [Rec]}` |
-| `search(text, rank, fuzzy, limit)` | `[Rec]`: exact, prefix, then fuzzy |
+| `search(text, rank, match, limit)` | `[Rec]`: exact, then (by `match`) prefix, substring or fuzzy |
+| `of_rank(rank)` | every `Rec` of a rank, streamed |
+| `meta()` | the taxonomy's metadata tables |
 | `genomes(keys)` | `{genome key: node id}` |
+| `organisms(keys)` | `{genome key: organism name}` |
 | `genomes_under(id)` | `{genome key: node id}` at and below a node |
 | `rows()` | everything |
 
@@ -184,6 +191,37 @@ weighting is a small gain (leave-one-species-out at 0.9: precision 90.8 → 91.6
 the cap trades resolution for precision (93.1 %, yield 2.01; leaf+cap 93.8 %, yield 1.97); the table is in the
 benchmark README.  The default is `leaf`, no cap.
 
+**Details.** `consensus` and `translate` take `details=True` and then return a `Placement(taxon, support,
+total, votes)` (one mechanism: both call `_consensus`, which returns the answer and every vote as lineage
+ids, and `_placement` turns that into the object): `support` is the weight at or below the *final* taxon
+(after the rank lift and the cap), `total` the voting weight, `votes` the whole input distribution as
+`(Taxon, weight)`, heaviest first; for `translate` that is multitax's `translate(counts=True)`.  The default
+return stays the taxon, so nothing is built (no extra lookup) unless asked.
+
+**Search** has one parameter, `match`: `exact`, `prefix` (default), `substring`, `fuzzy`; each finds what
+the one before finds and then more, each node once, best first, so they nest cleanly (replacing `fuzzy=`).
+On SQLite, substring uses the vocabulary trigram index to expand each word of three letters or more to the
+words that contain it, the word index to find names with those words, and `instr` to check the rest;
+shorter words (or a taxonomy saved without the index) are scanned.
+
+**Genomes** may carry an organism name (NCBI assembly summaries, GTDB `ncbi_organism_name`).  `genome()`
+still returns the Taxon; `genomes(accessions)` is the batched form returning `Genome(taxon, organism)`;
+the store has a separate `organisms(keys)` primitive, so translation never pays for names.
+
+**GTDB `representatives=True`** is a load option: the taxonomy keeps all its nodes but only the species-
+representative genomes (`gtdb_representative` of the metadata files).  multitax's `convert` uses exactly
+those genomes of the *source* release and looks them up in the target's full genome table, which is
+`old.translate(clade, new)` with `old` loaded with representatives.  multitax returns the set of target
+nodes of the clade's rank; `details=True` gives that set with weights.
+
+**Metadata** (`Rows.meta`, `Taxonomy.meta`, the `meta` column of the `taxonomy` table, `GET
+/{taxonomy}/meta`): NCBI's division and genetic code tables, with ids as strings (JSON); a node's attrs
+hold the ids, so a genetic code is `tax.meta["genetic_codes"][str(t.attrs["genetic_code"])]`.  No NCBI
+specific property on `Taxon`: it stays generic.  SQLite layout version 3 (genome organism, meta).
+
+**Not done:** multitax's `latest` column of `write`: for a node of the taxonomy it is the node itself
+(merged ids are aliases, which `many` resolves), so the column would only repeat `id`.
+
 ## SQLite file
 
 One file, many taxonomies, addressed as `kind:version` (a bare `kind` is the newest version; no
@@ -192,12 +230,12 @@ name is fine for a file with one).  Every table is keyed by the taxonomy's row i
 
 | table | content |
 |---|---|
-| `taxonomy` | id, kind, version, sources, built, fuzzy, counts |
+| `taxonomy` | id, kind, version, sources, built, fuzzy, counts, meta (JSON) |
 | `attrs` | taxonomy, id, JSON: one row per *distinct* attribute set |
 | `node` | taxonomy, id, parent, rank, name, attrs (an `attrs.id`) |
 | `name` | taxonomy, node, name, class, lowercase name: **every** name, the node's own first (class `name`) |
 | `alias` | taxonomy, old id, new id (NULL: deleted) |
-| `genome` | taxonomy, key (the accession's number), node |
+| `genome` | taxonomy, key (the accession's number), node, organism (optional) |
 
 Deviations from the first sketch: attributes are interned in `attrs` (NCBI's attribute JSON
 would have been 400 MB of 1.1 GB; now it is a few thousand rows), and `name` holds the primary names
@@ -220,9 +258,9 @@ NCBI in about 35 s).
 demand and found again when taxonomies are added or replaced) lives in `app.state.catalog`, so
 `taxonomy_routes()` can be mounted anywhere.  Endpoints mirror the store protocol and are batched:
 `GET /taxonomies` (with the batch limit, so `RemoteStore` splits to it), `POST /{taxonomy}/nodes`,
-`/ancestors`, `/children`, `/names`, `/search`, `/genomes`, `/genomes_under` (capped at 500 000
+`/ancestors`, `/children`, `/names`, `/search`, `/genomes`, `/organisms`, `/genomes_under` (capped at 500 000
 keys; a client that gets `truncated` refuses and says to translate locally) and
-`GET /{taxonomy}/rows/{nodes,names,aliases,genomes}` as NDJSON (four independent streams, because
+`GET /{taxonomy}/meta`, `GET /{taxonomy}/rank/{rank}` and `GET /{taxonomy}/rows/{nodes,names,aliases,genomes}` as NDJSON (four independent streams, because
 `Rows` has four independent iterables; `--no-export` refuses them).  Algorithms run in the client.
 
 `ancestors` answers `{lineages: {id: [ids]}, nodes: {id: record}}`: every node once, since lineages

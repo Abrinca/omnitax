@@ -21,6 +21,10 @@ A `SPEC` is `kind[:version][+modifier]...`:
 | `ott`, `ott:3.6` | Open Tree taxonomy 3.7.3 (default) and 3.6 |
 | `custom:NAME` | your own table, from `--file custom=PATH` |
 
+Modifiers: `ncbi+assemblies` and `ncbi+gtdb:VERSION` add genomes (below), and `gtdb:VERSION+representatives`
+keeps only the species-representative genomes of that release (it also reads the release's metadata
+files; with `--file`, pass them too). `--url KIND=URL` downloads from your own URL instead of the default.
+
 | Option | Default | Meaning |
 |---|---|---|
 | `-o`, `--output FILE` | required | the SQLite file |
@@ -45,8 +49,8 @@ omnitax build -o taxonomies.sqlite --file gtdb=bac120.tsv.gz --file gtdb=ar53.ts
 Genomes link taxonomies: GTDB's own files name the genome (`RS_GCF_000005845.2`) of each species;
 NCBI's assembly summaries name its taxid. Two modifiers of `ncbi` add them as genomes of NCBI:
 
-- `ncbi+assemblies`: NCBI's RefSeq and GenBank assembly summaries (about 2.5 million genomes;
-  streamed, not stored unless `--cache-dir` is given).
+- `ncbi+assemblies`: NCBI's RefSeq and GenBank assembly summaries (about 2.5 million genomes, with their
+  organism names; streamed, not stored unless `--cache-dir` is given).
 - `ncbi+gtdb:232`: the NCBI taxid of every genome of GTDB 232, from GTDB's metadata files (two
   downloads of about 100 MB; `--file gtdb-links=PATH` for local copies). It is much smaller than the
   assembly summaries, and it covers exactly the genomes GTDB knows.

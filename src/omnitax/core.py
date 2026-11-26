@@ -12,10 +12,10 @@ import gzip
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from itertools import batched, chain
-from typing import Any
+from typing import Any, NamedTuple
 
 from .memory import MemoryStore
-from .store import NO_ATTRS, Rec, Rows, Store, genome_key
+from .store import NO_ATTRS, GenomeRow, Rec, Rows, Store, genome_key
 
 STANDARD_RANKS = ("domain", "phylum", "class", "order", "family", "genus", "species")
 
@@ -30,9 +30,34 @@ DEFAULT_THRESHOLD = 0.9
 #: turn an exact tie into a coin toss.
 EPSILON = 1e-9
 
+#: How ``search`` compares: each mode finds what the one before finds, then more.
+MATCHES = ("exact", "prefix", "substring", "fuzzy")
+
 COLUMNS = ("id", "parent", "rank", "name", "lineage", "name_lineage", "rank_lineage", "leaves", "children")
 
 type Ids = str | int | Taxon | Iterable[str | int | Taxon]
+
+
+class Placement(NamedTuple):
+    """A consensus with its evidence (``details=True``): the ``taxon`` (or ``None``), the weight
+    ``support`` of the votes at or below it, the ``total`` voting weight, and every vote as
+    ``(taxon, weight)``, heaviest first."""
+
+    taxon: Taxon | None
+    support: float
+    total: float
+    votes: list[tuple[Taxon, float]]
+
+    @property
+    def share(self) -> float:
+        return self.support / self.total if self.total else 0.0
+
+
+class Genome(NamedTuple):
+    """What a taxonomy knows of a genome: its ``taxon`` and (when recorded) its ``organism`` name."""
+
+    taxon: Taxon
+    organism: str | None
 
 
 def _id(node: Any) -> str:
@@ -52,6 +77,11 @@ def _slots(lineage: Sequence[Rec], ranks: Sequence[str]) -> list[Rec | None]:
 def _formal(rec: Rec) -> bool:
     """Informal species ("Escherichia sp. X") are marked ``specified_species`` false by NCBI."""
     return not (rec.rank == "species" and rec.attrs.get("specified_species") == 0)
+
+
+def _closest(chain: Sequence[Rec], ranks: Sequence[str] | None, formal: bool) -> Rec | None:
+    """The last node of a lineage with one of ``ranks`` (any rank when ``None``), skipping informal species when ``formal``."""
+    return next((r for r in reversed(chain) if (ranks is None or r.rank in ranks) and (not formal or _formal(r))), None)
 
 
 class Taxon:
@@ -96,9 +126,15 @@ class Taxon:
     def _lineage(self) -> list[Rec]:
         return self.taxonomy.store.ancestors([self.id])[self.id]
 
-    def lineage(self, ranks: Sequence[str] | None = None) -> list[Taxon] | list[Taxon | None]:
-        """Root to this node; with ``ranks``, one slot per rank (``None`` where missing)."""
-        recs = self._lineage() if ranks is None else _slots(self._lineage(), ranks)
+    def lineage(self, ranks: Sequence[str] | None = None, root: Any = None) -> list[Taxon] | list[Taxon | None]:
+        """Root to this node; with ``ranks``, one slot per rank (``None`` where missing).  ``root``
+        (an id or taxon) starts the lineage at that ancestor instead; it is empty (all slots
+        ``None``) when ``root`` is not an ancestor of this node."""
+        chain = self._lineage()
+        if root is not None:
+            start = next((i for i, r in enumerate(chain) if r.id == _id(root)), None)
+            chain = chain[start:] if start is not None else []
+        recs = chain if ranks is None else _slots(chain, ranks)
         return [self.taxonomy._taxon(r) if r else None for r in recs]  # type: ignore[return-value]
 
     def at(self, rank: str) -> Taxon | None:
@@ -108,10 +144,8 @@ class Taxon:
     def closest(self, ranks: Sequence[str] | None = None, formal: bool = False) -> Taxon | None:
         """The nearest node, this one included, of one of ``ranks`` (any rank when ``None``);
         ``formal`` skips informally named species."""
-        for rec in reversed(self._lineage()):
-            if (ranks is None or rec.rank in ranks) and (not formal or _formal(rec)):
-                return self.taxonomy._taxon(rec)
-        return None
+        rec = _closest(self._lineage(), ranks, formal)
+        return self.taxonomy._taxon(rec) if rec else None
 
     def descendants(self) -> list[Taxon]:
         return [self.taxonomy._taxon(r) for r, _ in self.taxonomy._descend([self._rec]) if r.id != self.id]
@@ -180,15 +214,40 @@ class Taxonomy:
         found = self.store.nodes(keys)
         return [self._taxon(found[k]) if k in found else None for k in keys]
 
-    def search(self, text: str, rank: str | None = None, fuzzy: bool = False, limit: int = 10) -> list[Taxon]:
-        """Names (and synonyms) equal to ``text``, then starting with it, then (``fuzzy``) like it."""
-        return [self._taxon(r) for r in self.store.search(text, rank, fuzzy, limit)]
+    def search(self, text: str, rank: str | None = None, match: str = "prefix", limit: int = 10) -> list[Taxon]:
+        """Nodes with a name or synonym (any case) equal to ``text``, then, by ``match``:
+        ``"exact"`` nothing more; ``"prefix"`` (default) names that start with it;
+        ``"substring"`` names that contain it; ``"fuzzy"`` names that resemble it (typos).  Each
+        node once, best match first."""
+        if match not in MATCHES:
+            raise ValueError(f"match is one of {', '.join(MATCHES)}")
+        return [self._taxon(r) for r in self.store.search(text, rank, match, limit)]
+
+    def of_rank(self, rank: str) -> Iterator[Taxon]:
+        """Every node of ``rank``, streamed."""
+        return (self._taxon(r) for r in self.store.of_rank(rank))
+
+    @property
+    def meta(self) -> Mapping[str, object]:
+        """Tables about the whole taxonomy.  NCBI: ``divisions`` (``{"0": {"code": "BCT", "name":
+        "Bacteria"}}``) and ``genetic_codes`` (``{"11": {"name": ..., "amino_acids": ..., "starts": ...}}``);
+        the ids are those in a node's attrs (``division``, ``genetic_code``, ...), as strings."""
+        return self.store.meta()
 
     def genome(self, accession: str) -> Taxon | None:
         """The node of a genome, by any accession: ``GCF_000005845.2``, ``GCA_000005845`` and
         ``RS_GCF_000005845.1`` are one genome (see :func:`omnitax.store.genome_key`)."""
         node = self.store.genomes([genome_key(accession)]).get(genome_key(accession))
         return self.get(node) if node else None
+
+    def genomes(self, accessions: Iterable[str]) -> dict[str, Genome]:
+        """Several genomes at once, keyed by the accession as given: their taxon and organism
+        name.  Unknown accessions are left out."""
+        accessions = list(accessions)
+        keys = [genome_key(a) for a in accessions]
+        nodes, organisms = self.store.genomes(keys), self.store.organisms(keys)
+        taxa = dict(zip(nodes.values(), self.many(nodes.values())))
+        return {a: Genome(taxa[nodes[k]], organisms.get(k)) for a, k in zip(accessions, keys) if k in nodes and taxa[nodes[k]]}
 
     @property
     def uninformative(self) -> tuple[str, ...]:
@@ -208,7 +267,8 @@ class Taxonomy:
         exclude: Ids = (),
         ranks: Sequence[str] | None = None,
         formal: bool = False,
-    ) -> Taxon | None:
+        details: bool = False,
+    ) -> Taxon | Placement | None:
         """The node that best summarizes ``nodes`` (ids, or ``{id: weight}``).
 
         ``threshold=t`` (default 0.9): the deepest node that strictly more than ``t`` of the
@@ -217,8 +277,17 @@ class Taxonomy:
         their LCA.  Giving both is an error.  Nodes in or below ``exclude`` and unknown ids do
         not vote.  ``ranks``/``formal`` lift the answer to :meth:`Taxon.closest`, which is
         ``None`` when nothing at or above the result has one of the ``ranks``: the signal to
-        try a larger clade.
+        try a larger clade.  ``details=True`` returns a :class:`Placement` (the taxon, its
+        support, the voting weight and the votes) instead of the taxon.
         """
+        taxon, votes = self._consensus(nodes, threshold, top, exclude, ranks, formal)
+        return self._placement(taxon, votes) if details else taxon
+
+    def _consensus(self, nodes, threshold, top, exclude, ranks, formal, finish=None, lineages=None, skip=None):
+        """``(taxon, votes)``: the answer, and every vote as ``(lineage ids, weight)``.  ``finish``
+        may still move the answer (translate's cap); ``lineages`` (fetched with ``attrs=formal``)
+        and ``skip`` (the ids under ``exclude``) save translate a second round trip for what it
+        already knows."""
         if threshold is not None and top is not None:
             raise ValueError("give threshold or top, not both")
         threshold = DEFAULT_THRESHOLD if threshold is None else threshold
@@ -226,26 +295,43 @@ class Taxonomy:
             weights: Mapping[str, float] = {_id(k): w for k, w in nodes.items()}
         else:
             weights = Counter(_ids(nodes))
-        lineages = self.store.ancestors(list(weights), attrs=False)  # only ids vote
-        skip = {r.id for r in self.store.nodes(_ids(exclude)).values()}
-        votes: dict[str, tuple[list[str], float]] = {}  # leaf id -> lineage ids, weight
+        if lineages is None:
+            lineages = self.store.ancestors(list(weights), attrs=formal)  # only ids vote; attrs tell the informal species
+        if skip is None:
+            skip = {r.id for r in self.store.nodes(_ids(exclude)).values()}
+        voting: dict[str, tuple[list[str], float]] = {}  # leaf id -> lineage ids, weight
+        chains: dict[str, list[Rec]] = {}
         for key, weight in weights.items():
             if key in lineages and not any(r.id in skip for r in lineages[key]):
                 ids = [r.id for r in lineages[key]]
-                votes[ids[-1]] = (ids, votes.get(ids[-1], (ids, 0))[1] + weight)
+                voting[ids[-1]] = (ids, voting.get(ids[-1], (ids, 0))[1] + weight)
+                chains[ids[-1]] = lineages[key]
+        votes = list(voting.values())
+        chosen = votes
         if top is not None:
-            total, kept, covered = sum(w for _, w in votes.values()), [], 0.0
-            for ids, weight in sorted(votes.values(), key=lambda v: (-round(v[1], 9), -len(v[0]), v[0][-1])):
-                kept.append((ids, weight))
+            total, chosen, covered = sum(w for _, w in votes), [], 0.0
+            for ids, weight in sorted(votes, key=lambda v: (-round(v[1], 9), -len(v[0]), v[0][-1])):
+                chosen.append((ids, weight))
                 covered += weight
                 if covered >= top * total * (1 - EPSILON):
                     break
-            votes, threshold = {ids[-1]: (ids, w) for ids, w in kept}, 1.0
-        found = self._vote(list(votes.values()), threshold)
-        taxon = self.get(found) if found else None
-        if taxon and (ranks is not None or formal):
-            return taxon.closest(ranks, formal)
-        return taxon
+            threshold = 1.0
+        found = self._vote(chosen, threshold)
+        taxon = None
+        if found:  # the lineage of any vote below it holds it and its ancestors
+            chain = next(chains[ids[-1]] for ids, _ in votes if found in ids)
+            chain = chain[: next(i for i, r in enumerate(chain) if r.id == found) + 1]
+            rec = _closest(chain, ranks, formal) if ranks is not None or formal else chain[-1]
+            taxon = self.get(rec.id) if rec else None
+        if taxon and finish:
+            taxon = finish(taxon)
+        return taxon, votes
+
+    def _placement(self, taxon: Taxon | None, votes: list[tuple[list[str], float]]) -> Placement:
+        support = sum(w for ids, w in votes if taxon and taxon.id in ids)
+        taxa = dict(zip((ids[-1] for ids, _ in votes), self.many([ids[-1] for ids, _ in votes])))
+        ordered = sorted(((taxa[ids[-1]], w) for ids, w in votes), key=lambda v: (-v[1], v[0].id))
+        return Placement(taxon, support, sum(w for _, w in votes), ordered)
 
     @staticmethod
     def _vote(votes: Sequence[tuple[list[str], float]], threshold: float) -> str | None:
@@ -277,8 +363,11 @@ class Taxonomy:
         cap: bool = False,
         threshold: float | None = None,
         top: float | None = None,
-        **options: Any,
-    ) -> Taxon | None:
+        exclude: Ids = (),
+        ranks: Sequence[str] | None = None,
+        formal: bool = False,
+        details: bool = False,
+    ) -> Taxon | Placement | None:
         """``node`` as a node of ``other``: the consensus (see :meth:`consensus`) of the nodes of
         ``other`` that hold the genomes below ``node``.  Needs genomes in both taxonomies.
 
@@ -291,24 +380,27 @@ class Taxonomy:
         one) and a finer result is lifted to its nearest ancestor of a standard rank at most
         ``node``'s.  Without a standard rank in either lineage nothing is capped.  multitax's
         translation is ``weight="genome", cap=True`` with ``top=``.  The rest is as in
-        :meth:`consensus` (``threshold`` defaults to 0.9).
+        :meth:`consensus` (``threshold`` defaults to 0.9); ``details=True`` returns a
+        :class:`Placement` whose ``votes`` are the distribution of the genomes over ``other``
+        (multitax's ``translate(counts=True)``).
         """
         if weight not in ("leaf", "genome"):
             raise ValueError("weight is 'leaf' or 'genome'")
         source = self[node]
         mapped = other.store.genomes(list((under := self.store.genomes_under(source.id))))
-        if skip := {r.id for r in other.store.nodes(_ids(options.get("exclude", ()))).values()}:
-            lineages = other.store.ancestors(sorted(set(mapped.values())), attrs=False)  # genomes of excluded nodes do not vote,
-            mapped = {k: n for k, n in mapped.items() if not any(r.id in skip for r in lineages.get(n, ()))}  # nor share a leaf's weight
+        skip = {r.id for r in other.store.nodes(_ids(exclude)).values()}
+        lineages = other.store.ancestors(sorted(set(mapped.values())), attrs=formal)  # one fetch, for the exclusion and the vote
+        if skip:  # genomes of excluded nodes do not vote, nor share a leaf's weight
+            mapped = {k: n for k, n in mapped.items() if not any(r.id in skip for r in lineages.get(n, ()))}
         if weight == "genome":
-            votes: Counter[str] = Counter(mapped.values())
+            counts: Counter[str] = Counter(mapped.values())
         else:
             size = Counter(under[key] for key in mapped)  # genomes with a node in ``other``, per source node
-            votes = Counter()
+            counts = Counter()
             for key, target in mapped.items():
-                votes[target] += 1 / size[under[key]]
-        result = other.consensus(votes, threshold, top=top, **options)
-        return self._capped(source, result) if cap and result else result
+                counts[target] += 1 / size[under[key]]
+        taxon, votes = other._consensus(counts, threshold, top, exclude, ranks, formal, (lambda t: self._capped(source, t)) if cap else None, lineages, skip)
+        return other._placement(taxon, votes) if details else taxon
 
     @staticmethod
     def _capped(source: Taxon, result: Taxon) -> Taxon:
@@ -348,7 +440,8 @@ class Taxonomy:
             (r for r in rows.nodes if ok(r.id)),
             (n for n in rows.names if ok(n[0])),
             ((old, new) for old, new in rows.aliases if new is None or ok(new)),
-            ((acc, node) for acc, node in rows.genomes if ok(node)),
+            (g for g in rows.genomes if ok(g.node)),
+            rows.meta,
         )
 
     def add(self, id: str | int, parent: str | int | Taxon | None, name: str | None = None, rank: str = "no rank", **attrs: object) -> Taxonomy:
@@ -369,14 +462,16 @@ class Taxonomy:
                 (r._replace(parent=gone.parent) if r.parent == gone.id else r for r in rows.nodes if r.id != gone.id),
                 (n for n in rows.names if n[0] != gone.id),
                 ((old, gone.parent if new == gone.id else new) for old, new in rows.aliases),
-                ((acc, gone.parent if node == gone.id else node) for acc, node in rows.genomes if node != gone.id or gone.parent),
+                (g._replace(node=gone.parent) if g.node == gone.id else g for g in rows.genomes if g.node != gone.id or gone.parent),
+                rows.meta,
             )
         )
 
-    def with_genomes(self, genomes: Iterable[tuple[str, str]]) -> Taxonomy:
-        """With more ``(accession, node id)`` pairs, e.g. GTDB's genome to NCBI taxid links."""
+    def with_genomes(self, genomes: Iterable[tuple]) -> Taxonomy:
+        """With more genomes, ``(accession, node id)`` or ``(accession, node id, organism)``, e.g.
+        GTDB's genome to NCBI taxid links."""
         rows = self.store.rows()
-        return self._derive(rows._replace(genomes=chain(rows.genomes, genomes)))
+        return self._derive(rows._replace(genomes=chain(rows.genomes, (GenomeRow(*g) for g in genomes))))
 
     def save(self, path: str, *, fuzzy: bool = True, log: Callable[[str], None] | None = None) -> None:
         """Add this taxonomy to a SQLite file as ``kind:version``, replacing that taxonomy if the

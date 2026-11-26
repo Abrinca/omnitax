@@ -5,10 +5,10 @@ from __future__ import annotations
 import difflib
 from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from functools import cached_property
 
-from .store import Rec, Rows, genome_key
+from .store import GenomeRow, Rec, Rows, genome_key
 
 MAX_DEPTH = 10_000
 
@@ -24,9 +24,14 @@ class MemoryStore:
         self._names = [(i, n, c) for i, n, c in rows.names if i in nodes]
         self._aliases = {old: new for old, new in rows.aliases if old not in nodes}
         self._genomes: dict[str, str] = {}
-        for accession, node in rows.genomes:
+        self._organisms: dict[str, str] = {}
+        self._meta = dict(rows.meta)
+        for accession, node, *organism in rows.genomes:
             if found := self._resolve(node):
-                self._genomes[genome_key(accession)] = nodes[found].id  # the shared string
+                key = genome_key(accession)
+                self._genomes[key] = nodes[found].id  # the shared string
+                if organism and organism[0]:
+                    self._organisms[key] = organism[0]
 
     def _resolve(self, id: str) -> str | None:
         for _ in range(MAX_DEPTH):  # merged ids may chain
@@ -82,26 +87,41 @@ class MemoryStore:
         pairs.sort(key=lambda p: p[0])
         return [p[0] for p in pairs], [p[1] for p in pairs]
 
-    def search(self, text: str, rank: str | None, fuzzy: bool, limit: int) -> list[Rec]:
+    def search(self, text: str, rank: str | None, match: str, limit: int) -> list[Rec]:
         names, ids = self._by_name
         text = text.lower().strip()
         found: dict[str, Rec] = {}
 
-        def collect(prefix: str, exact: bool) -> None:
-            index = bisect_left(names, prefix)  # the exact matches sort first among the prefix matches
-            while index < len(names) and len(found) < limit:
-                if not (names[index] == prefix if exact else names[index].startswith(prefix)):
-                    break
-                rec = self._nodes[ids[index]]
-                if rank is None or rec.rank == rank:
-                    found.setdefault(rec.id, rec)
+        def take(index: int) -> None:
+            rec = self._nodes[ids[index]]
+            if (rank is None or rec.rank == rank) and len(found) < limit:
+                found.setdefault(rec.id, rec)
+
+        def run(prefix: str, exact: bool) -> None:  # the exact matches sort first among the prefix matches
+            index = bisect_left(names, prefix)
+            while index < len(names) and len(found) < limit and (names[index] == prefix if exact else names[index].startswith(prefix)):
+                take(index)
                 index += 1
 
-        collect(text, exact=False)
-        if fuzzy:
+        run(text, exact=True)
+        if match != "exact":
+            run(text, exact=False)
+        if match == "substring" and len(found) < limit:
+            for index in sorted((i for i, n in enumerate(names) if text in n), key=lambda i: (len(names[i]), ids[i])):
+                take(index)
+        if match == "fuzzy":
             for close in difflib.get_close_matches(text, set(names), n=limit, cutoff=0.7):
-                collect(close, exact=True)
+                run(close, exact=True)
         return list(found.values())[:limit]
+
+    def of_rank(self, rank: str) -> Iterator[Rec]:
+        return (rec for rec in self._nodes.values() if rec.rank == rank)
+
+    def meta(self) -> dict:
+        return self._meta
+
+    def organisms(self, keys: Sequence[str]) -> dict[str, str]:
+        return {k: self._organisms[k] for k in keys if k in self._organisms}
 
     @cached_property
     def _names_of(self) -> dict[str, list[tuple[str, str]]]:
@@ -144,5 +164,6 @@ class MemoryStore:
             self._nodes.values(),
             self._names,
             [(old, new) for old, new in self._aliases.items()],
-            [(key, node) for key, node in self._genomes.items()],
+            [GenomeRow(key, node, self._organisms.get(key)) for key, node in self._genomes.items()],
+            self._meta,
         )

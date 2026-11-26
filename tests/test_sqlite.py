@@ -104,7 +104,7 @@ def test_no_fuzzy_index(tmp_path: Path) -> None:
     tax = omnitax.open(path)
     assert tax.search("escherichia")[0].id == "561"
     with pytest.raises(ValueError, match="no fuzzy-search index"):
-        tax.search("escherichia colli", fuzzy=True)
+        tax.search("escherichia colli", match="fuzzy")
 
 
 def test_reads_are_thread_safe_and_see_a_replaced_file(tmp_path: Path) -> None:

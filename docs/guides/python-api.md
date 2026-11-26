@@ -53,13 +53,26 @@ t = ncbi["562"]                      # KeyError if unknown; ncbi.get("562") give
 t.name, t.rank, t.parent, t.children, t.attrs   # attrs: specified_species, genetic_code, division, ...
 t.lineage()                          # root ... t
 t.lineage(ranks=omnitax.STANDARD_RANKS)   # one slot per rank, None where missing
+t.lineage(root="2")                  # from that ancestor down (empty if it is not an ancestor)
 t.at("genus")                        # this node or its ancestor of that rank, or None
 t.closest(ranks=["species", "genus"], formal=True)   # nearest one; formal skips "Escherichia sp. X"
 t.leaves(), t.descendants()
 t.names                              # [(name, class)]: its own name, then synonyms, common names, ...
 ncbi.many(["562", "12", "nope"])     # one batch; merged ids give the current node, unknown gives None
-ncbi.search("escherichia coli", rank="species", fuzzy=True, limit=5)
+ncbi.search("escherichia coli", rank="species", match="fuzzy", limit=5)
+ncbi.of_rank("genus")                # every node of a rank, streamed (a generator of Taxa)
+ncbi.meta["divisions"]["0"]          # tables about the taxonomy: NCBI's divisions and genetic codes
+ncbi.meta["genetic_codes"][str(t.attrs["genetic_code"])]   # {'name': 'Bacterial, ...', 'amino_acids': ..., 'starts': ...}
 ```
+
+`search` finds what the first `match` mode finds, then more, each node once, best first:
+
+| `match` | finds |
+|---|---|
+| `"exact"` | names or synonyms equal to the text, any case (multitax `exact`, sylphd `by_name`) |
+| `"prefix"` (default) | and names that start with it |
+| `"substring"` | and names that contain it, shortest first (multitax `exact=False`); words of three letters or more go through the trigram index, so it takes milliseconds on NCBI |
+| `"fuzzy"` | and names that resemble it (typos) |
 
 Merged and deleted ids are aliases: `ncbi["12"].id == "562"`.
 
@@ -77,7 +90,7 @@ ncbi.consensus(ids, ranks=omnitax.STANDARD_RANKS, formal=True)  # lifted to a st
 releases of one taxonomy):
 
 ```python
-links = omnitax.loaders.gtdb_links("232")          # (accession, NCBI taxid) from GTDB's metadata
+links = omnitax.loaders.gtdb_links("232")          # (accession, NCBI taxid, organism) from GTDB's metadata
 ncbi = omnitax.load("ncbi", assemblies=links)       # or assemblies=True for NCBI's own assembly summaries
 gtdb.translate("g__Escherichia", ncbi)              # -> NCBI node
 ncbi.translate("562", gtdb, threshold=0.5)          # default 0.9; options are those of consensus
@@ -112,6 +125,51 @@ genus or below). Use a lower threshold to resolve deeper at the cost of precisio
 Accessions are accepted raw everywhere (`GCF_000005845.2`, `GCA_000005845`, `RS_GCF_000005845.2`,
 versioned or not): `genome`, `with_genomes`, `save` and the loaders turn them into genome keys
 (`omnitax.store.genome_key`, the digits) and the stores only ever see keys.
+
+### Details: the evidence behind an answer
+
+`consensus(..., details=True)` and `translate(..., details=True)` return a `Placement` instead of the
+taxon: `taxon` (or `None`), `support` (the weight at or below it), `total` (the voting weight),
+`share` (`support / total`) and `votes`, every vote as `(taxon, weight)`, heaviest first.
+
+```python
+p = gtdb.translate("g__Escherichia", ncbi, details=True)
+p.taxon, p.share                       # Escherichia (genus), 0.97
+[(t.name, round(w, 2)) for t, w in p.votes[:3]]    # the distribution over NCBI: multitax's translate(counts=True)
+```
+
+With `cap=True` or `ranks=` the support is that of the final taxon. Excluded and unknown nodes are not votes.
+
+### Genomes
+
+```python
+ncbi.genome("GCF_000005845.2")                         # the Taxon
+ncbi.genomes(["GCF_000005845.2", "GCA_000000001"])     # {accession as given: Genome(taxon, organism)}, one batch
+```
+
+The organism name comes from NCBI's assembly summaries and GTDB's metadata (`ncbi_organism_name`);
+`with_genomes` takes `(accession, node)` or `(accession, node, organism)`.
+
+### GTDB releases through representatives
+
+multitax's `convert` places a clade of one GTDB release into another through the species
+**representatives** of the source release. Here:
+
+```python
+old = omnitax.load("gtdb", "214.1", representatives=True)   # genomes: only the representatives (downloads the metadata too)
+new = omnitax.load("gtdb", "232")
+old.translate("g__Lactobacillus", new, details=True)        # the distribution of those genomes over 232
+```
+
+`representatives=True` keeps the whole tree and only the representative genomes of the taxonomy it
+is loaded for (the target needs all of its genomes). multitax's `convert` returns the *set* of 232
+nodes of the same rank; `details=True` gives the same set with weights (`votes`), and `translate`
+the single consensus. With `omnitax build` it is `gtdb:214.1+representatives`.
+
+### Your own sources
+
+`load(kind, version, urls=[...])` downloads from your URLs instead of the defaults (as multitax's
+`urls`); `files=` reads local files. `version` is then only a label.
 
 ### A nearest-taxon walk
 

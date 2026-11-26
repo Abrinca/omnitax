@@ -50,8 +50,8 @@ def test_gtdb_taxonomy_and_genomes() -> None:
 
 def test_gtdb_links_and_translation() -> None:
     links = list(omnitax.loaders.gtdb_links("232", files=[DATA / "gtdb" / "bac120_metadata_r232.tsv"]))
-    assert ("RS_GCF_000005845.2", "83333") in links
-    assert all(taxid != "none" for _, taxid in links)
+    assert ("RS_GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655") in links
+    assert all(taxid.isdigit() for _, taxid, _ in links)
 
 
 def test_silva() -> None:
@@ -120,7 +120,7 @@ def test_gtdb_links_read_every_metadata_header(name: str, tmp_path: Path) -> Non
     with tarfile.open(tar, "w:gz") as archive:
         archive.add(source, arcname="ar122_metadata_r202.tsv")
     for files in ([source], [gz], [tar]):  # plain, .tsv.gz and .tar.gz releases
-        assert list(omnitax.loaders.gtdb_links("232", files=files)) == VARIANTS[name]
+        assert [(a, t) for a, t, _ in omnitax.loaders.gtdb_links("232", files=files)] == VARIANTS[name]
 
 
 def test_every_gtdb_release_has_urls_for_both_files() -> None:
@@ -128,3 +128,26 @@ def test_every_gtdb_release_has_urls_for_both_files() -> None:
         taxonomy, metadata = (omnitax.loaders._gtdb_urls(version, m) for m in (False, True))
         assert len(taxonomy) == len(metadata) >= 1
         assert all(u.startswith(f"https://data.gtdb.ecogenomic.org/releases/release{version.split('.')[0]}/{version}") for u in taxonomy + metadata)
+
+
+def test_gtdb_representatives_keep_only_the_representative_genomes() -> None:
+    files = [DATA / "gtdb" / n for n in ("bac120_taxonomy_r232.tsv", "ar53_taxonomy_r232.tsv", "bac120_metadata_r232.tsv", "ar53_metadata_r232.tsv")]
+    every = omnitax.load("gtdb", "232", files=files[:2])
+    reps = omnitax.load("gtdb", "232", files=files, representatives=True)
+    assert every.stats()["genomes"] == 5 and reps.stats()["genomes"] == 3  # r = t in the metadata: three genomes
+    assert reps.genome("GCF_000005845.2").id == "s__Escherichia coli" and reps.genome("GCA_000000001.1") is None
+    assert reps.stats()["nodes"] == every.stats()["nodes"]  # the tree is the same
+
+
+def test_ncbi_assemblies_carry_the_organism(tmp_path: Path) -> None:
+    columns = ["GCF_000005845.2", "PRJ", "SAMN", "na", "reference genome", "511145", "562", "Escherichia coli str. K-12 substr. MG1655"] + ["x"] * 3
+    (tmp_path / "assembly_summary_refseq.txt").write_text("## header\n#assembly_accession\t...\n" + "\t".join(columns) + "\n")
+    (tmp_path / "assembly_summary_genbank.txt").write_text("\t".join(["GCA_000000001.1", "", "", "", "", "562", "562", "Escherichia coli"] + ["x"]) + "\n")
+    rows = list(omnitax.loaders.ncbi_assemblies(cache_dir=tmp_path))
+    assert rows[0] == ("GCF_000005845.2", "511145", "Escherichia coli str. K-12 substr. MG1655") and rows[1].organism == "Escherichia coli"
+
+
+def test_ncbi_division_and_genetic_code_tables_are_kept() -> None:
+    meta = omnitax.load("ncbi", files=[DATA / "ncbi"]).meta
+    assert meta["divisions"]["5"] == {"code": "PRI", "name": "Primates"}
+    assert meta["genetic_codes"]["11"]["name"] == "Bacterial, Archaeal and Plant Plastid" and len(meta["genetic_codes"]["11"]["starts"]) == 64

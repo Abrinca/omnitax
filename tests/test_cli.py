@@ -43,6 +43,14 @@ class TestBuild:
         assert cli.main(["build", "-q", "-o", str(out), f"--file=ncbi={DATA / 'ncbi'}", "--no-fuzzy", "ncbi:current"]) == 0
         assert capsys.readouterr().err == "" and omnitax.taxonomies(out)[1]["fuzzy"] is False and omnitax.taxonomies(out)[1]["genomes"] == 0
 
+    def test_representatives_and_urls(self, tmp_path, capsys) -> None:
+        out = tmp_path / "t.sqlite"
+        files = [f"--file=gtdb={DATA / 'gtdb' / n}" for n in ("bac120_taxonomy_r232.tsv", "ar53_taxonomy_r232.tsv", "bac120_metadata_r232.tsv", "ar53_metadata_r232.tsv")]
+        assert cli.main(["build", "-q", "-o", str(out), *files, "gtdb:232+representatives"]) == 0
+        assert omnitax.taxonomies(out)[0]["genomes"] == 3
+        assert cli.main(["build", "-q", "-o", str(out), "--url", "ncbi=http://127.0.0.1:1/x.tar.gz", "ncbi"]) == 1
+        assert "127.0.0.1:1" in capsys.readouterr().err  # the given URL was used, not the default
+
     def test_custom_trees(self, tmp_path, capsys) -> None:
         out = tmp_path / "t.sqlite"
         assert cli.main(["build", "-q", "-o", str(out), f"--file=custom={DATA / 'custom.tsv'}", "--columns", "id,parent,rank,name", "custom:mine"]) == 0
@@ -82,7 +90,7 @@ class TestQueries:
         assert [r[3] for r in rows[1:]] == ["domain", "", "", "", "", "genus", "species"]
 
     def test_search_and_fuzzy(self, capsys) -> None:
-        code, rows, _ = _main(capsys, "search", "escherichia colli", "--fuzzy", "--rank", "species")
+        code, rows, _ = _main(capsys, "search", "escherichia colli", "--match", "fuzzy", "--rank", "species")
         assert code == 0 and rows[1][0] == "562"
         _, rows, _ = _main(capsys, "search", "escherichia", "--limit", "1")
         assert len(rows) == 2
@@ -102,6 +110,18 @@ class TestQueries:
         assert _main(capsys, *base, "--weight", "genome", "G")[1][1][2] == "T1"
         assert _main(capsys, *base, "--weight", "genome", "--cap", "G")[1][1][2:] == ["G2", "G2", "genus"]
         assert _main(capsys, *base, "C2")[1][1][2] == "T7" and _main(capsys, *base, "--cap", "C2")[1][1][2] == "F2"
+
+    def test_search_matches(self, capsys) -> None:
+        assert [r[0] for r in _main(capsys, "search", "coli", "--match", "substring")[1][1:]] == ["562", "83333"]
+        assert _main(capsys, "search", "coli")[0] == 1 and _main(capsys, "search", "e. coli", "--match", "exact")[1][1][0] == "562"
+
+    def test_genome_and_translate_details(self, capsys) -> None:
+        code, rows, _ = _main(capsys, "genome", "-t", "ncbi:linked", "GCF_000005845.2", "GCA_000000001", "GCF_999")
+        assert code == 1 and rows[1] == ["GCF_000005845.2", "83333", "Escherichia coli K-12", "no rank", "Escherichia coli str. K-12 substr. MG1655"]
+        assert rows[2][1:] == ["562", "Escherichia coli", "species", "Escherichia coli"]
+        base = ["translate", "-t", "src:t", "--to", "dst:t", "--threshold", "0.5", "--weight", "genome", "--details"]
+        code, rows, _ = _main(capsys, *base, "G")
+        assert rows[0][-2:] == ["support", "total"] and rows[1] == ["G", "G", "T1", "T1", "species", "8", "11"]
 
     def test_a_named_taxonomy_that_is_not_there(self, capsys) -> None:
         code, _, err = _main(capsys, "lookup", "-t", "silva", "562")
@@ -183,7 +203,7 @@ class TestServe:
                 with tax:
                     assert (tax.kind, tax.version) == ("ncbi", "current")
                     assert [t.id for t in tax["562"].lineage()] == [t.id for t in local["562"].lineage()] == ["1", "2", "561", "562"]
-                    assert tax.search("escherichia colli", fuzzy=True)[0].id == "562"
+                    assert tax.search("escherichia colli", match="fuzzy")[0].id == "562"
                     assert tax.consensus({"562": 6, "564": 4}, 0.5).id == "562" and tax["562"].names == local["562"].names
                     assert tax.subset(["562"]).stats()["nodes"] == 4  # rows() over the wire
 

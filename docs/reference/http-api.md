@@ -26,6 +26,9 @@ curl --unix-socket "$XDG_RUNTIME_DIR/omnitax.sock" http://localhost/ncbi/nodes -
 | `POST /{taxonomy}/search` | exact, prefix and fuzzy name search |
 | `POST /{taxonomy}/genomes` | the node of genomes, by accession key |
 | `POST /{taxonomy}/genomes_under` | the genomes at and below a node |
+| `POST /{taxonomy}/organisms` | organism names of genomes |
+| `GET /{taxonomy}/meta` | the taxonomy's metadata tables |
+| `GET /{taxonomy}/rank/{rank}` | the nodes of a rank, as NDJSON |
 | `GET /{taxonomy}/rows/{part}` | a whole taxonomy as NDJSON |
 
 Bodies are JSON objects of at most 1 MiB. Ids are strings (an integer is accepted and read as its
@@ -50,14 +53,18 @@ node, under the id you asked for.
 | `ancestors` | `{"ids": [...], "attrs": true}` | `{"lineages": {id: [id, ...root first]}, "nodes": {id: record}}`: every node once, since lineages share most of theirs. `"attrs": false` leaves the records' `attrs` out (`null`); clients send it when they only need ids, as for a consensus (about 5 times smaller on NCBI) |
 | `children` | `{"ids": [...]}` | `{"children": {id: [record]}}`; ids without children are left out |
 | `names` | `{"ids": [...]}` | `{"names": {id: [[name, class], ...]}}`; the node's own name first, class `"name"` |
-| `search` | `{"text": "escherichia c", "rank": null, "fuzzy": false, "limit": 10}` | `{"hits": [record]}`: names equal to the text (any case), then starting with it, then (`fuzzy`) similar ones; one hit per node; `limit` at most 100. Fuzzy search on a taxonomy saved without its index is a `400` |
+| `search` | `{"text": "escherichia c", "rank": null, "match": "prefix", "limit": 10}` | `{"hits": [record]}`: names equal to the text (any case); for `match` `"prefix"` then names starting with it, `"substring"` names containing it, `"fuzzy"` similar ones (`"exact"`: only the first); one hit per node; `limit` at most 100. Fuzzy search on a taxonomy saved without its index is a `400` |
 | `genomes` | `{"keys": [...]}` | `{"genomes": {key: node id}}`; a key is the accession's number (`GCF_000005845.2` is `000005845`) |
 | `genomes_under` | `{"id": "561"}` | `{"genomes": {key: node id}, "truncated": false}`; at most 500 000 genomes, more is `truncated` |
+
+`organisms` takes `{"keys": [...]}` and answers `{"organisms": {key: name}}` (genomes without a name are left out).
+`meta` answers the tables of the taxonomy (NCBI: `divisions`, `genetic_codes`; `{}` for others).
 
 ## Export
 
 `GET /{taxonomy}/rows/nodes`, `names`, `aliases` or `genomes` stream one JSON value per line: node
-records, `[node, name, class]`, `[old id, new id or null]` and `[key, node]`. They are what
+records, `[node, name, class]`, `[old id, new id or null]` and `[key, node, organism or null]`;
+`GET /{taxonomy}/rank/{rank}` the node records of one rank (URL-encode a rank with a space). They are what
 `Taxonomy.subset`, `prune`, `add`, `stats`, `write` and `save` need when the taxonomy is remote.
 `--no-export` answers `403`.
 

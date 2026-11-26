@@ -1,7 +1,7 @@
 # Database
 
 `omnitax build` and `Taxonomy.save` write one SQLite file that holds any number of taxonomies, each
-addressed as `kind:version`. The layout is versioned (`PRAGMA user_version` is `2`); a file of
+addressed as `kind:version`. The layout is versioned (`PRAGMA user_version` is `3`); a file of
 another layout, or any other SQLite file, is refused with a message. Files are opened read-only
 (`mode=ro`, `query_only`), one connection per thread, and a file replaced by renaming another over it
 is reopened on the next call.
@@ -16,7 +16,8 @@ CREATE TABLE taxonomy (
     kind TEXT NOT NULL, version TEXT NOT NULL,  -- UNIQUE (kind, version)
     sources TEXT NOT NULL,                  -- JSON list of URLs or paths
     built TEXT NOT NULL, fuzzy INTEGER NOT NULL,
-    nodes INTEGER, names INTEGER, aliases INTEGER, genomes INTEGER);
+    nodes INTEGER, names INTEGER, aliases INTEGER, genomes INTEGER,
+    meta TEXT NOT NULL DEFAULT '{}');                -- JSON tables about the taxonomy (NCBI: divisions, genetic codes)
 CREATE TABLE attrs (taxonomy INTEGER, id INTEGER, json TEXT,       -- one row per distinct attribute set
     PRIMARY KEY (taxonomy, id)) WITHOUT ROWID;
 CREATE TABLE node (taxonomy INTEGER, id TEXT, parent TEXT,         -- parent is NULL for a root
@@ -27,7 +28,7 @@ CREATE TABLE name (id INTEGER PRIMARY KEY, taxonomy INTEGER, node TEXT,
     name TEXT, class TEXT, lc TEXT);                                -- lc: lower case, for exact and prefix search
 CREATE TABLE alias (taxonomy INTEGER, old TEXT, new TEXT,           -- new is NULL for a deleted id
     PRIMARY KEY (taxonomy, old)) WITHOUT ROWID;
-CREATE TABLE genome (taxonomy INTEGER, key TEXT, node TEXT,         -- key: the accession's number
+CREATE TABLE genome (taxonomy INTEGER, key TEXT, node TEXT, organism TEXT,   -- key: the accession's number
     PRIMARY KEY (taxonomy, key)) WITHOUT ROWID;
 CREATE INDEX node_by_parent ON node (taxonomy, parent);
 CREATE INDEX name_by_lc ON name (taxonomy, lc);

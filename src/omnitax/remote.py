@@ -11,7 +11,7 @@ from typing import Any
 from urllib.parse import quote
 
 from .client import Client
-from .store import NO_ATTRS, Rec, Rows, pick
+from .store import NO_ATTRS, GenomeRow, Rec, Rows, pick
 
 
 def _rec(wire: Sequence[Any]) -> Rec:
@@ -53,9 +53,18 @@ class RemoteStore:
     def names(self, ids: Sequence[str]) -> dict[str, list[tuple[str, str]]]:
         return {i: [tuple(n) for n in ns] for a in self._post("names", "ids", ids) for i, ns in a["names"].items()}  # type: ignore[misc]
 
-    def search(self, text: str, rank: str | None, fuzzy: bool, limit: int) -> list[Rec]:
-        answer = self.client.post(f"{self._path}/search", {"text": text, "rank": rank, "fuzzy": fuzzy, "limit": limit})
+    def search(self, text: str, rank: str | None, match: str, limit: int) -> list[Rec]:
+        answer = self.client.post(f"{self._path}/search", {"text": text, "rank": rank, "match": match, "limit": limit})
         return [_rec(w) for w in answer["hits"]]
+
+    def of_rank(self, rank: str) -> Iterator[Rec]:
+        return (_rec(w) for w in self.client.lines(f"{self._path}/rank/{quote(rank, safe='')}"))
+
+    def meta(self) -> dict:
+        return self.client.get(f"{self._path}/meta")
+
+    def organisms(self, keys: Sequence[str]) -> dict[str, str]:
+        return {k: o for a in self._post("organisms", "keys", keys) for k, o in a["organisms"].items()}
 
     def genomes(self, keys: Sequence[str]) -> dict[str, str]:
         return {k: n for a in self._post("genomes", "keys", keys) for k, n in a["genomes"].items()}
@@ -70,4 +79,4 @@ class RemoteStore:
         def part(name: str) -> Iterator[Any]:
             return self.client.lines(f"{self._path}/rows/{name}")
 
-        return Rows((_rec(w) for w in part("nodes")), (tuple(n) for n in part("names")), (tuple(a) for a in part("aliases")), (tuple(g) for g in part("genomes")))  # type: ignore[arg-type]
+        return Rows((_rec(w) for w in part("nodes")), (tuple(n) for n in part("names")), (tuple(a) for a in part("aliases")), (GenomeRow(*g) for g in part("genomes")), self.meta())  # type: ignore[arg-type]

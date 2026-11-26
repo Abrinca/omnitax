@@ -42,13 +42,26 @@ class TestEndpoints:
         assert bare["lineages"] == {"562": ["1", "2", "561", "562"]} and all(r[4] is None for r in bare["nodes"].values())
         assert sorted(r[0] for r in post("children", {"ids": ["561"]})["children"]["561"]) == ["562", "564", "999"]
         assert post("names", {"ids": [562]})["names"]["562"][1] == ["E. coli", "common name"]
-        hits = post("search", {"text": "escherichia colli", "fuzzy": True, "limit": 2})["hits"]
+        hits = post("search", {"text": "escherichia colli", "match": "fuzzy", "limit": 2})["hits"]
         assert hits[0][0] == "562" and len(hits) <= 2
         assert post("search", {"text": "escherichia", "rank": "genus"})["hits"][0][0] == "561"
         linked = client.post("/ncbi:linked/genomes_under", json={"id": "561"}).json()
         assert sorted(linked["genomes"]) == ["000000001", "000000002", "000000003", "000000005", "000005845"]
         assert linked["genomes"]["000005845"] == "83333"
         assert client.post("/ncbi:linked/genomes", json={"keys": ["000005845", "x"]}).json() == {"genomes": {"000005845": "83333"}}
+
+    def test_organisms_meta_and_ranks(self, client) -> None:
+        organisms = client.post("/ncbi:linked/organisms", json={"keys": ["000005845", "nope"]}).json()
+        assert organisms == {"organisms": {"000005845": "Escherichia coli str. K-12 substr. MG1655"}}
+        meta = client.get("/ncbi:current/meta").json()
+        assert meta["divisions"]["5"]["code"] == "PRI" and meta["genetic_codes"]["1"]["name"] == "Standard"
+        assert client.get("/gtdb:232/meta").json() == {}
+        lines = client.get("/ncbi:current/rank/genus").text.splitlines()
+        assert sorted(json.loads(line)[0] for line in lines) == ["2242", "561", "9605"]
+        assert client.get("/ncbi:current/rank/no%20rank").text.count("\n") == 3  # a rank with a space
+        assert client.get("/ncbi:current/rank/nope").text == ""
+        rows = client.get("/ncbi:linked/rows/genomes").text.splitlines()
+        assert ["000005845", "83333", "Escherichia coli str. K-12 substr. MG1655"] in [json.loads(r) for r in rows]
 
     def test_a_bare_kind_is_its_newest_taxonomy(self, client) -> None:
         assert client.post("/gtdb/nodes", json={"ids": ["g__Escherichia"]}).json()["nodes"]["g__Escherichia"][3] == "Escherichia"
@@ -65,7 +78,7 @@ class TestEndpoints:
             ("nodes", {"ids": ["x" * 201]}, 400),
             ("search", {"text": 5}, 400),
             ("search", {"text": "a", "limit": 0}, 400),
-            ("search", {"text": "a", "fuzzy": "yes"}, 400),
+            ("search", {"text": "a", "match": "regex"}, 400),
             ("genomes", {"keys": "x"}, 400),
             ("ancestors", {"ids": ["1"], "attrs": "no"}, 400),
             ("genomes_under", {}, 400),
@@ -101,6 +114,8 @@ class TestEndpoints:
     def test_export_can_be_refused(self, ncbi_file) -> None:
         with TestClient(create_app(Catalog(ncbi_file, export=False))) as client:
             assert client.get("/ncbi:current/rows/nodes").status_code == 403
+            assert client.get("/ncbi:current/rank/genus").status_code == 403
+            assert client.get("/ncbi:current/meta").status_code == 200
             assert client.post("/ncbi:current/nodes", json={"ids": ["1"]}).status_code == 200
 
 

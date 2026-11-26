@@ -85,7 +85,7 @@ def test_search(ncbi) -> None:
     assert [t.id for t in ncbi.search("e. coli")] == ["562"]  # a common name
     assert [t.id for t in ncbi.search("escherichia", limit=2)] == ["561", "562"]
     assert ncbi.search("escherichia colli") == []
-    assert [t.id for t in ncbi.search("escherichia colli", fuzzy=True)][:1] == ["562"]
+    assert [t.id for t in ncbi.search("escherichia colli", match="fuzzy")][:1] == ["562"]
 
 
 def test_search_ranks_exact_then_prefix_and_dedupes(ncbi) -> None:
@@ -97,9 +97,9 @@ def test_search_ranks_exact_then_prefix_and_dedupes(ncbi) -> None:
 
 
 def test_fuzzy_search_tolerates_typos(ncbi) -> None:
-    assert ncbi.search("escherichia colli", fuzzy=True)[0].id == "562"
-    assert ncbi.search("homo sapeins", fuzzy=True)[0].id == "9606"
-    assert [t.id for t in ncbi.search("escherichia colli", fuzzy=True, rank="species")][:1] == ["562"]
+    assert ncbi.search("escherichia colli", match="fuzzy")[0].id == "562"
+    assert ncbi.search("homo sapeins", match="fuzzy")[0].id == "9606"
+    assert [t.id for t in ncbi.search("escherichia colli", match="fuzzy", rank="species")][:1] == ["562"]
 
 
 def test_uninformative(ncbi, gtdb) -> None:
@@ -370,3 +370,78 @@ def test_write_columns(tree, ncbi, tmp_path: Path) -> None:
     assert "562" in gzip.open(tmp_path / "ncbi.tsv.gz", "rt").read().split()
     with pytest.raises(ValueError):
         tree.write(str(out), ["nope"])
+
+
+# -- details, organisms, ranks, roots, search modes, metadata ------------------
+
+
+def test_consensus_details(tree) -> None:
+    placement = tree.consensus({"a1": 6, "a2": 3, "b1": 1}, 0.7, details=True)
+    assert placement.taxon.id == "A" and (placement.support, placement.total) == (9, 10) and placement.share == 0.9
+    assert [(t.id, w) for t, w in placement.votes] == [("a1", 6), ("a2", 3), ("b1", 1)]  # heaviest first
+    assert tree.consensus({"a1": 6, "a2": 3, "b1": 1}, 0.7).id == "A"  # the default is still the taxon
+    assert tree.consensus({"a1": 1, "U": 3}, 0.5, exclude=["U"], details=True).total == 1  # excluded votes are no votes
+    empty = tree.consensus(["nope"], details=True)
+    assert empty.taxon is None and empty.support == 0 and empty.total == 0 and empty.votes == [] and empty.share == 0
+    lifted = tree.consensus({"a1": 1, "b1": 1}, 1.0, ranks=["species"], details=True)  # the root has no species rank
+    assert lifted.taxon is None and lifted.total == 2
+    top = tree.consensus({"a1": 5, "a2": 4, "b1": 1}, top=0.5, details=True)
+    assert top.taxon.id == "a1" and top.support == 5 and top.total == 10  # the whole distribution, not only the kept votes
+
+
+def test_translate_details_are_the_distribution_over_the_target(src, dst) -> None:
+    placement = src.translate("G", dst, weight="genome", threshold=0.5, details=True)
+    assert placement.taxon.id == "T1" and (placement.support, placement.total) == (8, 11)
+    assert [(t.id, w) for t, w in placement.votes][0] == ("T1", 8) and {t.id for t, _ in placement.votes} == {"T1", "T2", "T3", "T4"}
+    leaf = src.translate("G", dst, threshold=0.5, details=True)  # leaf weights are fractions
+    assert leaf.taxon.id == "G2" and (leaf.support, leaf.total) == (4, 4)  # four leaves, a vote each
+    capped = src.translate("G", dst, weight="genome", threshold=0.5, cap=True, details=True)
+    assert capped.taxon.id == "G2" and capped.support == 11  # the support of the capped answer
+    assert src.translate("G", dst, weight="genome", threshold=0.5, cap=True).id == "G2"
+
+
+def test_genomes_carry_their_organism(ncbi_linked) -> None:
+    found = ncbi_linked.genomes(["GCF_000005845.2", "RS_GCA_000000001", "GCF_999", "GCA_000000006.1"])  # the last has no taxid
+    assert set(found) == {"GCF_000005845.2", "RS_GCA_000000001"}  # unknown ones are left out
+    assert found["GCF_000005845.2"].taxon.id == "83333" and found["GCF_000005845.2"].organism == "Escherichia coli str. K-12 substr. MG1655"
+    assert found["RS_GCA_000000001"].taxon.id == "562" and ncbi_linked.genome("GCF_000005845.2").id == "83333"
+    plain = ncbi_linked.with_genomes([("GCF_100000999.1", "562")]).genomes(["GCF_100000999"])  # a genome without organism
+    assert plain["GCF_100000999"].organism is None
+    named = ncbi_linked.with_genomes([("GCF_100000998.1", "562", "Some organism")]).genomes(["GCF_100000998"])
+    assert named["GCF_100000998"].organism == "Some organism"
+
+
+def test_of_rank(ncbi, gtdb) -> None:
+    assert sorted(t.id for t in ncbi.of_rank("genus")) == ["2242", "561", "9605"] and list(ncbi.of_rank("nope")) == []
+    assert sorted(t.id for t in ncbi.of_rank("domain")) == ["2", "2157", "2759"]  # superkingdom is a domain
+    assert {t.name for t in gtdb.of_rank("species")} == {"Escherichia coli", "Escherichia fergusonii", "Halobacterium salinarum"}
+
+
+def test_lineage_can_start_at_an_ancestor(ncbi) -> None:
+    coli = ncbi[562]
+    assert [t.id for t in coli.lineage(root="2")] == ["2", "561", "562"] and [t.id for t in coli.lineage(root=ncbi[562])] == ["562"]
+    assert [t and t.id for t in coli.lineage(ranks=STANDARD_RANKS, root=561)] == [None] * 5 + ["561", "562"]
+    assert coli.lineage(root="9606") == [] and coli.lineage(ranks=["genus"], root="9606") == [None]  # not an ancestor
+
+
+def test_search_modes(ncbi) -> None:
+    ids = lambda text, **kw: [t.id for t in ncbi.search(text, **kw)]  # noqa: E731
+    assert ids("escherichia", match="exact") == ["561"] and ids("E. COLI", match="exact") == ["562"]
+    assert ids("escherichia", match="prefix")[0] == "561" and "562" in ids("escherichia")  # prefix is the default
+    assert ids("coli") == [] and ids("coli", match="exact") == []
+    assert ids("coli", match="substring") == ["562", "83333"]  # shortest name first, each node once
+    assert ids("ichia col", match="substring") == ["562", "83333"]  # across words, through the word index
+    assert ids("e. c", match="substring") == ["562"]  # words too short for the index: the names are scanned
+    assert ids("escherichia", match="substring")[0] == "561" and ids("colli", match="substring") == []
+    assert ids("coli", match="substring", rank="species") == ["562"] and ids("coli", match="substring", limit=1) == ["562"]
+    assert ids("escherichia colli", match="fuzzy")[0] == "562"
+    with pytest.raises(ValueError, match="match is one of"):
+        ncbi.search("x", match="regex")
+
+
+def test_meta_tables(ncbi, gtdb) -> None:
+    assert ncbi.meta["divisions"]["0"] == {"code": "BCT", "name": "Bacteria"}
+    assert ncbi.meta["genetic_codes"]["11"]["name"].startswith("Bacterial")
+    assert ncbi[562].attrs["genetic_code"] == 11 and str(ncbi[562].attrs["genetic_code"]) in ncbi.meta["genetic_codes"]
+    assert dict(gtdb.meta) == {}
+    assert ncbi.subset(["562"]).meta == ncbi.meta and ncbi.add("x", 1).meta == ncbi.meta  # copies keep them

@@ -1,7 +1,7 @@
 """What a taxonomy is made of, and what a storage backend must answer.
 
-``Rec`` is one node, ``Rows`` is a whole taxonomy as four streams (loaders
-produce them, stores take them in and give them out again).  ``Store`` is the
+``Rec`` is one node, ``Rows`` is a whole taxonomy as four streams and a small metadata
+table (loaders produce them, stores take them in and give them out again).  ``Store`` is the
 protocol the algorithms in :mod:`omnitax.core` are written against: a few
 batched primitives, so a remote store costs one round trip per batch.
 """
@@ -9,7 +9,7 @@ batched primitives, so a remote store costs one round trip per batch.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import NamedTuple, Protocol
 
@@ -26,18 +26,28 @@ class Rec(NamedTuple):
     attrs: Mapping[str, object] = NO_ATTRS
 
 
+class GenomeRow(NamedTuple):
+    """One genome: its accession, the node it belongs to and (optionally) its organism name."""
+
+    accession: str
+    node: str
+    organism: str | None = None
+
+
 class Rows(NamedTuple):
     """A taxonomy as streams (any iterable, usually a lazy generator).
 
     ``names``: ``(node, name, class)`` for names beyond ``Rec.name`` (synonyms, ...).
     ``aliases``: ``(old id, current id | None)``; ``None`` is a deleted id.
-    ``genomes``: ``(accession, node)``.
+    ``genomes``: :class:`GenomeRow`, or a plain ``(accession, node)`` pair.
+    ``meta``: JSON-able tables about the whole taxonomy (NCBI: ``divisions``, ``genetic_codes``).
     """
 
     nodes: Iterable[Rec]
     names: Iterable[tuple[str, str, str]] = ()
     aliases: Iterable[tuple[str, str | None]] = ()
-    genomes: Iterable[tuple[str, str]] = ()
+    genomes: Iterable[tuple] = ()
+    meta: Mapping[str, object] = NO_ATTRS
 
 
 _ACCESSION = re.compile(r"GC[AF]_(\d+)")
@@ -66,9 +76,22 @@ class Store(Protocol):
         """Children of each id (ids without children are left out)."""
         ...
 
-    def search(self, text: str, rank: str | None, fuzzy: bool, limit: int) -> list[Rec]:
-        """Nodes whose name or synonym equals ``text`` (any case), then starts with it,
-        then (``fuzzy``) resembles it."""
+    def search(self, text: str, rank: str | None, match: str, limit: int) -> list[Rec]:
+        """Nodes whose name or synonym equals ``text`` (any case); for ``match`` ``"prefix"`` then
+        also those that start with it, ``"substring"`` then also those that contain it, ``"fuzzy"``
+        then also those that resemble it (``"exact"``: only the first).  Each node once, best first."""
+        ...
+
+    def of_rank(self, rank: str) -> Iterator[Rec]:
+        """Every node of a rank (streamed: NCBI has 2.5 million species)."""
+        ...
+
+    def meta(self) -> Mapping[str, object]:
+        """The taxonomy's metadata tables (see :class:`Rows`)."""
+        ...
+
+    def organisms(self, keys: Sequence[str]) -> dict[str, str]:
+        """Organism name of each genome key that has one."""
         ...
 
     def names(self, ids: Sequence[str]) -> dict[str, list[tuple[str, str]]]:

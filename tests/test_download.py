@@ -102,3 +102,11 @@ def test_load_downloads_the_current_taxdump(http_server, tmp_path, monkeypatch) 
     assert omnitax.load("ncbi", cache_dir=tmp_path / "cache")["562"].name == cached["562"].name
     assert len(requests) == before  # ... and reused
     assert _download.CHUNK_SIZE > 0
+
+
+def test_urls_replace_the_default_sources(http_server, tmp_path) -> None:
+    url, _, requests = http_server
+    tax = omnitax.load("ncbi", "my-mirror", urls=[url])
+    assert tax["562"].name == "Escherichia coli" and tax.version == "my-mirror" and tax.sources == (url,)
+    with pytest.raises(ValueError, match="not both"):
+        omnitax.load("ncbi", files=[tmp_path], urls=[url])

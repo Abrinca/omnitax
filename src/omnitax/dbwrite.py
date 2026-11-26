@@ -19,13 +19,13 @@ from pathlib import Path
 from .store import Rows, genome_key
 
 #: ``PRAGMA user_version`` of the layout; other files are refused.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS taxonomy (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, version TEXT NOT NULL,
     sources TEXT NOT NULL, built TEXT NOT NULL, fuzzy INTEGER NOT NULL,
-    nodes INTEGER, names INTEGER, aliases INTEGER, genomes INTEGER, UNIQUE (kind, version));
+    nodes INTEGER, names INTEGER, aliases INTEGER, genomes INTEGER, meta TEXT NOT NULL DEFAULT '{}', UNIQUE (kind, version));
 CREATE TABLE IF NOT EXISTS attrs (
     taxonomy INTEGER NOT NULL, id INTEGER NOT NULL, json TEXT NOT NULL,
     PRIMARY KEY (taxonomy, id)) WITHOUT ROWID;
@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS alias (
     taxonomy INTEGER NOT NULL, old TEXT NOT NULL, new TEXT,
     PRIMARY KEY (taxonomy, old)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS genome (
-    taxonomy INTEGER NOT NULL, key TEXT NOT NULL, node TEXT NOT NULL,
+    taxonomy INTEGER NOT NULL, key TEXT NOT NULL, node TEXT NOT NULL, organism TEXT,
     PRIMARY KEY (taxonomy, key)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS node_by_parent ON node (taxonomy, parent);
 CREATE INDEX IF NOT EXISTS name_by_lc ON name (taxonomy, lc);
@@ -154,8 +154,8 @@ def write_taxonomy(
             _drop(db, old)
             replaced = True
         tid = db.execute(
-            "INSERT INTO taxonomy (kind, version, sources, built, fuzzy) VALUES (?,?,?,?,?)",
-            (kind, version, json.dumps(list(sources)), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), int(fuzzy)),
+            "INSERT INTO taxonomy (kind, version, sources, built, fuzzy, meta) VALUES (?,?,?,?,?,?)",
+            (kind, version, json.dumps(list(sources)), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), int(fuzzy), json.dumps(dict(rows.meta))),
         ).lastrowid
         say("nodes")
         nodes, names = _insert_nodes(db, tid, rows)
@@ -172,7 +172,7 @@ def write_taxonomy(
         db.execute("DELETE FROM alias WHERE taxonomy = ? AND EXISTS (SELECT 1 FROM node WHERE node.taxonomy = alias.taxonomy AND node.id = alias.old)", (tid,))
         say("genomes")
         for batch in batched(rows.genomes, BATCH):
-            db.executemany("INSERT OR REPLACE INTO genome VALUES (?,?,?)", [(tid, genome_key(a), n) for a, n in batch])
+            db.executemany("INSERT OR REPLACE INTO genome VALUES (?,?,?,?)", [(tid, genome_key(a), n, (o or [None])[0] or None) for a, n, *o in batch])
         db.execute(  # merged ids move to their replacement, unknown and deleted ones go
             "UPDATE genome SET node = (SELECT new FROM alias WHERE alias.taxonomy = genome.taxonomy AND alias.old = genome.node) "
             f"WHERE taxonomy = ? AND {orphan.format(t='genome', c='node')} "
