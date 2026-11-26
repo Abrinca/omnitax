@@ -29,6 +29,8 @@ def adversarial_rows() -> Rows:
         Rec("m1", "3", "species", "Müller's Escherichia-coli"),  # names to normalise, and a homonym
         Rec("m2", "3", "strain", "Escherichia coli K-12"),
         Rec("m3", "3", "no rank", "Escherichia coli"),
+        Rec("y1", "y2", "cycle", "Cycle one"),  # a cycle no root reaches
+        Rec("y2", "y1", "cycle", "Cycle two"),
         *(Rec(f"c{i}", "3", "strain", f"Chain {i}") for i in range(2)),
     ]
     long_chain = [(f"l{i}", f"l{i + 1}") for i in range(MAX_ALIAS_HOPS + 1)] + [(f"l{MAX_ALIAS_HOPS + 1}", "4")]  # one hop too many
@@ -113,14 +115,28 @@ def test_search(stores, match, cap, monkeypatch) -> None:
     for text in QUERIES:
         for rank, classes in ((None, None), ("species", None), (None, ["name"]), ("strain", ["equivalent name", "authority"]), (None, ["synonym", "unique name"])):
             for limit in (1, 10):
-                compare(stores, lambda s, text=text, rank=rank, classes=classes, limit=limit: s.search(text, rank, match, limit, classes))
+                compare(stores, lambda s, text=text, rank=rank, classes=classes, limit=limit: s.search(text, rank, match, limit, classes, None))
+        for within in ("3", "2", "c0", "y1"):  # inside a subtree, also with a rank
+            for rank in (None, "species"):
+                compare(stores, lambda s, text=text, rank=rank, within=within: s.search(text, rank, match, 10, None, within))
 
 
 def test_search_finds_what_it_should(stores) -> None:
-    ask = lambda text, match="prefix", classes=None: [h.rec.id for h in stores["memory"].search(text, None, match, 10, classes)]  # noqa: E731
-    assert [h.rec.id for h in stores["memory"].search("four", "species", "exact", 10, None)] == ["4"]  # a name and a synonym of one node: once
+    ask = lambda text, match="prefix", classes=None: [h.rec.id for h in stores["memory"].search(text, None, match, 10, classes, None)]  # noqa: E731
+    assert [h.rec.id for h in stores["memory"].search("four", "species", "exact", 10, None, None)] == ["4"]  # a name and a synonym of one node: once
     assert ask("e. coli") == ["m2", "m3"] and ask("mullers") == ["m1"] and ask("mayo") == ["m3"]
     assert ask("escherichia coli (m") == [] and ask("escherichia coli (m", classes=["authority"]) == ["m3"] and ask("escherichia coli (migula) castellani", "exact") == ["m3"]
+
+
+def test_subtrees_in_pre_order(stores) -> None:
+    def everywhere(s):
+        return {i: [(r.id, leaf) for r, leaf in s.subtree(i)] for i in ("1", "2", "3", "4", "7", "6", "c0", "y1", "nope", "B")}
+
+    trees = compare(stores, everywhere)
+    assert trees["1"][:5] == [("1", False), ("2", False), ("3", False), ("4", True), ("5", True)] and len(trees["1"]) == 10
+    assert [i for i, _ in trees["3"]] == ["3", "4", "5", "c0", "c1", "m1", "m2", "m3"]  # children in the order of their ids
+    assert trees["B"] == trees["3"] and trees["y1"] == [("y1", True)] and trees["nope"] == [] and trees["7"] == [("7", True)]
+    assert compare(stores, lambda s: sorted(s.genomes_under("2"))) and len(stores["memory"].genomes_under("2", 2)) == len(stores["sqlite"].genomes_under("2", 2)) == 3  # a limit stops after more than that
 
 
 def test_of_rank_and_meta(stores) -> None:

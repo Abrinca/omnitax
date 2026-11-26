@@ -12,7 +12,7 @@ from .sqlite import SqliteStore, list_taxonomies
 
 
 def _wrap(store: Any) -> Taxonomy:
-    return Taxonomy(store, store.kind, store.version or None, store.sources)
+    return Taxonomy(store, store.kind, store.version or None, store.provenance)
 
 
 def open(path: str | os.PathLike[str], taxonomy: str | None = None) -> Taxonomy:

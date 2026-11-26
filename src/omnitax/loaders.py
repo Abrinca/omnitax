@@ -11,14 +11,20 @@ URLs, versions and file formats follow multitax (https://github.com/pirovc/multi
 
 from __future__ import annotations
 
+import datetime
 import gzip
+import hashlib
 import io
 import re
 import sys
 import tarfile
 import tempfile
+import time
+import zipfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
+from email.utils import parsedate_to_datetime
+from functools import cache
 from itertools import chain
 from pathlib import Path
 from types import MappingProxyType
@@ -33,20 +39,33 @@ ROOT = Rec("root", None, "root", "root")  # taxonomies with several top nodes ge
 # -- files ------------------------------------------------------------------
 
 
+def _expand(paths: Iterable[str | Path]) -> list[Path]:
+    """The files of ``paths`` (a directory is the files in it)."""
+    return [path for given in map(Path, paths) for path in (sorted(given.iterdir()) if given.is_dir() else [given])]
+
+
 class Files:
-    """Local files by name: plain, ``.gz`` or inside a tarball (members found by their base name)."""
+    """Local files by name: plain, ``.gz`` or inside a tarball or zip (members found by their base name).
+    ``date``: the day an NCBI dump was made, when the files say (the newest member of a tarball; the name of
+    a dump of the monthly archive, ``new_taxdump_2026-10-01.zip``, whose members are of the day before)."""
 
     def __init__(self, paths: Iterable[str | Path]) -> None:
         self._items: dict[str, tuple[Path, str | None]] = {}
-        for given in map(Path, paths):
-            for path in sorted(given.iterdir()) if given.is_dir() else [given]:
-                if tarfile.is_tarfile(path):
-                    with tarfile.open(path) as tar:
-                        for member in tar.getmembers():
-                            if member.isfile():
-                                self._items[Path(member.name).name] = (path, member.name)
-                else:
-                    self._items[path.name.removesuffix(".gz")] = (path, None)
+        self.date: str | None = None
+        for path in _expand(paths):
+            if tarfile.is_tarfile(path):
+                with tarfile.open(path) as tar:
+                    members = [m for m in tar.getmembers() if m.isfile()]
+                if members:
+                    self.date = time.strftime("%Y-%m-%d", time.gmtime(max(m.mtime for m in members)))
+                self._items.update((Path(m.name).name, (path, m.name)) for m in members)
+            elif zipfile.is_zipfile(path):
+                with zipfile.ZipFile(path) as archive:
+                    self._items.update((Path(n).name, (path, n)) for n in archive.namelist() if not n.endswith("/"))
+                if found := re.fullmatch(r"new_taxdump_(\d{4}-\d{2}-\d{2})\.zip", path.name):
+                    self.date = found[1]
+            else:
+                self._items[path.name.removesuffix(".gz")] = (path, None)
 
     def names(self) -> list[str]:
         return list(self._items)
@@ -56,7 +75,10 @@ class Files:
 
     def lines(self, name: str) -> Iterator[str]:
         path, member = self._items[name]
-        if member:
+        if member and zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as archive, archive.open(member) as raw:
+                yield from io.TextIOWrapper(raw, encoding="utf-8")
+        elif member:
             with tarfile.open(path) as tar, tar.extractfile(member) as raw:  # type: ignore[union-attr]
                 yield from io.TextIOWrapper(raw, encoding="utf-8")
         else:
@@ -76,29 +98,95 @@ def _dmp(files: Files, name: str, skip: int = 0) -> Iterator[list[str]]:
             yield re.sub(r"\t\|\t?$", "", line.rstrip("\r\n")).split("\t|\t")
 
 
-def _fetch(url: str, directory: str | Path, progress: Callable | None) -> Path:
-    from ._download import download
+# -- provenance: where each file came from, and whether it is the file that was published -----------
 
-    destination = Path(directory) / url.rsplit("/", 1)[1]
-    return destination if destination.exists() else download(url, destination, progress)  # a cache_dir: delete the file to refresh it
+Record = Callable[[dict], None]
 
 
-def _stream_lines(url: str) -> Iterator[str]:
-    """Lines of a big plain-text file, streamed and not kept (a truncated body is an error)."""
+def published_md5(url: str) -> str | None:
+    """The checksum a publisher gives for ``url``, if it does: NCBI's ``new_taxdump.tar.gz.md5``, the ``MD5SUM.txt``
+    of a GTDB release (NCBI's assembly summaries and archive dumps have none)."""
     import httpx
 
+    if url == NCBI_TAXDUMP:
+        listing = url + ".md5"
+    elif url.startswith(_GTDB_SITE):
+        listing = url.rsplit("/", 1)[0] + "/MD5SUM.txt"
+    else:
+        return None
+    try:
+        response = httpx.get(listing, follow_redirects=True, timeout=30)
+        response.raise_for_status()
+    except httpx.HTTPError:
+        return None
+    for line in response.text.splitlines():
+        checksum, _, name = line.partition(" ")
+        if name.strip().removeprefix("./").removeprefix("*") == url.rsplit("/", 1)[1]:
+            return checksum
+    return None
+
+
+def _entry(source: str, size: int, sha256: str, verified: str | None = None) -> dict:
+    return {"source": source, "size": size, "sha256": sha256, "verified": verified}
+
+
+def _fetch(url: str, directory: str | Path, progress: Callable | None, record: Record) -> Path:
+    """The file of ``url`` in ``directory`` (a cache: delete the file to refresh it), recorded with its checksums;
+    a download is hashed as it arrives and checked against the published md5, when there is one."""
+    from ._download import DownloadError, download, hash_file
+
+    destination = Path(directory) / url.rsplit("/", 1)[1]
+    if destination.exists():
+        size, sha, _ = hash_file(destination)
+        record(_entry(url, size, sha))
+        return destination
+    got = download(url, destination, progress)
+    published = published_md5(url)
+    if published and published != got.md5:
+        destination.unlink()
+        raise DownloadError(f"{url}: its md5 is {got.md5}, the published one {published}")
+    record(_entry(url, got.size, got.sha256, "md5" if published else None))
+    return destination
+
+
+def _local(paths: Iterable[str | Path], record: Record) -> list[Path]:
+    """The local files of ``paths``, recorded with their checksums."""
+    from ._download import hash_file
+
+    files = _expand(paths)
+    for path in files:
+        size, sha, _ = hash_file(path)
+        record(_entry(str(path.resolve()), size, sha))
+    return files
+
+
+def _stream_lines(url: str, record: Record) -> Iterator[str]:
+    """Lines of a big plain-text file, streamed and not kept (a truncated body is an error), hashed as they arrive
+    and recorded when the last line is read."""
+    import httpx
+
+    sha, size, tail = hashlib.sha256(), 0, b""
     with httpx.stream("GET", url, follow_redirects=True, timeout=httpx.Timeout(None, connect=30)) as response:
         response.raise_for_status()
-        yield from response.iter_lines()
+        for chunk in response.iter_bytes():
+            sha.update(chunk)
+            size += len(chunk)
+            *lines, tail = (tail + chunk).split(b"\n")
+            for line in lines:
+                yield line.decode().rstrip("\r")
+    if tail:
+        yield tail.decode()
+    record(_entry(url, size, sha.hexdigest()))
 
 
-def _download_all(urls: Sequence[str], cache_dir: str | Path | None, progress: Callable | None, tmp: str) -> list[Path]:
-    return [_fetch(url, cache_dir or tmp, progress) for url in urls]
+def _download_all(urls: Sequence[str], cache_dir: str | Path | None, progress: Callable | None, tmp: str, record: Record) -> list[Path]:
+    return [_fetch(url, cache_dir or tmp, progress, record) for url in urls]
 
 
 # -- NCBI -------------------------------------------------------------------
 
 NCBI_TAXDUMP = "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/new_taxdump/new_taxdump.tar.gz"
+NCBI_ARCHIVE = "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/"  # new_taxdump_YYYY-MM-01.zip, from 2018-12-01
 NCBI_ASSEMBLIES = (
     "https://ftp.ncbi.nlm.nih.gov/genomes/refseq/assembly_summary_refseq.txt",
     "https://ftp.ncbi.nlm.nih.gov/genomes/genbank/assembly_summary_genbank.txt",
@@ -120,6 +208,35 @@ _NCBI_ATTRS = (
 )
 
 
+@cache
+def ncbi_dates() -> tuple[str, ...]:
+    """The dates of the dumps in NCBI's monthly archive (the first of each month from 2018-12-01)."""
+    import httpx
+
+    response = httpx.get(NCBI_ARCHIVE, follow_redirects=True, timeout=60)
+    response.raise_for_status()
+    return tuple(sorted(set(re.findall(r"new_taxdump_(\d{4}-\d{2}-\d{2})\.zip", response.text))))
+
+
+def _ncbi_urls(version: str | None) -> list[str]:
+    """The dump of ``version``: the current one (none, or ``current``), or the one of a date, which is in the archive or
+    is the day of the current dump."""
+    import httpx
+
+    if version in (None, "current"):
+        return [NCBI_TAXDUMP]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", version):
+        raise ValueError(f"ncbi version {version!r}: a date (YYYY-MM-DD) or current")
+    if version in (dates := ncbi_dates()):
+        return [f"{NCBI_ARCHIVE}new_taxdump_{version}.zip"]
+    modified = httpx.head(NCBI_TAXDUMP, follow_redirects=True, timeout=30).headers.get("Last-Modified")
+    today = parsedate_to_datetime(modified).astimezone(datetime.UTC).date().isoformat() if modified else None
+    if version == today:
+        return [NCBI_TAXDUMP]
+    near = [d for d in (max((d for d in dates if d < version), default=None), min((d for d in dates if d > version), default=None)) if d]
+    raise ValueError(f"no NCBI dump of {version}: the archive has the first of each month (nearest {' and '.join(near)}), the current dump is of {today}")
+
+
 def _ncbi_nodes(files: Files) -> Iterator[Rec]:
     names = {f[0]: f[1] for f in _dmp(files, "names.dmp") if f[3].startswith("scientific name")}
     shared: dict[tuple, Any] = {}  # most nodes have the same attributes: one dict for all of them
@@ -133,11 +250,12 @@ def _ncbi_nodes(files: Files) -> Iterator[Rec]:
         yield Rec(sys.intern(f[0]), sys.intern(f[1]), _NCBI_RANKS.get(rank, rank), names.get(f[0], ""), shared[key])
 
 
-def ncbi_assemblies(cache_dir: str | Path | None = None) -> Iterator[GenomeRow]:
+def ncbi_assemblies(cache_dir: str | Path | None = None, record: Record = lambda _: None) -> Iterator[GenomeRow]:
     """The genome links of every RefSeq and GenBank assembly (streamed, ~1 GB): ``(accession, taxid,
-    organism name)``, source ``ncbi-assemblies``."""
+    organism name)``, source ``ncbi-assemblies``.  NCBI keeps no older versions of these files: what was built can
+    only be told by the checksums that ``record`` gets (see ``Taxonomy.provenance``), not rebuilt."""
     for url in NCBI_ASSEMBLIES:
-        lines = Files([_fetch(url, cache_dir, None)]).lines(url.rsplit("/", 1)[1]) if cache_dir else _stream_lines(url)
+        lines = Files([_fetch(url, cache_dir, None, record)]).lines(url.rsplit("/", 1)[1]) if cache_dir else _stream_lines(url, record)
         for line in lines:
             if not line.startswith("#"):
                 fields = line.split("\t", 8)
@@ -246,7 +364,7 @@ def _gtdb(files: Files, representatives: bool = False) -> Rows:
 
 
 def gtdb_links(
-    version: str | None = None, files: Sequence[str | Path] = (), cache_dir: str | Path | None = None, progress: Callable | None = None
+    version: str | None = None, files: Sequence[str | Path] = (), cache_dir: str | Path | None = None, progress: Callable | None = None, record: Record = lambda _: None
 ) -> Iterator[GenomeRow]:
     """The genome links ``(genome accession, NCBI taxid, organism name)`` of GTDB's metadata files (large
     downloads), source ``gtdb:VERSION``.  The taxids are those of the release, a snapshot that may be
@@ -256,7 +374,7 @@ def gtdb_links(
     and NCBI translate into each other through the genomes."""
     version = version or next(iter(_GTDB))
     with tempfile.TemporaryDirectory() as tmp:
-        bundle = Files(files or _download_all(_gtdb_urls(version, metadata=True), cache_dir, progress, tmp))
+        bundle = Files(_local(files, record) if files else _download_all(_gtdb_urls(version, metadata=True), cache_dir, progress, tmp, record))
         for accession, taxid, organism in _metadata(bundle, bundle.names(), "accession", "ncbi_taxid", "ncbi_organism_name"):
             if taxid and taxid.isdigit():  # "none", "n/a" and empty mean no NCBI genome
                 yield GenomeRow(accession, taxid, organism, f"gtdb:{version}")
@@ -311,7 +429,7 @@ class Spec(NamedTuple):
 
 
 SPECS: dict[str, Spec] = {
-    "ncbi": Spec(("current",), lambda v: [NCBI_TAXDUMP], _ncbi),
+    "ncbi": Spec((), lambda v: _ncbi_urls(v), _ncbi),
     "gtdb": Spec(tuple(_GTDB), _gtdb_urls, _gtdb),
     "silva": Spec(
         ("ssu_138.2", "lsu_138.2"),
@@ -356,10 +474,13 @@ def source(
     progress: Callable[[str, int, int | None], None] | None = None,
     link_files: Sequence[str | Path] = (),
     **options: Any,
-) -> Iterator[tuple[Rows, str | None, list[str]]]:
-    """``(rows, version, sources)`` of a taxonomy; the rows are streams over files that live
+) -> Iterator[tuple[Rows, str | None, dict]]:
+    """``(rows, version, provenance)`` of a taxonomy; the rows are streams over files that live
     (when downloaded without ``cache_dir``) until the block ends.  Arguments as in :func:`load`;
-    ``link_files`` are local metadata files for ``gtdb_links``."""
+    ``link_files`` are local metadata files for ``gtdb_links``.  ``provenance`` is ``{"files": [...]}``, one
+    ``{"source", "size", "sha256", "verified"}`` for each file (the URL or the path; ``verified``: ``"md5"`` when
+    a download matched the checksum its publisher gives).  Streams add theirs when they are read to the end, so
+    the dict is complete once the rows have been consumed."""
     if kind not in SPECS:
         raise ValueError(f"unknown kind {kind!r}; choose from {', '.join(SPECS)}")
     spec = SPECS[kind]
@@ -372,29 +493,37 @@ def source(
     elif spec.urls is None:
         raise ValueError(f"{kind} needs files= or urls=")
     else:
-        version = version or spec.versions[0]
-        if version not in spec.versions:
+        version = version or (spec.versions[0] if spec.versions else None)
+        if spec.versions and version not in spec.versions:
             raise ValueError(f"{kind} version {version!r}; choose from {', '.join(spec.versions)}")
         urls = spec.urls(version)
         if options.get("representatives"):
             urls += _gtdb_urls(version, metadata=True)
+    provenance: dict = {"files": []}
+    record = provenance["files"].append
     genomes = []  # the genomes of an NCBI taxonomy come from rows or from these sources
     if assemblies := options.pop("assemblies", None):
-        genomes.append(ncbi_assemblies(cache_dir) if assemblies is True else assemblies)
+        genomes.append(ncbi_assemblies(cache_dir, record) if assemblies is True else assemblies)
     if gtdb_version := options.pop("gtdb_links", None):
-        genomes.append(gtdb_links(gtdb_version, link_files, cache_dir, progress))
+        genomes.append(gtdb_links(gtdb_version, link_files, cache_dir, progress, record))
     if genomes:
         options["assemblies"] = chain(*genomes)
     with tempfile.TemporaryDirectory() as tmp:
-        paths = [Path(f) for f in files] if files else _download_all(urls, cache_dir, progress, tmp)
-        yield spec.parse(Files(paths), **options), version, urls or [str(p) for p in paths]
+        bundle = Files(_local(files, record) if files else _download_all(urls, cache_dir, progress, tmp, record))
+        if kind == "ncbi":  # the version of a dump is its date, and a date asked for must be the dump's
+            if version in (None, "current"):
+                version = bundle.date or version
+            elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", version) and bundle.date and bundle.date != version:
+                raise ValueError(f"the NCBI dump is of {bundle.date}, not {version}")
+        yield spec.parse(bundle, **options), version, provenance
 
 
 def load(kind: str, version: str | None = None, files: Sequence[str | Path] | None = None, urls: Sequence[str] | None = None, **options: Any) -> Taxonomy:
     """Parse a taxonomy into memory.
 
     ``kind``: ``ncbi``, ``gtdb``, ``silva``, ``greengenes``, ``ott`` or ``custom``.
-    ``version``: a release (default: the newest supported, see ``SPECS``).
+    ``version``: a release (default: the newest supported, see ``SPECS``); for ``ncbi`` a date (``2026-11-26``: the monthly archive,
+    from 2018-12-01 on the first of each month, or the day of the current dump), default the current dump, whose date is its version.
     ``files``: local files (or directories) instead of a download; ``urls``: your own URLs
     instead of the defaults; ``version`` is then only a label.  ``cache_dir=``: keep downloads there and reuse them (delete a file to
     refresh); without it downloads live in a temporary directory while parsing.
@@ -403,5 +532,5 @@ def load(kind: str, version: str | None = None, files: Sequence[str | Path] | No
     ``gtdb``: ``representatives=True`` keeps only species-representative genomes (as multitax's
     ``convert``; downloads the metadata files too); ``custom``: ``columns``, ``sep``, ``header``.
     """
-    with source(kind, version, files, urls=urls, **options) as (rows, version, sources):
-        return Taxonomy.from_rows(rows, kind, version, sources)
+    with source(kind, version, files, urls=urls, **options) as (rows, version, provenance):
+        return Taxonomy.from_rows(rows, kind, version, provenance)

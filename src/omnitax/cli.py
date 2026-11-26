@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import json
 import logging
 import os
 import sqlite3
@@ -46,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--file", action="append", default=[], metavar="KIND=PATH", help="use a local file instead of downloading (repeatable; KIND is a kind, or gtdb-links for the GTDB metadata)")
     build.add_argument("--url", action="append", default=[], metavar="KIND=URL", help="download from this URL instead of the default (repeatable)")
     build.add_argument("--cache-dir", metavar="DIR", help="keep downloads here and reuse them [default: temporary]")
-    build.add_argument("--no-fuzzy", action="store_true", help="skip the word index: fuzzy, substring and word-start search (about 12%% of an NCBI file)")
+    build.add_argument("--no-fuzzy", action="store_true", help="skip the trigram index: fuzzy and substring search (about 5%% of an NCBI file)")
     build.add_argument("--columns", default="id,parent,rank,name", help="custom: the columns of the file [id,parent,rank,name]")
     build.add_argument("--sep", default="\t", help="custom: the column separator [tab]")
     build.add_argument("--header", action="store_true", help="custom: the file has a header line")
@@ -55,12 +56,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     for name, text in (("list", "list the taxonomies"), ("lookup", "taxa by id or exact name"), ("lineage", "lineages of taxa"), ("search", "taxa by the start of a name"), ("translate", "a taxon in another taxonomy, through shared genomes"), ("genome", "genomes by accession: their taxon and organism name")):
         command = sub.add_parser(name, help=text, description=text[0].upper() + text[1:] + ".")
+        if name == "list":
+            command.add_argument("--json", action="store_true", help="the full entries as JSON, with the provenance of every source file (URL or path, size, sha256, whether it matched the publisher's checksum)")
         if name in ("lookup", "lineage", "translate", "genome"):
             command.add_argument("queries", nargs="+", metavar={"lookup": "ID_OR_NAME", "genome": "ACCESSION"}.get(name, "ID"))
         if name == "search":
             command.add_argument("text", metavar="TEXT")
             command.add_argument("--match", choices=MATCHES, default="prefix", help="exact: the whole name; prefix: names that start with TEXT, or a word of them does; substring: that contain it; fuzzy: that resemble it [prefix]")
             command.add_argument("--rank", metavar="RANK")
+            command.add_argument("--within", metavar="ID", help="look only at this node and below")
             command.add_argument("--class", dest="name_class", action="append", metavar="CLASS", help="look only in names of this class (name is the scientific one; repeatable) [all, authorities only for exact]")
             command.add_argument("--limit", type=int, default=10, metavar="N")
         if name == "lineage":
@@ -129,8 +133,8 @@ def cmd_build(args: argparse.Namespace) -> int:
         if kind == "custom":
             options |= {"columns": args.columns.split(","), "sep": args.sep, "header": args.header}
         log.info(spec)
-        with loaders.source(kind, version, files[kind] or None, urls=urls[kind] or None, cache_dir=args.cache_dir, progress=progress, link_files=files["gtdb-links"], **options) as (rows, version, sources):
-            entry = write_taxonomy(args.output, rows, kind, version, sources, fuzzy=not args.no_fuzzy)
+        with loaders.source(kind, version, files[kind] or None, urls=urls[kind] or None, cache_dir=args.cache_dir, progress=progress, link_files=files["gtdb-links"], **options) as (rows, version, provenance):
+            entry = write_taxonomy(args.output, rows, kind, version, provenance, fuzzy=not args.no_fuzzy)
         log.info(f"wrote {entry['label']} to {args.output}: {entry['nodes']:,} nodes, {entry['names']:,} names, {entry['genomes']:,} genome links")
     return 0
 
@@ -150,10 +154,14 @@ def cmd_list(args: argparse.Namespace) -> int:
         client = api.client_for(kind, where, timeout=args.timeout, retries=args.retries)
         with client:
             entries = client.get("taxonomies")["taxonomies"]
-    _row("taxonomy", "nodes", "names", "aliases", "genomes", "genome_sources", "fuzzy", "built")
+    if args.json:
+        print(json.dumps(entries, indent=2))
+        return 0
+    _row("taxonomy", "nodes", "names", "aliases", "genomes", "genome_sources", "fuzzy", "built", "omnitax", "files")
     for e in entries:
         sources = ",".join(f"{label}={count}" for label, count in e["genome_sources"].items())
-        _row(e["label"], e["nodes"], e["names"], e["aliases"], e["genomes"], sources, str(e["fuzzy"]).lower(), e["built"])
+        files = e["provenance"].get("files", ())
+        _row(e["label"], e["nodes"], e["names"], e["aliases"], e["genomes"], sources, str(e["fuzzy"]).lower(), e["built"], e["provenance"].get("omnitax"), len(files))
     return 0
 
 
@@ -193,7 +201,7 @@ def cmd_lineage(args: argparse.Namespace) -> int:
 def cmd_search(args: argparse.Namespace) -> int:
     with _connect(args) as tax:
         _row("id", "name", "rank", "parent", "matched", "class")
-        hits = tax.search(args.text, rank=args.rank, match=args.match, limit=args.limit, classes=args.name_class, details=True)
+        hits = tax.search(args.text, rank=args.rank, match=args.match, limit=args.limit, classes=args.name_class, within=args.within, details=True)
         for hit in hits:
             _taxon_row(hit.taxon, back=(hit.name, hit.name_class))
     return 0 if hits else 1

@@ -7,9 +7,11 @@ HTTP ``Range`` and is renamed once the size matches the ``Content-Length`` of th
 
 from __future__ import annotations
 
+import hashlib
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any, NamedTuple
 
 import httpx
 
@@ -31,10 +33,37 @@ def _range_start(response: httpx.Response) -> int | None:
         return None
 
 
-def download(url: str, destination: Path, progress: ProgressCallback | None = None) -> Path:
+class Download(NamedTuple):
+    """A file downloaded: where it is, its ``size`` and its checksums, computed as it arrived."""
+
+    path: Path
+    size: int
+    sha256: str
+    md5: str
+
+
+def _hashed(path: Path | None = None) -> tuple[int, Any, Any]:
+    """``(size, sha256, md5)`` hashers that have read ``path`` (none: fresh ones)."""
+    sha, md5, size = hashlib.sha256(), hashlib.md5(usedforsecurity=False), 0
+    if path:
+        with open(path, "rb") as handle:
+            while chunk := handle.read(CHUNK_SIZE):
+                sha.update(chunk)
+                md5.update(chunk)
+                size += len(chunk)
+    return size, sha, md5
+
+
+def hash_file(path: Path) -> tuple[int, str, str]:
+    """``(size, sha256, md5)`` of a file that was not downloaded (a cached or a local one): one pass over it."""
+    size, sha, md5 = _hashed(path)
+    return size, sha.hexdigest(), md5.hexdigest()
+
+
+def download(url: str, destination: Path, progress: ProgressCallback | None = None) -> Download:
     """Download ``url`` into ``destination`` (through ``destination.part``, which an earlier
-    interrupted transfer may have left: it is resumed).  A server that ignores ``Range`` or
-    does not fit the partial file starts the file over."""
+    interrupted transfer may have left: it is resumed, and read once to be hashed).  A server that ignores ``Range`` or
+    does not fit the partial file starts the file over.  The checksums are those of the whole file."""
     partial = destination.with_name(destination.name + ".part")
     partial.parent.mkdir(parents=True, exist_ok=True)
     name = destination.name
@@ -48,12 +77,14 @@ def download(url: str, destination: Path, progress: ProgressCallback | None = No
                         partial.unlink(missing_ok=True)
                         continue
                     response.raise_for_status()
-                    done = offset if resumed else 0
+                    done, sha, md5 = _hashed(partial if resumed else None)  # a resumed file is read once, for what is there already
                     length = response.headers.get("Content-Length")
                     total = done + int(length) if length and length.isdigit() else None
                     with open(partial, "ab" if resumed else "wb") as handle:
                         for chunk in response.iter_bytes(CHUNK_SIZE):
                             handle.write(chunk)
+                            sha.update(chunk)
+                            md5.update(chunk)
                             done += len(chunk)
                             if progress is not None:
                                 progress(name, done, total)
@@ -66,7 +97,7 @@ def download(url: str, destination: Path, progress: ProgressCallback | None = No
         partial.unlink(missing_ok=True)
         raise DownloadError(f"could not download {url}: expected {total} bytes, got {done}")
     partial.replace(destination)
-    return destination
+    return Download(destination, done, sha.hexdigest(), md5.hexdigest())
 
 
 class ProgressPrinter:

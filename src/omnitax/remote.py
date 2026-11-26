@@ -23,7 +23,7 @@ class RemoteStore:
             raise ValueError(f"the server speaks API version {answer.get('api_version')}, this client {API_VERSION}: upgrade the older one")
         self.max_batch: int = answer["max_batch"]
         entry = pick(answer["taxonomies"], taxonomy, "on the server")
-        self.kind, self.version, self.sources, self.label = entry["kind"], entry["version"], entry["sources"], entry["label"]
+        self.kind, self.version, self.provenance, self.label = entry["kind"], entry["version"], entry["provenance"], entry["label"]
         self.genome_sources: list[str] = list(entry["genome_sources"])
         self.ranks: dict[str, int] = entry["ranks"]
         self.name_classes: dict[str, int] = entry["name_classes"]
@@ -59,8 +59,9 @@ class RemoteStore:
     def names(self, ids: Sequence[str]) -> dict[str, list[tuple[str, str]]]:
         return {i: [tuple(n) for n in ns] for a in self._post("names", "ids", ids) for i, ns in a["names"].items()}  # type: ignore[misc]
 
-    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None) -> list[Hit]:
-        answer = self.client.post(f"{self._path}/search", {"text": text, "rank": rank, "match": match, "limit": limit, "classes": classes and list(classes)})
+    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | None) -> list[Hit]:
+        body = {"text": text, "rank": rank, "match": match, "limit": limit, "classes": classes and list(classes), "within": within}
+        answer = self.client.post(f"{self._path}/search", body)
         return [Hit(from_wire(w), w[5], w[6]) for w in answer["hits"]]
 
     def of_rank(self, rank: str) -> Iterator[Rec]:
@@ -69,7 +70,10 @@ class RemoteStore:
     def genomes(self, bases: Sequence[str]) -> dict[str, list[GenomeRow]]:
         return {b: [GenomeRow(*g) for g in gs] for a in self._post("genomes", "bases", bases) for b, gs in a["genomes"].items()}
 
-    def genomes_under(self, id: str) -> list[tuple[str, str, str]]:
+    def subtree(self, id: str) -> Iterator[tuple[Rec, bool]]:
+        return ((from_wire(w), w[5]) for w in self.client.lines(f"{self._path}/subtree?id={quote(id, safe='')}"))
+
+    def genomes_under(self, id: str, limit: int | None = None) -> list[tuple[str, str, str]]:
         answer = self.client.post(f"{self._path}/genomes_under", {"id": id})
         if answer["truncated"]:
             raise ValueError(f"too many genomes under {id} for the server to list them; translate on a local copy")

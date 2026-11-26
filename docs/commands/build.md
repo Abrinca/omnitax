@@ -14,7 +14,7 @@ A `SPEC` is `kind[:version][+modifier]...`:
 
 | SPEC | Source |
 |---|---|
-| `ncbi` | NCBI `new_taxdump` (current) |
+| `ncbi`, `ncbi:2026-11-26` | NCBI `new_taxdump`: the current dump, which is named by its date (`ncbi:2026-11-26`, from the dates of the files inside it), or the dump of a date: NCBI's monthly archive (`taxdump_archive/`, the first of every month from 2018-12-01, 96 files) or the day of the current dump. Any other date is an error that names the nearest dates |
 | `gtdb`, `gtdb:226`, ... | GTDB releases 232 (default), 226, 220, 214.1, 207, 202, 95, 89, 86.2, 83, 80 |
 | `silva:ssu_138.2`, `silva:lsu_138.2` | SILVA taxonomy |
 | `greengenes`, `greengenes:2022.10` | Greengenes 2024.09 (default) and 2022.10 |
@@ -30,7 +30,7 @@ files; with `--file`, pass them too). `--url KIND=URL` downloads from your own U
 | `-o`, `--output FILE` | required | the SQLite file |
 | `--file KIND=PATH` | download | a local file instead of a download; repeatable (`--file gtdb=bac120.tsv.gz --file gtdb=ar53.tsv.gz`). Plain, `.gz`, tarballs and directories work |
 | `--cache-dir DIR` | temporary | keep downloads there and reuse them (delete a file to refresh it) |
-| `--no-fuzzy` | off | skip the word index (fuzzy search, substring, word-start and abbreviation matches of `search`; about 12 % of an NCBI file) |
+| `--no-fuzzy` | off | skip the trigram index, which fuzzy and substring search need (about 5 % of an NCBI file); the word index (word starts, abbreviations) stays |
 | `--columns`, `--sep`, `--header` | `id,parent,rank,name`, tab, no | `custom`: the columns of the table (`id` and `parent` are required; name any others `-`), its separator, whether it has a header |
 | `-q`, `--quiet` | off | no progress output (downloads, steps, counts); warnings stay |
 | `--log-level LEVEL` | `info` | the library logs to the `omnitax` logger and the command prints it: `info` the steps and the genome links per source, `warning` also the number of genomes the sources disagree on, `debug` examples of them |
@@ -67,6 +67,20 @@ and `Taxonomy.translate` go from GTDB to NCBI and back, and between GTDB release
 omnitax build -o taxonomies.sqlite gtdb:232 ncbi+gtdb:232
 omnitax translate --db taxonomies.sqlite -t gtdb:232 --to ncbi "s__Escherichia coli"
 ```
+
+## Provenance
+
+Every source file of a taxonomy is recorded in the file, downloaded or local: its URL or path, its size and its
+sha256 (computed while it downloads; a cached or local file is read once), and whether it matched the checksum its
+publisher gives. NCBI publishes `new_taxdump.tar.gz.md5` and GTDB an `MD5SUM.txt` per release: a download that does
+not match fails the build and nothing is kept. NCBI's assembly summaries (`ncbi+assemblies`), the archive dumps and
+the other sources have no published checksum, so the checksum is only recorded. The version of omnitax that wrote the file is
+recorded too. [`omnitax list`](query.md) shows it, `omnitax list --json` all of it, and `Taxonomy.provenance` has it in Python.
+
+The dump of `ncbi:YYYY-MM-DD` can be rebuilt from the archive (a zip named `new_taxdump_YYYY-MM-01.zip`: its files are
+of the day before, the name is the date). NCBI keeps no archive of the **assembly summaries**: genome links from
+`ncbi-assemblies` cannot be rebuilt for an old date, only told apart by the recorded checksums. Keep the file, or
+a `--cache-dir` with the downloads, if you need them.
 
 ## GTDB releases
 

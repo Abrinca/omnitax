@@ -102,11 +102,12 @@ id asked); `meta` is an attribute, not a call:
 | `nodes(ids)` | `{id: Rec}` |
 | `ancestors(ids)` | `{id: [Rec]}`, root first, the node last |
 | `children(ids)` | `{id: [Rec]}` |
-| `search(text, rank, match, limit, classes)` | `[Hit(rec, name, name_class)]`: exact, then (by `match`) prefix, word start, substring or fuzzy |
+| `search(text, rank, match, limit, classes, within)` | `[Hit(rec, name, name_class)]`: exact, then (by `match`) prefix, word start, substring or fuzzy; `within`: the id of a node whose subtree is searched |
+| `subtree(id)` | the node and everything below it as `(Rec, is leaf)`, in pre-order, streamed |
 | `names(ids)` | `{id: [(name, class)]}`, the best first |
 | `of_rank(rank)` | every `Rec` of a rank, streamed |
 | `genomes(bases)` | `{versionless accession: [GenomeRow]}`: every stored version, with node and organism |
-| `genomes_under(id)` | `[(accession, node id, source)]` at and below a node |
+| `genomes_under(id, limit)` | `[(accession, node id, source)]` at and below a node |
 | `rows()` | everything |
 
 A node of a taxonomy with several top nodes (GTDB, SILVA, Greengenes) hangs
@@ -149,6 +150,46 @@ source; a genome whose first link lies outside the subtree of the node being tra
 (a second lookup, only for links of a later source).  `sources` is for the taxonomy translated from, `other_sources` for the
 one translated into.  The build logs the links per source at INFO and, at WARNING, the number of accessions the sources
 put on different nodes (examples at DEBUG): `omnitax build` shows how far GTDB's snapshot is behind.
+
+### The tree as nested intervals
+
+One depth-first pass numbers the nodes (`store.number_tree`): a node's `lft` is its position in pre-order (children in the
+order of their ids), its `rgt` the last position in its subtree, so **the subtree of a node is the nodes whose `lft` is between
+its `lft` and `rgt`**, a range of one index (`node_by_lft`).  A parent that is no node makes a root; nodes in a cycle no root reaches
+have no numbers and no subtree.  `write_taxonomy` numbers the nodes after inserting them (3 million NCBI nodes: a few
+seconds, from the sorted ids, so the same tree is numbered the same in every store); `MemoryStore` numbers lazily
+on first use and an edited copy is a new store, so it renumbers.  What it replaces and what it makes possible:
+
+* the store primitive `subtree(id)` (pre-order, with whether each node is a leaf: `rgt == lft`) replaces the level by level
+  `children()` walks of `descendants()`, `leaves()`, `subset(descendants=True)` and `prune`; it streams one range of an
+  index, and over the wire one request (`GET /{taxonomy}/subtree?id=`) instead of one per level;
+* `genomes_under(id)` is one join of the subtree range with the genomes (`genome_by_node`) instead of a query per level; it
+  is what `translate` collects its votes with;
+* `search(..., within=id)` restricts the names to a subtree.  Every plan joins the node already, so the range is one more
+  condition (`n.lft BETWEEN ? AND ?`); when the subtree has fewer than 20 000 nodes the search reads the names of those nodes
+  (`name_by_node`) in one query, like it does for a rare rank or class.  Names of the best rank are still read first, so a
+  subtree that holds a tenth of the names costs ten times the rows of an unrestricted search, and stops at the limit.
+
+### Provenance
+
+Where a taxonomy came from is recorded with it, `Taxonomy.provenance`: `{"omnitax": version of the writer, "files": [{"source", "size",
+"sha256", "verified"}]}`, one entry for every file of the build, downloads and local files alike, links for genomes
+(`ncbi-assemblies`, GTDB's metadata) included.  A download is hashed as it arrives (sha256 and md5 in one pass, a resumed
+download reads what it already has once); a cached or local file is read once; an assembly summary that is streamed (no cache)
+is hashed as its lines are read, and its entry is added when it ends, which is why `write_taxonomy` reads the provenance at the end,
+after the rows.  `verified` is `"md5"` for a download that matched the checksum the publisher gives: NCBI's
+`new_taxdump.tar.gz.md5`, the `MD5SUM.txt` of a GTDB release; a mismatch fails the build and the file is not kept.
+NCBI publishes no checksum for the assembly summaries or for the archive dumps (checked: 404), so those are only recorded.
+Stores carry the provenance (`SqliteStore`, `RemoteStore`: `/taxonomies`), copies keep it.
+
+**NCBI versions are dates.**  A dump has no version number, but the files inside `new_taxdump.tar.gz` carry the time they were made
+(all within ten minutes of one day, UTC: the dump of 2026-11-26 has members of 11:31 to 11:40, published at 14:42), so a
+dump's version is the day of its newest member: `ncbi:2026-11-26`.  A bare `ncbi` still means the newest in a file, and `omnitax build ncbi` builds the
+current dump under its date.  The monthly archive (`taxdump_archive/new_taxdump_YYYY-MM-01.zip`, 96 files from 2018-12-01) is
+taken at midnight, so its members are dated the day before: for an archive file the date is in its name.  `ncbi:DATE` builds
+from the archive if the date is there, or from the current dump if the date is its day, and is otherwise an error that names the
+nearest dates.  A local tarball is dated by its members, a local archive zip by its name, loose files (a directory) have no date and keep the version you give.
+The assembly summaries have no archive: links from `ncbi-assemblies` can be told apart by their checksums but not rebuilt.
 
 ### Read-only views, copying edits
 
@@ -233,7 +274,7 @@ match* inside them are tiers, tried in this order until `limit` nodes are found:
 starts with (`sapiens`); an abbreviated binomial (`e. coli`: first word starts with `e`, second with `coli`); for
 `substring` contains; for `fuzzy` resembles.  Inside a tier, names are ordered by `name_pref`: class (the node's own
 name, then synonyms and common names, then `includes`, `in-part` and `type material`; authorities only match
-exactly), then length, then standard rank first, then alphabetically, then node id; a node appears once, by its
+exactly), then standard rank before any other, then length, then alphabetically, then node id; a node appears once, by its
 best name, and the answer says which (`Hit`, `Match`).  Names and queries pass through one `normalize` (case, diacritics,
 whitespace, `_` `-` brackets as blanks, quotes dropped, `×` as `x`), so what the user types and what is stored
 compare alike; the trailing space of a query is kept because it ends a word.  `classes` restricts the name classes
@@ -252,8 +293,8 @@ and `rank` the rank, both inside the query; unknown ones are errors, the stores 
   sorted.  *Word start* and *abbreviation* read the word index (`ft`, FTS5, yields rowids in order) for the first
   word of the text and check each name (`instr(lc, ' ' || text)`), also in order of rank, stopping at `limit`.
   `CROSS JOIN` fixes the join order (SQLite otherwise starts at the names and matches the index for each of them: minutes).
-  Word start, abbreviation and substring need the fuzzy index (the word index): a file built with `--no-fuzzy` has exact
-  matches and prefixes.
+  The word index (`ft`) is always built.  Substring and fuzzy search need the trigram index (`fw`, `fg`: the
+  vocabulary of `ft` and its trigrams), which `--no-fuzzy` leaves out: substring behaves as prefix then, fuzzy is an error.
 * Authorities (1.16 million NCBI names such as `Homo sapiens Linnaeus, 1758`) are left out of the word index and of
   default searches: they drown the real names (`escherichia` found *Leclercia* through "Escherich's ...").  An exact
   match still finds them and `classes=["authority"]` asks for them (prefix and exact only).
@@ -275,7 +316,7 @@ nodes of the clade's rank; `details=True` gives that set with weights.
 **Metadata** (`Rows.meta`, `Taxonomy.meta`, the `meta` column of the `taxonomy` table, `GET
 /{taxonomy}/meta`): NCBI's division and genetic code tables, with ids as strings (JSON); a node's attrs
 hold the ids, so a genetic code is `tax.meta["genetic_codes"][str(t.attrs["genetic_code"])]`.  No NCBI
-specific property on `Taxon`: it stays generic.  SQLite layout version 5 (genome accessions and sources, names in rank order).
+specific property on `Taxon`: it stays generic.  SQLite layout version 6 (genome accessions and sources, names in rank order, nested intervals, provenance).
 
 **Not done:** multitax's `latest` column of `write`: for a node of the taxonomy it is the node itself
 (merged ids are aliases, which `many` resolves), so the column would only repeat `id`.
@@ -288,9 +329,9 @@ name is fine for a file with one).  Every table is keyed by the taxonomy's row i
 
 | table | content |
 |---|---|
-| `taxonomy` | id, kind, version, sources, built, fuzzy, counts, meta (JSON) |
+| `taxonomy` | id, kind, version, provenance (JSON), built, fuzzy, counts, meta (JSON) |
 | `attrs` | taxonomy, id, JSON: one row per *distinct* attribute set |
-| `node` | taxonomy, id, parent, rank, name, attrs (an `attrs.id`) |
+| `node` | taxonomy, id, parent, rank, name, attrs (an `attrs.id`), `lft`, `rgt` (nested intervals, below) |
 | `name` | taxonomy, node, name, class, normalised name (`lc`), rank of the node: **every** name, in rank order |
 | `alias` | taxonomy, old id, new id (NULL: deleted) |
 | `genome` | taxonomy, accession (upper case, no `RS_`/`GB_`), source (number), base (without version), node, organism (optional) |
@@ -346,6 +387,8 @@ The server has no authentication and no rate limit: those belong to the host app
 
 ## Not doing
 
+* No search across several taxonomies (owner's decision): the ids of different taxonomies mean different things and so
+  would the ranks, and a ranking across them would be a guess.  Search one taxonomy, or ask each.
 * No mutable shared trees, no lazily built caches to manage (`build_lca`, `build_lineages`):
   lookups are fast enough per backend, and memory keeps parent/child dicts from the start.
 * No compatibility layer for multitax or for the previous (NCBI-only) schema or wire format.

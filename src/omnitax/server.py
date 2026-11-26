@@ -26,6 +26,7 @@ import logging
 import os
 import time
 from collections.abc import Callable, Iterable, Iterator
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -169,7 +170,12 @@ def _search(store: SqliteStore, body: dict[str, Any]) -> Any:
         classes = _strings(body, "classes")
     if (rank is not None and rank not in store.ranks) or any(c not in store.name_classes for c in classes or ()):
         raise RequestError(f"unknown rank or name class (there are ranks {', '.join(store.ranks)} and name classes {', '.join(store.name_classes)})")
-    hits = store.search(_text(text, "'text'", empty=True), rank, match, min(limit, MAX_SEARCH), classes)
+    within = body.get("within")
+    if within is not None:
+        if not (found := store.nodes([_text(within, "'within'")])):
+            raise RequestError(f"no node {within!r} to search within")
+        within = next(iter(found.values())).id
+    hits = store.search(_text(text, "'text'", empty=True), rank, match, min(limit, MAX_SEARCH), classes, within)
     return {"hits": [[*to_wire(hit.rec), hit.name, hit.name_class] for hit in hits]}
 
 
@@ -186,8 +192,8 @@ def _ndjson(items: Iterable[Any], wire: Callable[[Any], Any]) -> StreamingRespon
     """Newline-delimited JSON, one value per line."""
 
     def lines() -> Iterator[bytes]:
-        for item in items:
-            yield json.dumps(wire(item), separators=(",", ":")).encode() + b"\n"
+        for batch in batched(items, 1000):  # a chunk at a time: the response hops to a thread for each one
+            yield b"".join(json.dumps(wire(item), separators=(",", ":")).encode() + b"\n" for item in batch)
 
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 
@@ -226,6 +232,12 @@ def taxonomy_routes(catalog: Catalog) -> list[Route]:
         return _ndjson(getattr(store.rows(), part), to_wire if part == "nodes" else list)
 
     @answers_errors
+    async def subtree(request: Request) -> StreamingResponse:
+        """``subtree?id=``: a node and everything below it, in pre-order, each with whether it is a leaf, streamed."""
+        id = _text(request.query_params.get("id"), "'id'")
+        return _ndjson(_exported(request).subtree(id), lambda item: [*to_wire(item[0]), item[1]])
+
+    @answers_errors
     async def of_rank(request: Request) -> StreamingResponse:
         """``rank/{rank}``: the nodes of a rank, streamed."""
         return _ndjson(_exported(request).of_rank(request.path_params["rank"]), to_wire)
@@ -239,6 +251,7 @@ def taxonomy_routes(catalog: Catalog) -> list[Route]:
         Route("/taxonomies", listing, methods=["GET"]),
         Route("/{taxonomy}/rows/{part}", rows, methods=["GET"]),
         Route("/{taxonomy}/rank/{rank}", of_rank, methods=["GET"]),
+        Route("/{taxonomy}/subtree", subtree, methods=["GET"]),
         Route("/{taxonomy}/meta", meta, methods=["GET"]),
         post("nodes", _nodes),
         post("ancestors", _ancestors),
@@ -264,7 +277,7 @@ ENDPOINTS = [
     "/health",
     "/taxonomies",
     "/{taxonomy}/{nodes,ancestors,children,names,search,genomes,genomes_under}",
-    "/{taxonomy}/{meta,rank/RANK,rows/{nodes,names,aliases,genomes}}",
+    "/{taxonomy}/{meta,rank/RANK,subtree?id=ID,rows/{nodes,names,aliases,genomes}}",
 ]
 
 

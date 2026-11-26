@@ -105,8 +105,22 @@ def test_no_fuzzy_index(tmp_path: Path) -> None:
     omnitax.load("ncbi", files=[DATA / "ncbi"]).save(path, fuzzy=False)
     tax = omnitax.open(path)
     assert tax.search("escherichia")[0].id == "561"
+    assert [t.id for t in tax.search("coli")] == ["562", "83333"] and [t.id for t in tax.search("e. coli")] == ["562", "83333"]  # the word index stays
+    assert tax.search("coli", match="substring") == tax.search("coli")  # substring and fuzzy need the trigram index
     with pytest.raises(ValueError, match="no fuzzy-search index"):
         tax.search("escherichia colli", match="fuzzy")
+
+
+def test_provenance_is_kept_with_the_taxonomy(tmp_path: Path) -> None:
+    path = tmp_path / "t.sqlite"
+    ncbi = omnitax.load("ncbi", files=[DATA / "ncbi"])
+    files = ncbi.provenance["files"]
+    assert [f["source"] for f in files] == [str(p.resolve()) for p in sorted((DATA / "ncbi").iterdir())] and all(len(f["sha256"]) == 64 and f["size"] > 0 for f in files)
+    ncbi.save(path)
+    saved = omnitax.open(path)
+    assert saved.provenance == {"omnitax": omnitax.__version__, "files": files} and saved.sources == ncbi.sources
+    assert omnitax.taxonomies(path)[0]["provenance"] == saved.provenance
+    assert saved.subset(["562"]).provenance == saved.provenance  # copies say where they came from
 
 
 def test_reads_are_thread_safe_and_see_a_replaced_file(tmp_path: Path) -> None:

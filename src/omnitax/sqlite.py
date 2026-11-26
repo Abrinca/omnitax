@@ -24,13 +24,14 @@ from typing import Any
 from .store import EMPTY, MAX_ALIAS_HOPS, MAX_DEPTH, GenomeRow, Hit, Rec, Rows, abbreviated, query_text
 
 #: ``PRAGMA user_version`` of the layout; other files are refused.
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 CHUNK = 500  # ids per IN (...)
 CAP_STARTS = 3000  # names that start with a text up to which they are all sorted (more: read in order of rank)
 SMALL = 20_000  # nodes of a rank, or names of some classes, up to which searches within them read all of them
 END = "\U0010ffff"  # sorts after every character
-_HIT = "SELECT n.id, n.parent, n.rank, n.name, n.attrs, m.name, m.class FROM name m JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node"
+_SELECT = "SELECT n.id, n.parent, n.rank, n.name, n.attrs, m.name, m.class"
+_HIT = f"{_SELECT} FROM name m JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node"
 
 FUZZY_CANDIDATES = 600  # names re-ranked per query
 FUZZY_WORDS = 1000  # vocabulary words weighed per query word
@@ -69,15 +70,15 @@ def connect(path: str | os.PathLike[str]) -> sqlite3.Connection:
     return db
 
 
-_COLUMNS = ("id", "kind", "version", "sources", "built", "fuzzy", "nodes", "names", "aliases", "genomes", "genome_sources", "ranks", "name_classes", "name_from", "name_to")
+_COLUMNS = ("id", "kind", "version", "provenance", "built", "fuzzy", "nodes", "names", "aliases", "genomes", "genome_sources", "ranks", "name_classes", "name_from", "name_to")
 
 
 def list_taxonomies(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
-    """The taxonomies of a file: id, label, kind, version, sources (URLs), built, fuzzy, nodes, names,
+    """The taxonomies of a file: id, label, kind, version, provenance (the omnitax that built it and its source files), built, fuzzy, nodes, names,
     aliases, genomes (links) and genome_sources (``{label: links}``, in the order they were built)."""
     rows = connect(path).execute(f"SELECT {', '.join(_COLUMNS)} FROM taxonomy ORDER BY kind, id").fetchall()
     return [
-        {**dict(zip(_COLUMNS, r, strict=True)), "label": f"{r[1]}:{r[2]}" if r[2] else r[1], "sources": json.loads(r[3]), "fuzzy": bool(r[5]), "genome_sources": json.loads(r[10]), "ranks": json.loads(r[11]), "name_classes": json.loads(r[12]), "name_from": r[13], "name_to": r[14]}
+        {**dict(zip(_COLUMNS, r, strict=True)), "label": f"{r[1]}:{r[2]}" if r[2] else r[1], "provenance": json.loads(r[3]), "fuzzy": bool(r[5]), "genome_sources": json.loads(r[10]), "ranks": json.loads(r[11]), "name_classes": json.loads(r[12]), "name_from": r[13], "name_to": r[14]}
         for r in rows
     ]
 
@@ -110,7 +111,7 @@ class SqliteStore:
     def __init__(self, path: str | os.PathLike[str], taxonomy: str | None = None) -> None:
         self.path = Path(path)
         entry = pick(list_taxonomies(self.path), taxonomy, f"in {self.path}")
-        self.id, self.kind, self.version, self.sources, self.fuzzy = (entry[k] for k in ("id", "kind", "version", "sources", "fuzzy"))
+        self.id, self.kind, self.version, self.provenance, self.fuzzy = (entry[k] for k in ("id", "kind", "version", "provenance", "fuzzy"))
         self.genome_sources: list[str] = list(entry["genome_sources"])
         self.ranks: dict[str, int] = entry["ranks"]
         self.name_classes: dict[str, int] = entry["name_classes"]
@@ -203,7 +204,7 @@ class SqliteStore:
 
     def genomes(self, bases: Sequence[str]) -> dict[str, list[GenomeRow]]:
         found: dict[str, list[GenomeRow]] = {}
-        for base, accession, source, node, organism in self._in("SELECT base, accession, source, node, organism FROM genome WHERE taxonomy = ? AND base IN ({marks}) ORDER BY accession, source", bases):
+        for base, accession, source, node, organism in self._in("SELECT base, accession, source, node, organism FROM genome INDEXED BY genome_by_base WHERE taxonomy = ? AND base IN ({marks}) ORDER BY accession, source", bases):
             found.setdefault(base, []).append(GenomeRow(accession, node, organism, self.genome_sources[source]))
         return found
 
@@ -211,22 +212,41 @@ class SqliteStore:
         for row in self._db.execute(f"{self._NODE} WHERE n.taxonomy = ? AND n.rank = ?", (self.id, rank)):
             yield self._rec(row)
 
-    def genomes_under(self, id: str, limit: int | None = None) -> list[tuple[str, str, str]]:
-        """``limit``: stop at the first level of the subtree that makes more links than that."""
+    def _span(self, id: str) -> tuple[int, int] | None:
+        """``(lft, rgt)`` of a node (a current id): its subtree is the nodes with ``lft`` between them."""
+        row = self._db.execute("SELECT lft, rgt FROM node WHERE taxonomy = ? AND id = ?", (self.id, id)).fetchone()
+        return row if row and row[0] is not None else None
+
+    def subtree(self, id: str) -> Iterator[tuple[Rec, bool]]:
         if not (start := self.nodes([id])):
+            return
+        if span := self._span(start[id].id):
+            sql = "SELECT n.id, n.parent, n.rank, n.name, n.attrs, n.rgt = n.lft FROM node n INDEXED BY node_by_lft WHERE n.taxonomy = ? AND n.lft BETWEEN ? AND ? ORDER BY n.lft"
+            for row in self._db.execute(sql, (self.id, *span)):
+                yield self._rec(row), bool(row[5])
+        else:  # a node in a cycle has no subtree
+            yield start[id], True
+
+    def genomes_under(self, id: str, limit: int | None = None) -> list[tuple[str, str, str]]:
+        if not (start := self.nodes([id])) or not (span := self._span(start[id].id)):
             return []
-        keys, level = [], [start[id].id]
-        while level and (limit is None or len(keys) <= limit):  # one query per level: the planner is not trusted with a recursive join
-            keys += [(accession, node, self.genome_sources[source]) for accession, node, source in self._in("SELECT accession, node, source FROM genome WHERE taxonomy = ? AND node IN ({marks})", level)]
-            level = [i for (i,) in self._in("SELECT id FROM node INDEXED BY node_by_parent WHERE taxonomy = ? AND parent IN ({marks})", level)]
-        return keys
+        sql = (
+            "SELECT g.accession, g.node, g.source FROM node n INDEXED BY node_by_lft CROSS JOIN genome g INDEXED BY genome_by_node ON g.taxonomy = n.taxonomy AND g.node = n.id "
+            "WHERE n.taxonomy = ? AND n.lft BETWEEN ? AND ?" + (f" LIMIT {limit + 1}" if limit is not None else "")
+        )
+        return [(accession, node, self.genome_sources[source]) for accession, node, source in self._db.execute(sql, (self.id, *span))]
 
     # -- search -------------------------------------------------------------
 
-    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None) -> list[Hit]:
+    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | None) -> list[Hit]:
         query = query_text(text)
         found: dict[str, Hit] = {}
+        span = self._span(within) if within else None
+        if within and not span:  # unknown, or in a cycle: only itself, which is not worth a subtree
+            return []
         by_rank = ("AND m.rank = ?", [rank]) if rank else ("", [])
+        if span:
+            by_rank = (f"{by_rank[0]} AND n.lft BETWEEN ? AND ?", [*by_rank[1], *span])  # (the rank and the subtree restrict the nodes, whatever the classes)
         by_class = (f"AND m.class IN ({','.join('?' * len(classes))})", list(classes)) if classes else ("AND m.class != 'authority'", [])
         scope = (f"{by_rank[0]} {by_class[0]}", [*by_rank[1], *by_class[1]])  # what every kind of match looks at
         exact = scope if classes else by_rank  # an exact match looks in all classes unless some are asked for
@@ -240,7 +260,7 @@ class SqliteStore:
 
         if not query:
             return []
-        if match != "fuzzy" and (small := self._small(rank, classes)):  # a few names to choose from: read them all, in one query
+        if match != "fuzzy" and (small := self._small(rank, classes, span)):  # a few names to choose from: read them all, in one query
             take(*self._among(query, small, scope, exact, match))
             return list(found.values())
         take(f"{_HIT.replace('name m', 'name m INDEXED BY name_by_lc', 1)} WHERE m.taxonomy = ? AND m.lc = ? {exact[0]} ORDER BY m.id", self.id, query, *exact[1])
@@ -258,37 +278,40 @@ class SqliteStore:
                 found.setdefault(hit.rec.id, hit)
         return list(found.values())[:limit]
 
-    def _small(self, rank: str | None, classes: Sequence[str] | None) -> tuple[str, str, list] | None:
-        """``(index, condition, params)`` that read all the names of a rank, or of classes, when they are few: a search
-        of a kingdom or of acronyms must not walk millions of names to find them."""
+    def _small(self, rank: str | None, classes: Sequence[str] | None, span: tuple[int, int] | None) -> tuple[str, str, list] | None:
+        """``(from, condition, params)`` that read all the names of a subtree, of a rank, or of classes, when they are few: a
+        search in a kingdom or among acronyms must not walk millions of names to find them."""
+        if span and span[1] - span[0] < SMALL:
+            return "node n INDEXED BY node_by_lft CROSS JOIN name m INDEXED BY name_by_node ON m.taxonomy = n.taxonomy AND m.node = n.id", "n.lft BETWEEN ? AND ?", list(span)
+        names = "name m INDEXED BY {} CROSS JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node"
         if rank and self.ranks.get(rank, 0) <= SMALL:
-            return "name_by_rank", "m.rank = ?", [rank]
+            return names.format("name_by_rank"), "m.rank = ?", [rank]
         if classes and sum(self.name_classes.get(c, 0) for c in classes) <= SMALL:
-            return "name_by_class", f"m.class IN ({','.join('?' * len(classes))})", list(classes)
+            return names.format("name_by_class"), f"m.class IN ({','.join('?' * len(classes))})", list(classes)
         return None
 
     def _among(self, query: str, small: tuple[str, str, list], scope: tuple[str, list], exact: tuple[str, list], match: str) -> tuple:
         """All kinds of match in one query over the names ``small`` reads: each name gets the number of the first kind
         it matches (equal, starts with, has a word that starts with, is an abbreviation, contains) and they are sorted by it."""
-        index, driver, driver_params = small
+        source, driver, driver_params = small
         kinds = [("m.lc = ?", [query], exact), ("m.lc >= ? AND m.lc <= ?", [query + " ", query + " " + END], scope), ("m.lc >= ? AND m.lc <= ?", [query, query + END], scope), ("instr(m.lc, ?) > 0", [" " + query], scope)]
         if match == "exact":
             kinds = kinds[:1]
         elif initial := abbreviated(query):
             kinds.append(("substr(m.lc, 1, 1) = ? AND instr(m.lc, ?) = instr(m.lc, ' ') AND instr(m.lc, ' ') > 0", [initial[0], " " + initial[1]], scope))
-        if match == "substring" and any(len(w) >= 3 for w in re.findall(r"[^\W_]+", query)):
+        if match == "substring" and self.fuzzy and any(len(w) >= 3 for w in re.findall(r"[^\W_]+", query)):
             kinds.append(("instr(m.lc, ?) > 0", [query], scope))
         case = " ".join(f"WHEN {cond} {scoped[0]} THEN {i}" for i, (cond, _, scoped) in enumerate(kinds))
         params = [p for _, ps, scoped in kinds for p in (*ps, *scoped[1])]
-        select = _HIT.replace("m.class", f"m.class, m.id AS nid, CASE {case} END AS kind", 1).replace("name m", f"name m INDEXED BY {index}", 1)
-        return f"SELECT * FROM ({select} WHERE m.taxonomy = ? AND {driver}) WHERE kind IS NOT NULL ORDER BY kind, nid", *params, self.id, *driver_params
+        select = _SELECT.replace("m.class", f"m.class, m.id AS nid, CASE {case} END AS kind", 1)
+        return f"SELECT * FROM ({select} FROM {source} WHERE n.taxonomy = ? AND m.taxonomy = ? AND {driver}) WHERE kind IS NOT NULL ORDER BY kind, nid", *params, self.id, self.id, *driver_params
 
     def _via(self, text: str, condition: str, params: list, scope: tuple[str, list]) -> tuple:
         """``(sql, params)``: the names that have all the words of ``text`` (the last only started, when ``text`` does not end
         in a space or punctuation) and meet ``condition``, in the order of rank, through the word index.  It yields them in
-        order and the caller stops at the ``limit``: nothing is sorted.  Nothing without the index."""
+        order and the caller stops at the ``limit``: nothing is sorted.  """
         tokens = re.findall(r"[^\W_]+", text)
-        if not self.fuzzy or not tokens:
+        if not tokens:
             return (None,)
         t = self.id
         terms = [f'"{token}"' for token in tokens]
@@ -313,7 +336,7 @@ class SqliteStore:
         (count,) = self._db.execute(f"SELECT count(*) FROM (SELECT 1 FROM name m INDEXED BY name_by_lc WHERE m.taxonomy = ? AND {span} LIMIT {CAP_STARTS})", (self.id, query, query + END)).fetchone()
         if count < CAP_STARTS:
             return f"{_HIT.replace('name m', 'name m INDEXED BY name_by_lc', 1)} WHERE m.taxonomy = ? AND {span} {scope[0]} ORDER BY m.id", self.id, query, query + END, *scope[1]
-        if self.fuzzy and max(map(len, re.findall(r"[^\W_]+", query)), default=0) >= 3:
+        if max(map(len, re.findall(r"[^\W_]+", query)), default=0) >= 3:
             return self._via(query, span, [query, query + END], scope)
         order, bounds = ("INDEXED BY name_by_rank", ()) if rank else ("NOT INDEXED", self._name_ids)
         return f"{_HIT.replace('name m', f'name m {order}', 1).replace('JOIN node', 'CROSS JOIN node')} WHERE m.taxonomy = ? AND {span} {scope[0]} {'' if rank else 'AND m.id BETWEEN ? AND ?'} ORDER BY m.id", self.id, query, query + END, *scope[1], *bounds

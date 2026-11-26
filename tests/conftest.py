@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import tarfile
 from pathlib import Path
 
@@ -154,5 +155,14 @@ def tarball(tmp_path_factory) -> Path:
     path = tmp_path_factory.mktemp("dump") / "new_taxdump.tar.gz"
     with tarfile.open(path, "w:gz") as tar:
         for f in (DATA / "ncbi").iterdir():
-            tar.add(f, arcname=f.name)
+            tar.add(f, arcname=f.name, filter=_dated)
     return path
+
+
+DUMP_DAY = "2026-11-26"  # the day of the members of the fixture dump
+_MTIME = calendar.timegm((2026, 11, 26, 11, 40, 0))
+
+
+def _dated(info: tarfile.TarInfo) -> tarfile.TarInfo:
+    info.mtime = _MTIME
+    return info

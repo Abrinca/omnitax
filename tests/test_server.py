@@ -62,6 +62,17 @@ class TestEndpoints:
         genomes = self._post(client, "genomes", {"bases": ["GCF_000005845", "x"]}, "ncbi:linked")["genomes"]
         assert genomes == {"GCF_000005845": [["GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655", "gtdb:232"]]}  # all versions and sources, with the organism
 
+    def test_subtree_streams_in_pre_order_and_search_takes_within(self, client) -> None:
+        lines = [json.loads(line) for line in client.get("/ncbi:current/subtree", params={"id": "561"}).text.splitlines()]
+        assert [(w[0], w[5]) for w in lines] == [("561", False), ("562", False), ("83333", True), ("564", True), ("999", True)] and lines[1][:4] == ["562", "561", "species", "Escherichia coli"]
+        assert client.get("/ncbi:current/subtree", params={"id": "nope"}).text == "" and client.get("/ncbi:current/subtree").status_code == 400
+        hits = self._post(client, "search", {"text": "e", "within": "12", "limit": 50})["hits"]  # 12: merged into 562, the answer is its subtree
+        assert sorted(h[0] for h in hits) == ["562", "83333"] and self._post(client, "search", {"text": "e", "within": "nope"}) == {"error": "no node 'nope' to search within"}
+
+    def test_taxonomies_tell_where_they_came_from(self, client) -> None:
+        entry = next(e for e in client.get("/taxonomies").json()["taxonomies"] if e["label"] == "ncbi:current")
+        assert entry["provenance"]["omnitax"] == omnitax.__version__ and entry["provenance"]["files"][0]["sha256"]
+
     def test_meta_and_ranks(self, client) -> None:
         meta = client.get("/ncbi:current/meta").json()
         assert meta["divisions"]["5"]["code"] == "PRI" and meta["genetic_codes"]["1"]["name"] == "Standard"

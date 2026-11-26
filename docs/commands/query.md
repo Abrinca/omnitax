@@ -4,7 +4,7 @@
 omnitax list                                      [WHERE]
 omnitax lookup    ID_OR_NAME...                   [WHERE]
 omnitax lineage   ID... [--standard]              [WHERE]
-omnitax search    TEXT [--match exact|prefix|substring|fuzzy] [--rank RANK] [--class CLASS]... [--limit N]   [WHERE]
+omnitax search    TEXT [--match exact|prefix|substring|fuzzy] [--rank RANK] [--class CLASS]... [--within ID] [--limit N]   [WHERE]
 omnitax genome    ACCESSION... [--gca-gcf] [--source LABEL]...   [WHERE]
 omnitax translate ID... --to NAME [--weight leaf|genome] [--cap] [--gca-gcf] [--source LABEL]... [--to-source LABEL]... [--details] [--threshold T | --top P]  [WHERE]
 ```
@@ -14,7 +14,10 @@ Questions about taxonomies in a file made by [`build`](build.md) (no server need
 reported on stderr and makes the exit status 1.
 
 - **`list`**: the taxonomies there: `taxonomy` (`kind:version`), `nodes`, `names`, `aliases`,
-  `genomes` (links), `genome_sources` (`label=links`, comma separated, in the order they were built), `fuzzy`, `built`.
+  `genomes` (links), `genome_sources` (`label=links`, comma separated, in the order they were built), `fuzzy`, `built`,
+  `omnitax` (the version that built it) and `files` (how many source files are recorded). `--json` prints the full
+  entries as JSON: for each file its URL or path, size, sha256 and whether it matched the publisher's checksum
+  (see [provenance](build.md#provenance)).
 - **`lookup`**: each argument is an id (an old, merged id gives the current node) or an exact name,
   synonyms included. Columns: `id`, `name`, `rank`, `parent`.
 - **`lineage`**: the lineage of each id, root first: `query`, `id`, `name`, `rank`. `--standard` gives
@@ -23,7 +26,7 @@ reported on stderr and makes the exit status 1.
   the default: `sapiens` finds *Homo sapiens*, `e. coli` *Escherichia coli*), contain it (`substring`) or resemble it
   (`fuzzy`, tolerating typos such as `escherichia colli`), best first (the [ranking](../guides/python-api.md#taxa)).
   The output has the `matched` name and its `class` besides the taxon; `--rank species` keeps one rank and `--class name`
-  (repeatable) only names of that class (`name` is the scientific name; the available ones are in the error of an unknown one).
+  (repeatable) only names of that class; `--within ID` only the node and its descendants (`name` is the scientific name; the available ones are in the error of an unknown one).
   Without `--class`, authorities (`Name Author, 1870`) only match exactly. A trailing space ends the last word.
 - **`genome`**: genomes by accession (`GCF_000005845.2`, `RS_GCF_...`, any case): the `accession`
   asked, the accession it `found`, and `id`, `name`, `rank` of the taxon and the `organism` name.

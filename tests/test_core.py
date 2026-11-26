@@ -163,6 +163,18 @@ def test_search_rank_filter_and_limits(names) -> None:
         names.search("x" * 201)
 
 
+def test_search_within_a_subtree(names, ncbi) -> None:
+    assert found(names, "homo", within="2") == ["2", "4"] and found(names, "homo", within=names["2"]) == ["2", "4"]  # an id or a taxon: the node and below
+    assert found(names, "homo", within="4") == ["4"] and found(names, "homo", within="3") == ["3"] and found(names, "morus", within="9") == ["9"]
+    assert found(names, "sapiens", within="4") == ["4"] and found(names, "e. coli", within="13") == ["13", "14"] and found(names, "e", within="13", rank="strain") == ["14"]
+    assert found(names, "coli", within="13", match="exact") == [] and found(names, "cherichia c", match="substring", within="14") == ["14"]
+    assert found(names, "homo", within="1") == found(names, "homo") and found(names, "homo", within="9") == []
+    with pytest.raises(KeyError):
+        names.search("homo", within="nope")
+    inside = ncbi.search("e", within="561", limit=50)
+    assert {t.id for t in inside} == {"561", "562", "564", "999", "83333"} and "9606" not in {t.id for t in ncbi.search("h", within="9605")} - {"9606"}
+
+
 def test_substring_needs_a_word_of_three_letters(names) -> None:
     assert found(names, "cherichia c", match="substring") == ["13", "14"]
     assert found(names, "o s", match="substring") == found(names, "o s")  # no word of three letters to narrow by: as prefix

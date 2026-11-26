@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from array import array
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import NamedTuple, Protocol
@@ -102,14 +103,52 @@ def abbreviated(query: str) -> tuple[str, str] | None:
 
 def name_pref(lc: str, name_class: str, rank: str) -> int:
     """How good a name is, whatever the query (smaller is better): the class (:data:`CLASS_RANK`: a node's own
-    name, then synonyms and common names, then ``includes`` and the like), then the length, then whether
-    the node has a standard rank.  The stores sort a match by this, then by ``lc``, the node id and the order of the names."""
-    return name_pref_of(lc, name_class) + (rank not in STANDARD_RANKS)
+    name, then synonyms and common names, then ``includes`` and the like), then whether the node has a standard
+    rank, then the length.  The stores sort a match by this, then by ``lc``, the node id and the order of the names."""
+    return name_pref_of(lc, name_class) + (rank not in STANDARD_RANKS) * NONSTANDARD
 
 
 def name_pref_of(lc: str, name_class: str) -> int:
-    """:func:`name_pref` without the rank (the part a database can add itself)."""
-    return CLASS_RANK.get(name_class, 1) * 2048 + min(len(lc), 1023) * 2
+    """:func:`name_pref` without the rank (the part a database can add itself: ``NONSTANDARD`` for a rank that is not standard)."""
+    return CLASS_RANK.get(name_class, 1) * 2 * NONSTANDARD + min(len(lc), NONSTANDARD - 1)
+
+
+NONSTANDARD = 1024  # the weight of a rank that is not standard in name_pref: above any length
+
+
+def number_tree(pairs: Iterable[tuple[str, str | None]]) -> tuple[list[str], array]:
+    """Nested intervals for a forest given as ``(id, parent)`` in the order of ``id``: the ids in pre-order
+    (children in the order of ``id``), and for each the size of its subtree.  A node's ``left`` is its position
+    (1 for the first) and its ``right`` is ``left + size - 1``, so a node is in the subtree of another exactly
+    when its ``left`` is between theirs.  A parent that is no node makes a root; nodes that no root reaches (a cycle) are left out."""
+    ids: list[str] = []
+    parents: list[str | None] = []
+    for id, parent in pairs:
+        ids.append(id)
+        parents.append(parent)
+    index = {id: i for i, id in enumerate(ids)}
+    n = len(ids)
+    up = array("i", (index.get(p, -1) if p is not None else -1 for p in parents))
+    first = array("i", bytes(4 * (n + 2)))  # children of i: kids[first[i]:first[i + 1]], by CSR
+    for parent in up:
+        first[parent + 2] += 1  # parent -1 (roots) counts in slot 1
+    for i in range(1, n + 2):
+        first[i] += first[i - 1]
+    kids, fill = array("i", bytes(4 * n)), array("i", first)
+    for child, parent in enumerate(up):
+        kids[fill[parent + 1]] = child
+        fill[parent + 1] += 1
+    order = array("i")
+    stack = list(reversed(kids[first[0] : first[1]]))  # the roots
+    while stack:
+        node = stack.pop()
+        order.append(node)
+        stack.extend(reversed(kids[first[node + 1] : first[node + 2]]))
+    size = array("i", [1]) * n
+    for node in reversed(order):
+        if up[node] >= 0:
+            size[up[node]] += size[node]
+    return [ids[i] for i in order], array("i", (size[i] for i in order))
 
 
 class GenomeRow(NamedTuple):
@@ -199,6 +238,7 @@ class Store(Protocol):
     ``genome_sources`` the labels of its genome sources, in the order they were built, ``ranks`` the ranks of its nodes, ``name_classes`` the classes of its names."""
 
     meta: Mapping[str, object]
+    provenance: Mapping[str, object]  # {"omnitax": version, "files": [{"source", "size", "sha256", "verified"}]}
     genome_sources: Sequence[str]
     ranks: Mapping[str, int]  # the ranks of the nodes, with their counts
     name_classes: Mapping[str, int]  # the classes of the names, with their counts
@@ -214,10 +254,16 @@ class Store(Protocol):
         """Children of each id (ids without children are left out)."""
         ...
 
-    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None) -> list[Hit]:
+    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | None) -> list[Hit]:
         """Nodes by name, each once, best first (see :meth:`omnitax.core.Taxonomy.search` for the
         ranking).  ``text`` is compared as :func:`query_text` makes it; empty gives nothing.  ``classes``
-        are the name classes to look in; ``None``: all for an exact match, else all but authorities."""
+        are the name classes to look in; ``None``: all for an exact match, else all but authorities.
+        ``within``: the id of a node (a current one) whose subtree, itself included, is searched."""
+        ...
+
+    def subtree(self, id: str) -> Iterator[tuple[Rec, bool]]:
+        """The node and everything below it, in pre-order (a node before its descendants), with whether each is a
+        leaf; streamed.  Nothing for an unknown id."""
         ...
 
     def of_rank(self, rank: str) -> Iterator[Rec]:
@@ -232,8 +278,8 @@ class Store(Protocol):
         """The links of each versionless accession (see :func:`genome_bases`): every version, every source."""
         ...
 
-    def genomes_under(self, id: str) -> list[tuple[str, str, str]]:
-        """``(accession, node id, source)`` of the links at ``id`` and everything below."""
+    def genomes_under(self, id: str, limit: int | None = None) -> list[tuple[str, str, str]]:
+        """``(accession, node id, source)`` of the links at ``id`` and everything below; ``limit``: stops after more than that."""
         ...
 
     def rows(self) -> Rows:

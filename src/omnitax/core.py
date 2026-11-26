@@ -187,11 +187,12 @@ class Taxon:
         return self.taxonomy._taxon(rec) if rec else None
 
     def descendants(self) -> list[Taxon]:
-        return [self.taxonomy._taxon(r) for r, _ in self.taxonomy._descend([self._rec]) if r.id != self.id]
+        """Everything below, in pre-order (a node before its descendants)."""
+        return [self.taxonomy._taxon(r) for r, _ in self.taxonomy._subtrees([self._rec], below=True)]
 
     def leaves(self) -> list[Taxon]:
         """The leaves below; this node itself when it has no children."""
-        return [self.taxonomy._taxon(r) for r, leaf in self.taxonomy._descend([self._rec]) if leaf]
+        return [self.taxonomy._taxon(r) for r, leaf in self.taxonomy._subtrees([self._rec]) if leaf]
 
 
 def _votes(lineages: Mapping[str, list[Rec]], weights: Mapping[str, float], skip: set[str]) -> list[tuple[list[Rec], float]]:
@@ -247,12 +248,17 @@ def _decide(votes: Sequence[tuple[list[Rec], float]], threshold: float | None, t
 class Taxonomy:
     """A read-only taxonomy of any ``kind`` (``ncbi``, ``gtdb``, ``silva``, ``custom``, ...)."""
 
-    def __init__(self, store: Store, kind: str = "custom", version: str | None = None, sources: Sequence[str] = ()) -> None:
-        self.store, self.kind, self.version, self.sources = store, kind, version, tuple(sources)
+    def __init__(self, store: Store, kind: str = "custom", version: str | None = None, provenance: Mapping[str, Any] | None = None) -> None:
+        self.store, self.kind, self.version, self.provenance = store, kind, version, dict(provenance or {})
 
     @classmethod
-    def from_rows(cls, rows: Rows, kind: str = "custom", version: str | None = None, sources: Sequence[str] = ()) -> Taxonomy:
-        return cls(MemoryStore(rows), kind, version, sources)
+    def from_rows(cls, rows: Rows, kind: str = "custom", version: str | None = None, provenance: Mapping[str, Any] | None = None) -> Taxonomy:
+        return cls(MemoryStore(rows), kind, version, provenance)
+
+    @property
+    def sources(self) -> tuple[str, ...]:
+        """Where the taxonomy came from: the URLs or paths of its :attr:`provenance` files."""
+        return tuple(f["source"] for f in self.provenance.get("files", ()))
 
     def close(self) -> None:
         """Release the file or connection behind the store."""
@@ -271,16 +277,20 @@ class Taxonomy:
         return Taxon(self, rec)
 
     def _derive(self, rows: Rows) -> Taxonomy:
-        return Taxonomy.from_rows(rows, self.kind, self.version, self.sources)
+        return Taxonomy.from_rows(rows, self.kind, self.version, self.provenance)
 
-    def _descend(self, recs: Iterable[Rec]) -> Iterator[tuple[Rec, bool]]:
-        """``recs`` and everything below them, level by level, with whether each is a leaf."""
-        level = list(recs)
-        while level:
-            kids = self.store.children([r.id for r in level])
-            for rec in level:
-                yield rec, rec.id not in kids
-            level = [child for r in level for child in kids.get(r.id, ())]
+    def _subtrees(self, recs: Iterable[Rec], below: bool = False) -> Iterator[tuple[Rec, bool]]:
+        """The nodes ``recs`` and everything below them, each once, in pre-order, with whether each is a leaf
+        (``below``: without the nodes themselves, unless another lies above them)."""
+        seen: set[str] = set()
+        for rec in recs:
+            nodes = self.store.subtree(rec.id)
+            if below:
+                next(nodes, None)
+            for sub, leaf in nodes:
+                if sub.id not in seen:
+                    seen.add(sub.id)
+                    yield sub, leaf
 
     # -- lookup -------------------------------------------------------------
 
@@ -302,15 +312,16 @@ class Taxonomy:
         return [self._taxon(found[k]) if k in found else None for k in keys]
 
     @overload
-    def search(self, text: str, rank: str | None = None, match: str = "prefix", limit: int = 10, classes: Sequence[str] | None = None, details: Literal[False] = False) -> list[Taxon]: ...
+    def search(self, text: str, rank: str | None = None, match: str = "prefix", limit: int = 10, classes: Sequence[str] | None = None, within: Id | None = None, details: Literal[False] = False) -> list[Taxon]: ...
     @overload
-    def search(self, text: str, rank: str | None = None, match: str = "prefix", limit: int = 10, classes: Sequence[str] | None = None, *, details: Literal[True]) -> list[Match]: ...
-    def search(self, text, rank=None, match="prefix", limit=10, classes=None, details=False):
+    def search(self, text: str, rank: str | None = None, match: str = "prefix", limit: int = 10, classes: Sequence[str] | None = None, within: Id | None = None, *, details: Literal[True]) -> list[Match]: ...
+    def search(self, text, rank=None, match="prefix", limit=10, classes=None, within=None, details=False):
         """Nodes by name, for autocomplete: each once, best first, as taxa (``details=True``: as
         :class:`Match`, with the name that matched and its class).  ``rank`` keeps one rank and ``classes``
         the name classes to look in (a class, or classes); both must be there in the taxonomy (:attr:`ranks`,
         :attr:`name_classes`).  Without ``classes``, an exact match looks in all classes and the others in
-        all but ``authority`` (NCBI's "Name Author, 1870": noise for autocomplete).
+        all but ``authority`` (NCBI's "Name Author, 1870": noise for autocomplete).  ``within`` (an id or taxon;
+        ``KeyError`` when unknown) keeps the nodes at or below it.  Searching several taxonomies at once is not supported.
 
         ``text`` is compared as ``omnitax.store.normalize`` makes it: case, diacritics and the whitespace
         kind do not matter, ``_`` ``-`` and brackets are blanks, quotes and apostrophes are dropped
@@ -325,12 +336,12 @@ class Taxonomy:
           (``sapiens`` finds *Homo sapiens*), then abbreviated binomials (``e. coli`` finds *Escherichia
           coli*, ``e``, ``e.`` or nothing after the initial);
         * ``"substring"``: then names that contain it (needs a word of three letters or more, and the
-          fuzzy index of a stored taxonomy; otherwise it is ``"prefix"``);
+          trigram index of a stored taxonomy; otherwise it is ``"prefix"``);
         * ``"fuzzy"``: then names that resemble it, typos included (needs the fuzzy index).
 
         Within a kind of match the order is: the node's own name, then its synonyms and common names, then
-        ``includes`` and the like, then the shorter name, then a
-        standard rank (:data:`STANDARD_RANKS`) before any other, then alphabetically, then by node id.
+        ``includes`` and the like, then a
+        standard rank (:data:`STANDARD_RANKS`) before any other, then the shorter name, then alphabetically, then by node id.
         A node is listed once, by its best name.  Prefixes with very many names (a letter, ``esc``) are
         ranked on the best of them; an extremely common word start (``coli``) on the best 5000.
         """
@@ -342,7 +353,7 @@ class Taxonomy:
         for what, given, known in (("rank", [rank] if rank is not None else [], self.ranks), ("name class", classes or [], self.name_classes)):
             if bad := [g for g in given if g not in known]:
                 raise ValueError(f"no {what} {', '.join(map(repr, bad))} in {self!r} (there are: {', '.join(known)})")
-        hits = self.store.search(text, rank, match, limit, classes)
+        hits = self.store.search(text, rank, match, limit, classes, self[within].id if within is not None else None)
         return [Match(self._taxon(h.rec), h.name, h.name_class) for h in hits] if details else [self._taxon(h.rec) for h in hits]
 
     def of_rank(self, rank: str) -> Iterator[Taxon]:
@@ -544,15 +555,14 @@ class Taxonomy:
         start = self.store.nodes(_ids(ids))
         keep = {r.id for lineage in self.store.ancestors(list(start), attrs=False).values() for r in lineage}
         if descendants:
-            keep |= {r.id for r, _ in self._descend(start.values())}
+            keep |= {r.id for r, _ in self._subtrees(start.values())}
         return self._derive(self._filtered(keep))
 
     def prune(self, ids: Ids, keep: bool = False) -> Taxonomy:
         """Without the nodes ``ids`` and everything below them (``keep``: they stay, as leaves, unless
         another of them lies above).  Genomes of removed nodes are dropped."""
         start = self.store.nodes(_ids(ids))
-        top = [child for kids in self.store.children([r.id for r in start.values()]).values() for child in kids] if keep else start.values()
-        return self._derive(self._filtered({r.id for r, _ in self._descend(top)}, invert=True))
+        return self._derive(self._filtered({r.id for r, _ in self._subtrees(start.values(), below=keep)}, invert=True))
 
     def _filtered(self, ids: set[str], invert: bool = False) -> Rows:
         rows = self.store.rows()
@@ -602,7 +612,7 @@ class Taxonomy:
         by the ``omnitax`` logger."""
         from .dbwrite import write_taxonomy
 
-        write_taxonomy(path, self.store.rows(), self.kind, self.version, self.sources, fuzzy=fuzzy)
+        write_taxonomy(path, self.store.rows(), self.kind, self.version, self.provenance, fuzzy=fuzzy)
 
     # -- reports ------------------------------------------------------------
 

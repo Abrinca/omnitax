@@ -50,6 +50,17 @@ schema 1 file) is replaced and files must be rebuilt.
   `Hit` in the stores and over the wire), `classes=` / `--class` (authorities only match exactly by default), `rank=`
   validated and pushed into the query, NCBI unique names (`Morus <bird>`), `Taxonomy.ranks` and `name_classes`.
   Substring needs a word of three letters or more; text is at most 200 characters; empty text finds nothing.
+- Provenance: every source file of a build (downloaded or local) is recorded with its URL or path, size and sha256, hashed as it
+  downloads; downloads are checked against the checksum NCBI (`new_taxdump.tar.gz.md5`) and GTDB (`MD5SUM.txt`) publish, a
+  mismatch fails the build; the version of omnitax that built a file is recorded.  `Taxonomy.provenance`, `omnitax list`
+  (`omnitax`, `files` columns) and `list --json`, `/taxonomies`.  SQLite layout 6.
+- NCBI versions are dates: `ncbi:2026-11-26` is named by the dump's date (from the dates of its files); `ncbi:YYYY-MM-DD`
+  builds that day from NCBI's monthly archive (`new_taxdump_YYYY-MM-01.zip`, from 2018-12-01) or from the current dump,
+  and is otherwise an error naming the nearest dates.  Zip archives are read.  Assembly summaries cannot be rebuilt for an old date.
+- Nested-interval numbering of the tree (`lft`, `rgt`): the store primitive `subtree(id)` and one-query `genomes_under`
+  replace level by level walks; `GET /{taxonomy}/subtree`; `search(within=)` / `omnitax search --within`.
+- Search ranks a standard rank before the length of a name; `--no-fuzzy` now only leaves out the trigram index (fuzzy and
+  substring search), the word index (word starts, abbreviations) is always built.
 
 #### Removed
 

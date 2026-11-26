@@ -13,19 +13,20 @@ import logging
 import os
 import sqlite3
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping
 from itertools import batched
 from pathlib import Path
 
+from . import __version__
 from .sqlite import SCHEMA_VERSION, list_taxonomies
-from .store import MAX_ALIAS_HOPS, NOT_INDEXED, STANDARD_RANKS, GenomeRow, Rows, genome_key, name_pref, name_pref_of, normalize, split_accession
+from .store import MAX_ALIAS_HOPS, NONSTANDARD, NOT_INDEXED, STANDARD_RANKS, GenomeRow, Rows, genome_key, name_pref, name_pref_of, normalize, number_tree, split_accession
 
 log = logging.getLogger("omnitax")  # the library adds no handler; the command line does
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS taxonomy (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, version TEXT NOT NULL,
-    sources TEXT NOT NULL, built TEXT NOT NULL, fuzzy INTEGER NOT NULL,
+    provenance TEXT NOT NULL DEFAULT '{}', built TEXT NOT NULL, fuzzy INTEGER NOT NULL,
     nodes INTEGER, names INTEGER, aliases INTEGER, genomes INTEGER, meta TEXT NOT NULL DEFAULT '{}',
     genome_sources TEXT NOT NULL DEFAULT '{}', ranks TEXT NOT NULL DEFAULT '{}', name_classes TEXT NOT NULL DEFAULT '{}', name_from INTEGER, name_to INTEGER, UNIQUE (kind, version));
 CREATE TABLE IF NOT EXISTS attrs (
@@ -33,7 +34,9 @@ CREATE TABLE IF NOT EXISTS attrs (
     PRIMARY KEY (taxonomy, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS node (
     taxonomy INTEGER NOT NULL, id TEXT NOT NULL, parent TEXT, rank TEXT NOT NULL,
-    name TEXT NOT NULL, attrs INTEGER, PRIMARY KEY (taxonomy, id)) WITHOUT ROWID;
+    name TEXT NOT NULL, attrs INTEGER,
+    lft INTEGER, rgt INTEGER,                                   -- nested intervals: the subtree of a node is the nodes with lft between its lft and rgt
+    PRIMARY KEY (taxonomy, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS name (                               -- the ids of a taxonomy's names are in the order of name_pref(): the best first
     id INTEGER PRIMARY KEY, taxonomy INTEGER NOT NULL, node TEXT NOT NULL,
     name TEXT NOT NULL, class TEXT NOT NULL, lc TEXT NOT NULL,  -- lc: the name as normalize() makes it
@@ -45,6 +48,7 @@ CREATE TABLE IF NOT EXISTS genome (
     taxonomy INTEGER NOT NULL, accession TEXT NOT NULL, source INTEGER NOT NULL, base TEXT NOT NULL, node TEXT NOT NULL, organism TEXT,
     PRIMARY KEY (taxonomy, accession, source)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS node_by_parent ON node (taxonomy, parent);
+CREATE INDEX IF NOT EXISTS node_by_lft ON node (taxonomy, lft);
 CREATE INDEX IF NOT EXISTS name_by_lc ON name (taxonomy, lc);
 CREATE INDEX IF NOT EXISTS name_by_rank ON name (taxonomy, rank);
 CREATE INDEX IF NOT EXISTS name_by_class ON name (taxonomy, class);
@@ -64,8 +68,8 @@ def _run(db: sqlite3.Connection, script: str) -> None:
             db.execute(statement)
 
 
-def _fuzzy_index(db: sqlite3.Connection, tid: int) -> None:
-    """Per taxonomy: ``ft`` (words of every name), ``fw`` (the vocabulary), ``fg`` (its trigrams)."""
+def _word_index(db: sqlite3.Connection, tid: int) -> None:
+    """``ft``: the words of every name but the authorities, with the id of the name (which is its rank) as rowid."""
     skip = ",".join(f"'{c}'" for c in NOT_INDEXED)
     _run(
         db,
@@ -74,6 +78,15 @@ def _fuzzy_index(db: sqlite3.Connection, tid: int) -> None:
             tokenize='unicode61 remove_diacritics 2');
         INSERT INTO ft{tid}(rowid, lc) SELECT id, lc FROM name
             WHERE taxonomy = {tid} AND class NOT IN ({skip});
+        """,
+    )
+
+
+def _trigram_index(db: sqlite3.Connection, tid: int) -> None:
+    """``fw`` (the vocabulary of ``ft``) and ``fg`` (its trigrams), for fuzzy and substring search."""
+    _run(
+        db,
+        f"""
         CREATE VIRTUAL TABLE fv{tid} USING fts5vocab(ft{tid}, 'row');
         CREATE TABLE fw{tid} (id INTEGER PRIMARY KEY, w TEXT NOT NULL);
         INSERT INTO fw{tid}(w) SELECT term FROM fv{tid}
@@ -86,10 +99,17 @@ def _fuzzy_index(db: sqlite3.Connection, tid: int) -> None:
     )
 
 
+def _number_nodes(db: sqlite3.Connection, tid: int) -> None:
+    """The nested intervals of the tree (see :func:`~omnitax.store.number_tree`)."""
+    order, size = number_tree(db.execute("SELECT id, parent FROM node WHERE taxonomy = ? ORDER BY id", (tid,)).fetchall())
+    for batch in batched(enumerate(order), BATCH):
+        db.executemany("UPDATE node SET lft = ?, rgt = ? WHERE taxonomy = ? AND id = ?", [(i + 1, i + size[i], tid, id) for i, id in batch])
+
+
 def _drop(db: sqlite3.Connection, tid: int) -> None:
     for table in ("node", "attrs", "name", "alias", "genome"):
         db.execute(f"DELETE FROM {table} WHERE taxonomy = ?", (tid,))
-    for table in (f"ft{tid}", f"fg{tid}", f"fw{tid}"):
+    for table in (f"ft{tid}", f"fg{tid}", f"fw{tid}", f"fv{tid}"):
         db.execute(f"DROP TABLE IF EXISTS {table}")
     db.execute("DELETE FROM taxonomy WHERE id = ?", (tid,))
 
@@ -111,7 +131,7 @@ def _insert_nodes(db: sqlite3.Connection, tid: int, rows: Rows) -> None:
             node_rows.append((tid, rec.id, parent, rec.rank, rec.name, ident))
             if lc := normalize(rec.name):
                 name_rows.append((tid, rec.id, rec.name, "name", lc, name_pref(lc, "name", rec.rank), rec.rank))
-        db.executemany("INSERT OR REPLACE INTO node VALUES (?,?,?,?,?,?)", node_rows)
+        db.executemany("INSERT OR REPLACE INTO node (taxonomy, id, parent, rank, name, attrs) VALUES (?,?,?,?,?,?)", node_rows)
         db.executemany("INSERT INTO name_stage (taxonomy, node, name, class, lc, pref, rank) VALUES (?,?,?,?,?,?,?)", name_rows)
     db.executemany("INSERT INTO attrs VALUES (?,?,?)", [(tid, i, text) for text, i in documents.items()])
 
@@ -169,13 +189,14 @@ def write_taxonomy(
     rows: Rows,
     kind: str,
     version: str | None = None,
-    sources: Sequence[str] = (),
+    provenance: Mapping[str, object] | None = None,
     *,
     fuzzy: bool = True,
 ) -> dict:
     """Add ``rows`` to the file ``path`` as ``kind:version`` (replacing that taxonomy if it is
-    there) and return its entry of :func:`omnitax.sqlite.list_taxonomies`.  ``fuzzy`` adds
-    the fuzzy-search index (about a third of the size of a taxonomy of names).  A genome listed
+    there) and return its entry of :func:`omnitax.sqlite.list_taxonomies`.  ``provenance``: where the rows came from (the
+    files, see :mod:`omnitax.loaders`); the version of omnitax that wrote the file is added.  ``fuzzy`` adds
+    the trigram index of fuzzy and substring search (about a third of the size of a taxonomy of names).  A genome listed
     twice by one source is a ``ValueError``.  Progress goes to the ``omnitax`` logger (INFO)."""
     version = version or ""
     path = Path(path)
@@ -203,16 +224,18 @@ def write_taxonomy(
             _drop(db, old)
             replaced = True
         tid = db.execute(
-            "INSERT INTO taxonomy (kind, version, sources, built, fuzzy, meta) VALUES (?,?,?,?,?,?)",
-            (kind, version, json.dumps(list(sources)), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), int(fuzzy), json.dumps(dict(rows.meta))),
+            "INSERT INTO taxonomy (kind, version, built, fuzzy, meta) VALUES (?,?,?,?,?)",
+            (kind, version, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), int(fuzzy), json.dumps(dict(rows.meta))),
         ).lastrowid
         log.info("nodes")
         _insert_nodes(db, tid, rows)
+        log.info("tree")
+        _number_nodes(db, tid)
         log.info("names, aliases")
         for batch in batched(rows.names, BATCH):  # the names of nodes there are; the node tells the rank
             db.executemany(
                 "INSERT INTO name_stage (taxonomy, node, name, class, lc, pref, rank) "
-                f"SELECT ?, id, ?, ?, ?, ? + (rank NOT IN ({_STANDARD})), rank FROM node WHERE taxonomy = ? AND id = ?",
+                f"SELECT ?, id, ?, ?, ?, ? + (rank NOT IN ({_STANDARD})) * {NONSTANDARD}, rank FROM node WHERE taxonomy = ? AND id = ?",
                 [(tid, name, cls, lc, name_pref_of(lc, cls), tid, n) for n, name, cls in batch if (lc := normalize(name))],
             )
         for batch in batched(rows.aliases, BATCH):
@@ -222,16 +245,18 @@ def write_taxonomy(
         _sort_names(db, tid)
         log.info("genomes")
         sources = _report_genomes(db, tid, _insert_genomes(db, tid, rows))
+        log.info("word index")
+        _word_index(db, tid)
         if fuzzy:
-            log.info("fuzzy-search index")
-            _fuzzy_index(db, tid)
+            log.info("trigram index")
+            _trigram_index(db, tid)
         counts = [db.execute(f"SELECT count(*) FROM {t} WHERE taxonomy = ?", (tid,)).fetchone()[0] for t in ("node", "name", "alias", "genome")]
         ranks = dict(db.execute("SELECT rank, count(*) FROM node WHERE taxonomy = ? GROUP BY rank ORDER BY count(*) DESC", (tid,)).fetchall())
         classes = dict(db.execute("SELECT class, count(*) FROM name WHERE taxonomy = ? GROUP BY class ORDER BY count(*) DESC", (tid,)).fetchall())
         first, last = db.execute("SELECT min(id), max(id) FROM name WHERE taxonomy = ?", (tid,)).fetchone()
         db.execute(
-            "UPDATE taxonomy SET nodes=?, names=?, aliases=?, genomes=?, genome_sources=?, ranks=?, name_classes=?, name_from=?, name_to=? WHERE id=?",
-            (*counts, json.dumps(sources), json.dumps(ranks), json.dumps(classes), first, last, tid),
+            "UPDATE taxonomy SET nodes=?, names=?, aliases=?, genomes=?, genome_sources=?, ranks=?, name_classes=?, name_from=?, name_to=?, provenance=? WHERE id=?",
+            (*counts, json.dumps(sources), json.dumps(ranks), json.dumps(classes), first, last, json.dumps({**(provenance or {}), "omnitax": __version__}), tid),  # the provenance now: streamed sources add their files as they end
         )
         db.execute("COMMIT")
         if replaced:  # the old copy's pages would stay in the file for ever

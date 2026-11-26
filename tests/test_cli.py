@@ -72,6 +72,18 @@ class TestQueries:
         assert code == 0 and rows[0][:2] == ["taxonomy", "nodes"]
         assert {r[0]: r[1] for r in rows[1:]}["ncbi:current"] == "13" and "gtdb:232" in [r[0] for r in rows[1:]]
         assert {r[0]: r[5] for r in rows[1:]}["multi:t"] == "A=3,B=3" and {r[0]: r[5] for r in rows[1:]}["ncbi:current"] == ""
+        assert rows[0][-2:] == ["omnitax", "files"] and {r[0]: r[-2:] for r in rows[1:]}["ncbi:current"] == [omnitax.__version__, "6"]
+
+    def test_list_json_has_the_provenance(self, capsys) -> None:
+        import json
+
+        assert cli.main(["list", "--json"]) == 0
+        entry = next(e for e in json.loads(capsys.readouterr().out) if e["label"] == "ncbi:current")
+        assert entry["provenance"]["omnitax"] == omnitax.__version__ and len(entry["provenance"]["files"]) == 6 and entry["genome_sources"] == {}
+
+    def test_search_within(self, capsys) -> None:
+        assert {r[0] for r in _main(capsys, "search", "e", "--within", "561", "--limit", "50")[1][1:]} == {"561", "562", "564", "999", "83333"}
+        assert _main(capsys, "search", "e", "--within", "9606")[1][1:] == []
 
     def test_genome_sources_on_the_command_line(self, capsys) -> None:
         code, rows, err = _main(capsys, "genome", "-t", "multi:t", "GCF_000000002.1", "GCF_000000001.1")

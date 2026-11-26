@@ -11,7 +11,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from functools import cached_property
 from typing import NamedTuple
 
-from .store import MAX_ALIAS_HOPS, MAX_DEPTH, NOT_INDEXED, GenomeRow, Hit, Rec, Rows, abbreviated, genome_key, name_pref, normalize, query_text, split_accession
+from .store import MAX_ALIAS_HOPS, MAX_DEPTH, NOT_INDEXED, GenomeRow, Hit, Rec, Rows, abbreviated, genome_key, name_pref, normalize, number_tree, query_text, split_accession
 
 END = "\U0010ffff"  # sorts after every character: ``lc`` that start with a text are below text + END
 
@@ -45,6 +45,7 @@ class MemoryStore:
         self._names = [(i, n, c) for i, n, c in rows.names if i in nodes]
         self._aliases = {old: new for old, new in rows.aliases if old not in nodes}
         self.meta = dict(rows.meta)
+        self.provenance: dict = {}
         self.ranks = Counter(rec.rank for rec in nodes.values())
         self._genomes: dict[tuple[str, str], GenomeRow] = {}  # (accession, source) -> link
         self.genome_sources: list[str] = []  # in the order they come
@@ -131,13 +132,14 @@ class MemoryStore:
         low, high = bisect_left(self._words, (first,)), bisect_left(self._words, (first + (END if not space else "\0"),))
         return [self._entries[i] for _, i in self._words[low:high]]
 
-    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None) -> list[Hit]:
+    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | None) -> list[Hit]:
         query = query_text(text)
         found: dict[str, Hit] = {}
+        inside = set(self._subtree_ids(within)) if within else None
 
         def take(entries: Iterable[_Entry], exact: bool = False) -> None:
             """The best of ``entries`` that are not found yet, a node by its best name."""
-            candidates = [e for e in entries if (rank is None or e.rank == rank) and (e.cls in classes if classes else exact or e.cls != "authority") and e.node not in found]
+            candidates = [e for e in entries if (rank is None or e.rank == rank) and (inside is None or e.node in inside) and (e.cls in classes if classes else exact or e.cls != "authority") and e.node not in found]
             for e in heapq.nsmallest(limit * 20, candidates, key=_Entry.sort_key):  # a node's other names crowd each other, hence the margin
                 if len(found) < limit:
                     found.setdefault(e.node, Hit(self._nodes[e.node], e.name, e.cls))
@@ -188,14 +190,25 @@ class MemoryStore:
         order = {label: i for i, label in enumerate(self.genome_sources)}
         return {b: sorted(by_base[b], key=lambda g: (g.accession, order[g.source])) for b in bases if b in by_base}  # as the file answers
 
-    def genomes_under(self, id: str) -> list[tuple[str, str, str]]:
-        start = self._resolve(id)
-        found, stack = [], [start] if start else []
-        while stack:
-            node = stack.pop()
-            found += [(g.accession, node, g.source) for g in self._genomes_by[1].get(node, ())]
-            stack += [c.id for c in self._children.get(node, ())]
-        return found
+    @cached_property
+    def _tree(self) -> tuple[list[str], dict[str, tuple[int, int]]]:
+        """The ids in pre-order and the ``(left, right)`` of each (see :func:`~omnitax.store.number_tree`): a subtree is a slice."""
+        order, size = number_tree((id, rec.parent if rec.parent in self._nodes else None) for id, rec in sorted(self._nodes.items()))
+        return order, {id: (i + 1, i + size[i]) for i, id in enumerate(order)}
+
+    def _subtree_ids(self, id: str) -> list[str]:
+        node = self._resolve(id)
+        order, span = self._tree
+        return order[span[node][0] - 1 : span[node][1]] if node in span else [node] if node else []
+
+    def subtree(self, id: str) -> Iterator[tuple[Rec, bool]]:
+        span = self._tree[1]
+        for node in self._subtree_ids(id):
+            yield self._nodes[node], node not in span or span[node][0] == span[node][1]
+
+    def genomes_under(self, id: str, limit: int | None = None) -> list[tuple[str, str, str]]:
+        found = [(g.accession, node, g.source) for node in self._subtree_ids(id) for g in self._genomes_by[1].get(node, ())]
+        return found if limit is None else found[: limit + 1]
 
     def close(self) -> None:
         pass

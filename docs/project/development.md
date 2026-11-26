@@ -35,7 +35,7 @@ taxonomy and metadata, SILVA, Greengenes, Open Tree, a custom table). Nothing is
 | `test_client.py` | the transport: base URLs, path prefixes, retries, connection errors |
 | `test_address_cases.py` | address resolution from a table of cases |
 | `test_cli.py` | every command in process; `serve` as a real subprocess on a Unix socket and TCP |
-| `test_download.py` | the resumable download, against a local HTTP server |
+| `test_download.py` | the resumable download, checksums, and the provenance and dates of NCBI dumps (the current one, the monthly archive, local files), against a local HTTP server |
 | `test_imports.py` | `import omnitax` loads no third-party package |
 | `test_network.py` | opt-in: loads each real default source (`uv run pytest -m network`) |
 

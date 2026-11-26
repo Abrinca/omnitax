@@ -18,7 +18,8 @@ tax.save("taxonomies.sqlite")                                # memory -> file
 ```python
 import omnitax
 
-ncbi = omnitax.load("ncbi")                       # NCBI new_taxdump, current
+ncbi = omnitax.load("ncbi")                       # NCBI new_taxdump, current; its version is its date, ncbi.version == "2026-11-26"
+old = omnitax.load("ncbi", "2024-03-01")          # an old dump, from NCBI's monthly archive (the first of each month, from 2018-12-01)
 gtdb = omnitax.load("gtdb", "232")                # also 226, 220, 214.1, 207, 202, 95, 89, 86.2, 83, 80
 silva = omnitax.load("silva", "ssu_138.2")        # or lsu_138.2
 gg = omnitax.load("greengenes", "2024.09")        # or 2022.10
@@ -60,6 +61,7 @@ t.leaves(), t.descendants()
 t.names                              # [(name, class)]: its own name, then synonyms, common names, ...
 ncbi.many(["562", "12", "nope"])     # one batch; merged ids give the current node, unknown gives None
 ncbi.search("escherichia coli", rank="species", match="fuzzy", limit=5)
+ncbi.search("e. coli", within="2")                   # only below a node (Bacteria): an id or a Taxon
 ncbi.search("sapiens", classes=["name", "common name"], details=True)   # [Match(taxon, name, name_class)]
 ncbi.of_rank("genus")                # every node of a rank, streamed (a generator of Taxa)
 ncbi.meta["divisions"]["0"]          # tables about the taxonomy: NCBI's divisions and genetic codes
@@ -73,7 +75,7 @@ as taxa (`details=True`: as `Match(taxon, name, name_class)`, with the name that
 |---|---|
 | `"exact"` | names equal to the text, of any class (multitax `exact`, sylphd `by_name`) |
 | `"prefix"` (default) | then names that start with it, then names with a *word* that starts with it (`sapiens` finds *Homo sapiens*, `coli` *Escherichia coli*), then abbreviated binomials (`e. coli`, `h sapiens`: initial, then the start of the epithet) |
-| `"substring"` | then names that contain it, through the trigram index (a word of three letters or more, and the fuzzy index; otherwise it is `prefix`, nothing is scanned) |
+| `"substring"` | then names that contain it, through the trigram index (a word of three letters or more, and the trigram index; otherwise it is `prefix`, nothing is scanned) |
 | `"fuzzy"` | then names that resemble it (typos) |
 
 The text is compared as `omnitax.store.normalize` makes it, the same for names and for the text: case, diacritics
@@ -81,13 +83,15 @@ and any whitespace do not matter, `_` `-` and brackets are blanks (`Escherichia_
 apostrophes are dropped (`baker's yeast`), `×` is `x`. Empty text finds nothing, text of more than 200 characters
 is an error, and a space at the end ends the last word: `homo ` finds what follows *Homo*, not the genus itself.
 Within a kind of match the order is: the node's own name, then synonyms and common names, then `includes` and the
-like, then the shorter name, then a standard rank before any other, then alphabetically (then by node id). A node is
+like, then a standard rank before any other, then the shorter name, then alphabetically (then by node id). A node is
 listed once, by its best name. `rank=` and `classes=` (`["name"]` for scientific names only, `["name", "common name",
 "genbank common name"]`) restrict the search and are pushed into the query; an unknown rank or class is a
 `ValueError` (`ncbi.ranks`, `ncbi.name_classes` list them with counts). Without `classes`, an exact match looks in all
 classes and the others in all but `authority`: NCBI's 1.2 million "Name Author, 1870" names are noise for
-autocomplete. Authorities, and word starts and substrings without the fuzzy index, are not found by the word index:
-ask for `classes=["authority"]` (prefix and exact only).
+autocomplete. Authorities are not in the word index: ask for `classes=["authority"]` (prefix and exact only). Substring and
+fuzzy need the trigram index (`save(fuzzy=True)`, the default); word starts and abbreviations do not. `within=` keeps the
+nodes at or below one node (an id or a `Taxon`; `KeyError` when unknown), in every mode; searching several taxonomies at
+once is not supported.
 
 Merged and deleted ids are aliases: `ncbi["12"].id == "562"`.
 
@@ -263,7 +267,7 @@ small.write("tax.tsv", columns=["id", "rank", "name_lineage"], ranks=omnitax.STA
 ## Files
 
 ```python
-omnitax.taxonomies("taxonomies.sqlite")   # [{'label': 'ncbi:current', 'nodes': ..., 'genomes': ..., 'built': ...}, ...]
+omnitax.taxonomies("taxonomies.sqlite")   # [{'label': 'ncbi:2026-11-26', 'nodes': ..., 'genomes': ..., 'built': ...}, ...]
 tax = omnitax.open("taxonomies.sqlite", "ncbi")        # newest version of a kind
 tax = omnitax.open("taxonomies.sqlite", "gtdb:232")    # a version; no name needs a file with just one taxonomy
 tax.save("taxonomies.sqlite")                           # add (or replace) kind:version, all or nothing

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -67,7 +68,9 @@ def http_server(tarball):
 def test_download(http_server, tmp_path) -> None:
     url, data, _ = http_server
     seen: list[tuple[str, int, int | None]] = []
-    target = download(url, tmp_path / "d.tar.gz", lambda *a: seen.append(a))
+    got = download(url, tmp_path / "d.tar.gz", lambda *a: seen.append(a))
+    target = got.path
+    assert got.size == len(data) and got.sha256 == hashlib.sha256(data).hexdigest() and got.md5 == hashlib.md5(data).hexdigest()  # hashed on the way
     assert target.read_bytes() == data and not (tmp_path / "d.tar.gz.part").exists()
     assert seen and seen[-1] == ("d.tar.gz", len(data), len(data))
 
@@ -112,3 +115,93 @@ def test_urls_replace_the_default_sources(http_server, tmp_path) -> None:
     assert tax["562"].name == "Escherichia coli" and tax.version == "my-mirror" and tax.sources == (url,)
     with pytest.raises(ValueError, match="not both"):
         omnitax.load("ncbi", files=[tmp_path], urls=[url])
+
+
+# -- provenance and the versions of NCBI -----------------------------------------
+
+
+@pytest.fixture()
+def site(tarball, tmp_path, monkeypatch):
+    """A stand-in for NCBI: the current dump with its ``.md5``, and an archive of monthly dumps (zips named by date)."""
+    import zipfile
+
+    from conftest import DATA
+
+    data = tarball.read_bytes()
+    files: dict[str, tuple[bytes, dict]] = {"/pub/new_taxdump.tar.gz": (data, {"Last-Modified": "Thu, 26 Nov 2026 14:42:57 GMT"}), "/pub/new_taxdump.tar.gz.md5": (f"{hashlib.md5(data).hexdigest()}  new_taxdump.tar.gz\n".encode(), {})}
+    for date in ("2019-01-01", "2019-02-01", "2019-04-01"):
+        zip_path = tmp_path / f"new_taxdump_{date}.zip"
+        with zipfile.ZipFile(zip_path, "w") as archive:
+            for f in (DATA / "ncbi").iterdir():
+                archive.write(f, f.name)
+        files[f"/archive/new_taxdump_{date}.zip"] = (zip_path.read_bytes(), {})
+    files["/archive/"] = ("".join(f'<a href="new_taxdump_{d}.zip">new_taxdump_{d}.zip</a>' for d in ("2019-01-01", "2019-02-01", "2019-04-01")).encode(), {})
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path not in files:
+                self.send_error(404)
+                return
+            body, headers = files[self.path]
+            self.send_response(200)
+            self.send_header("content-length", str(len(body)))
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.end_headers()
+            if self.command == "GET":
+                self.wfile.write(body)
+
+        do_HEAD = do_GET
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    monkeypatch.setattr(loaders, "NCBI_TAXDUMP", f"{base}/pub/new_taxdump.tar.gz")
+    monkeypatch.setattr(loaders, "NCBI_ARCHIVE", f"{base}/archive/")
+    loaders.ncbi_dates.cache_clear()
+    yield files
+    loaders.ncbi_dates.cache_clear()
+    server.shutdown()
+    server.server_close()
+
+
+def test_the_version_of_the_current_dump_is_its_date_and_every_file_is_recorded(site) -> None:
+    from conftest import DUMP_DAY
+
+    data = site["/pub/new_taxdump.tar.gz"][0]
+    tax = omnitax.load("ncbi")
+    assert tax.version == DUMP_DAY == omnitax.load("ncbi", "current").version == omnitax.load("ncbi", DUMP_DAY).version  # a date that is the current dump's
+    assert tax.provenance["files"] == [{"source": loaders.NCBI_TAXDUMP, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "verified": "md5"}]
+
+
+def test_a_download_that_is_not_the_published_file_fails(site, tmp_path) -> None:
+    site["/pub/new_taxdump.tar.gz.md5"] = (b"0" * 32 + b"  new_taxdump.tar.gz\n", {})
+    with pytest.raises(DownloadError, match="published"):
+        omnitax.load("ncbi", cache_dir=tmp_path / "cache")
+    assert list((tmp_path / "cache").iterdir()) == []  # nothing is kept
+
+
+def test_the_archive_gives_the_dumps_of_the_first_of_each_month(site) -> None:
+    tax = omnitax.load("ncbi", "2019-02-01")
+    assert tax.version == "2019-02-01" and tax["562"].name == "Escherichia coli" and tax.sources == (loaders.NCBI_ARCHIVE + "new_taxdump_2019-02-01.zip",)
+    assert tax.provenance["files"][0]["verified"] is None  # the archive publishes no checksum
+    with pytest.raises(ValueError, match=r"nearest 2019-02-01 and 2019-04-01.*current dump is of 2026-11-26"):
+        omnitax.load("ncbi", "2019-03-15")
+    with pytest.raises(ValueError, match="a date"):
+        omnitax.load("ncbi", "march")
+
+
+def test_local_files_are_recorded_and_dated_too(tarball, site, tmp_path) -> None:
+    from conftest import DUMP_DAY
+
+    tax = omnitax.load("ncbi", files=[tarball])
+    assert tax.version == DUMP_DAY and tax.provenance["files"][0] == {"source": str(tarball.resolve()), "size": tarball.stat().st_size, "sha256": hashlib.sha256(tarball.read_bytes()).hexdigest(), "verified": None}
+    zip_path = tmp_path / "new_taxdump_2019-01-01.zip"
+    zip_path.write_bytes(site["/archive/new_taxdump_2019-01-01.zip"][0])
+    assert omnitax.load("ncbi", files=[zip_path]).version == "2019-01-01"  # the date of an archive dump is in its name
+    with pytest.raises(ValueError, match="dump is of 2026-11-26, not 2019-01-01"):
+        omnitax.load("ncbi", "2019-01-01", files=[tarball])
+    assert omnitax.load("ncbi", "mine", files=[tarball]).version == "mine"  # a label is a label
