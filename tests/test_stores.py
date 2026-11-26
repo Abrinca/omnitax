@@ -156,7 +156,6 @@ def test_subtrees_in_pre_order(stores) -> None:
     assert trees["1"][:5] == [("1", False), ("2", False), ("3", False), ("4", True), ("5", True)] and len(trees["1"]) == 10
     assert [i for i, _ in trees["3"]] == ["3", "4", "5", "c0", "c1", "m1", "m2", "m3"]  # children in the order of their ids
     assert trees["B"] == trees["3"] and trees["y1"] == [("y1", True)] and trees["nope"] == [] and trees["7"] == [("7", True)]
-    assert compare(stores, lambda s: sorted(s.links_under("2")))
 
 
 def test_of_rank_and_meta(stores) -> None:

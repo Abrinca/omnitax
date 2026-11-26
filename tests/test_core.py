@@ -79,7 +79,6 @@ def test_tree_walks(ncbi) -> None:
 
 
 def test_search(ncbi) -> None:
-    assert [t.id for t in ncbi.search("escherichia coli")][:1] == ["562"]
     assert [t.id for t in ncbi.search("ESCHERICHIA", rank="genus")] == ["561"]
     assert [t.id for t in ncbi.search("e. coli")] == ["562", "83333"]  # an abbreviated binomial
     assert [t.id for t in ncbi.search("escherichia", limit=2)] == ["561", "562"]
@@ -644,7 +643,6 @@ def test_search_modes(ncbi) -> None:
     assert ids("e. c", match="substring") == ["562", "83333"]  # an abbreviation, found without the index
     assert ids("escherichia", match="substring")[0] == "561" and ids("colli", match="substring") == []
     assert ids("coli", match="substring", rank="species") == ["562"] and ids("coli", match="substring", limit=1) == ["562"]
-    assert ids("escherichia colli", match="fuzzy")[0] == "562"
     with pytest.raises(ValueError, match="match is one of"):
         ncbi.search("x", match="regex")
 

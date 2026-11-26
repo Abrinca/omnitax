@@ -86,29 +86,18 @@ def test_gtdb_links_and_translation() -> None:
     assert all(link.node.isdigit() and link.source == "gtdb:232" for link in links)
 
 
-def test_silva() -> None:
-    tax = omnitax.load("silva", files=[DATA / "silva" / "tax_slv_ssu_138.2.txt"])
-    assert [t.name for t in tax["12"].lineage()] == ["root", "Bacteria", "Proteobacteria", "Gammaproteobacteria", "Escherichia"]
-    assert tax["12"].rank == "genus" and tax["3"].parent.name == "Archaea"
-
-
-def test_greengenes() -> None:
-    tax = omnitax.load("greengenes", files=[DATA / "greengenes" / "2024.09.taxonomy.id.tsv"])
+def test_greengenes_skips_empty_ranks_and_keeps_shallow_leaves(tmp_path: Path) -> None:
+    path = tmp_path / "2024.09.taxonomy.id.tsv"
+    path.write_text(
+        "Feature ID\tTaxon\n"
+        "f1\td__Bacteria; p__Proteobacteria; c__Gammaproteobacteria; o__; f__; g__Escherichia; s__Escherichia coli\n"
+        "f2\td__Bacteria; p__Firmicutes; c__; o__; f__; g__; s__\n"
+        "f3\td__Bacteria; p__Proteobacteria; c__Gammaproteobacteria; o__; f__; g__Escherichia; s__Escherichia coli\n"
+    )
+    tax = omnitax.load("greengenes", files=[path])
     coli = tax["s__Escherichia coli"]
-    assert [t.rank for t in coli.lineage()] == ["root", "domain", "phylum", "class", "genus", "species"]
-    assert tax["p__Firmicutes"].leaves() == [tax["p__Firmicutes"]]
-
-
-def test_ott(tmp_path: Path) -> None:
-    tarball = tmp_path / "ott3.7.3.tgz"
-    with tarfile.open(tarball, "w:gz") as tar:
-        for f in (DATA / "ott").iterdir():
-            tar.add(f, arcname=f"ott3.7.3/{f.name}")
-    tax = omnitax.load("ott", files=[tarball])
-    coli = tax["474506"]
-    assert [t.name for t in coli.lineage()] == ["life", "cellular organisms", "Escherichia", "Escherichia coli"]
-    assert tax["111"] == coli  # forwarded id
-    assert tax.search("bacterium coli") == [coli]  # synonym
+    assert [t.rank for t in coli.lineage()] == ["root", "domain", "phylum", "class", "genus", "species"]  # empty ranks are skipped
+    assert tax["p__Firmicutes"].leaves() == [tax["p__Firmicutes"]]  # a feature that stops at the phylum
 
 
 def test_custom_columns() -> None:

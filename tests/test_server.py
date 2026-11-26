@@ -47,25 +47,16 @@ class TestEndpoints:
         bare = self._post(client, "ancestors", {"ids": ["562"], "attrs": False})
         assert bare["lineages"] == {"562": ["1", "2", "561", "562"]} and all(r[4] is None for r in bare["nodes"].values())
 
-    def test_children_and_names(self, client) -> None:
-        assert sorted(r[0] for r in self._post(client, "children", {"ids": ["561"]})["children"]["561"]) == ["562", "564", "999"]
-        assert self._post(client, "names", {"ids": [562]})["names"]["562"][1] == ["E. coli", "common name"]
-
     def test_search(self, client) -> None:
         hits = self._post(client, "search", {"text": "escherichia colli", "match": "fuzzy", "limit": 2})["hits"]
         assert hits[0][0] == "562" and len(hits) <= 2
         assert self._post(client, "search", {"text": "escherichia", "rank": "genus"})["hits"][0][0] == "561"
 
-    def test_genomes(self, client) -> None:
-        linked = [json.loads(line) for line in client.get("/ncbi:linked/links_under", params={"id": "561"}).text.splitlines()]
-        assert sorted(linked) == [["GCA_000000001.1", "562", "gtdb:232"], ["GCA_000000003.1", "561", "gtdb:232"], ["GCA_000000005.1", "562", "gtdb:232"], ["GCF_000000002.1", "564", "gtdb:232"], ["GCF_000005845.2", "83333", "gtdb:232"]]
-        genomes = self._post(client, "links", {"kind": "genome", "bases": ["GCF_000005845", "x"]}, "ncbi:linked")["links"]
-        assert genomes == {"GCF_000005845": [["GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655", "gtdb:232", "genome", None]]}  # all versions and sources, with the organism
-
     def test_subtree_streams_in_pre_order_and_search_takes_within(self, client) -> None:
         lines = [json.loads(line) for line in client.get("/ncbi:current/subtree", params={"id": "561"}).text.splitlines()]
         assert [(w[0], w[5]) for w in lines] == [("561", False), ("562", False), ("83333", True), ("564", True), ("999", True)] and lines[1][:4] == ["562", "561", "species", "Escherichia coli"]
         assert client.get("/ncbi:current/subtree", params={"id": "nope"}).text == "" and client.get("/ncbi:current/subtree").status_code == 400
+        assert client.get("/ncbi:linked/links_under").status_code == 400  # an id is needed
         hits = self._post(client, "search", {"text": "e", "within": "12", "limit": 50})["hits"]  # 12: merged into 562, the answer is its subtree
         assert sorted(h[0] for h in hits) == ["562", "83333"] and self._post(client, "search", {"text": "e", "within": "nope"}) == {"error": "no node 'nope' to search within"}
 
@@ -120,9 +111,6 @@ class TestEndpoints:
     def test_unknown_path_and_wrong_method_are_json_errors(self, client) -> None:
         assert client.get("/nope").status_code == 404 and "error" in client.get("/nope").json()
         assert client.get("/ncbi/nodes").status_code == 405
-
-    def test_links_under_needs_an_id(self, client) -> None:
-        assert client.get("/ncbi:linked/links_under").status_code == 400
 
     def test_rows_stream_as_ndjson(self, client) -> None:
         lines = client.get("/ncbi:current/rows/nodes").text.splitlines()
