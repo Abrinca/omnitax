@@ -1,0 +1,73 @@
+# Notes for coding agents
+
+omnitax is a Python library (plus CLI and a small server) for biological
+taxonomies: NCBI, GTDB, SILVA, Greengenes2, Open Tree, custom tables and
+taxdumps, kept in SQLite files, served over a Unix socket or HTTP, with
+benchmarked translation between NCBI and GTDB. It was written with LLM coding
+agents and reviewed by a human; treat existing behaviour as tested only where
+a test says so.
+
+Keep AGENTS.md up to date.
+
+## Read first, in this order
+
+1. `README.md`
+2. `GOALS.md`
+3. `ROADMAP.md`
+4. `docs/project/design.md`
+5. `docs/guides/translation.md` and `benchmarks/README.md`
+6. `CHANGELOG.md`
+
+Reference docs as needed: `docs/reference/database.md` (SQLite schema),
+`docs/reference/http-api.md` (wire format), `docs/guides/python-api.md`.
+
+## Code map (`src/omnitax/`)
+
+| module | role |
+|---|---|
+| `core.py` | `Taxon`, `Taxonomy`: every algorithm, written once against a store |
+| `consensus.py` | voting, abstention, `Placement`, per-conversion `DEFAULTS` |
+| `store.py` | the `Store` protocol (batched primitives), `Rec`, `Rows`, `Link` |
+| `sqlite.py` | `SqliteStore` (reads), `LayoutError`, search strategies |
+| `dbwrite.py`, `schema.py` | writing files (one transaction), DDL, layout fingerprint |
+| `remote.py`, `client.py`, `server.py`, `_serve.py` | the HTTP client/server pair, socket handling |
+| `loaders.py` | downloads and parsers for every source, `load()`, `parse_spec()` |
+| `links.py`, `names.py` | link-key matching rules, name normalisation |
+| `overlay.py` | `apply()` / overlay files: validation and editing |
+| `taxdump.py` | taxdump export (TaxonKit id recipe) |
+| `annotate.py`, `cli.py`, `api.py`, `paths.py`, `_download.py` | CLI, `open`/`connect`, helpers |
+
+There is no in-memory store: a taxonomy without a path lives in a temporary
+SQLite file (`$OMNITAX_TMPDIR`; NCBI ≈ 1.2 GB, mind that `/tmp` may be RAM).
+
+## Working rules
+
+- Lean, elegant code; fewer concepts beat more options. Ask before adding
+  dependencies (base install: `httpx` only, imported lazily —
+  `tests/test_imports.py` enforces it).
+- Linux only for now. Python ≥ 3.12 (`.python-version` pins 3.14 locally).
+- Store-touching tests run over SQLite and remote (`backend` fixture in
+  `tests/conftest.py`). Real-data subsets live in `tests/data/real/`
+  (regenerate with `scripts/make_test_data.py`); network tests are opt-in
+  (`-m network`).
+- Docs: plain human language, no marketing words (list in `GOALS.md`); never
+  claim unmeasured or unsupported things; numbers only from committed results.
+- Translation defaults are measured, not argued: changes to voting need a
+  benchmark run (`uv run python benchmarks/translate_weights.py --verify`,
+  0 mismatches expected).
+- Keep `CHANGELOG.md` and `docs/project/changelog.md` in sync.
+- Compatibility: the file layout number is a fingerprint of the schema and
+  changes by itself; `store.API_VERSION` (wire format) must be bumped by hand
+  when the HTTP API changes incompatibly – after the first release, not before.
+- Commit only when the owner asks. Do not touch `.github/` unless asked.
+- Temporary files and big downloads go to `scratch/` (git-ignored).
+
+## Checks before reporting done
+
+```bash
+uv run pytest -q                       # ~10 s
+uvx ruff check src tests
+uvx zensical build --clean --strict    # docs, link check
+```
+
+Preview docs: `uvx zensical serve --open`.
