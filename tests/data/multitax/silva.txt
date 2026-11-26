@@ -1,0 +1,29 @@
+Archaea;	2	domain		
+Archaea;Aenigmarchaeota;	11084	phylum		123
+Archaea;Aenigmarchaeota;Aenigmarchaeia;	42913	class		138
+Archaea;Aenigmarchaeota;Aenigmarchaeia;Aenigmarchaeales;	42914	order		138
+Archaea;Aenigmarchaeota;Aenigmarchaeia;Aenigmarchaeales;Candidatus Aenigmarchaeum;	42915	genus		138
+Archaea;Aenigmarchaeota;Deep Sea Euryarchaeotic Group(DSEG);	11089	class		123
+Archaea;Altiarchaeota;	24228	phylum		132
+Archaea;Altiarchaeota;Altiarchaeia;	24229	class		132
+Archaea;Altiarchaeota;Altiarchaeia;Altiarchaeales;	42916	order		138
+Archaea;Altiarchaeota;Altiarchaeia;Altiarchaeales;Altiarchaeaceae;	42917	family		138
+Archaea;Altiarchaeota;Altiarchaeia;Altiarchaeales;Altiarchaeaceae;Candidatus Altiarchaeum;	42918	genus		138
+Bacteria;	3	domain		
+Bacteria;10bav-F6;	43171	phylum		138
+Bacteria;Abditibacteriota;	43172	phylum		138
+Bacteria;Abditibacteriota;Abditibacteria;	43173	class		138
+Bacteria;Abditibacteriota;Abditibacteria;Abditibacteriales;	43174	order		138
+Bacteria;Abditibacteriota;Abditibacteria;Abditibacteriales;Abditibacteriaceae;	43175	family		138
+Bacteria;Abditibacteriota;Abditibacteria;Abditibacteriales;Abditibacteriaceae;Abditibacterium;	43176	genus		138
+Bacteria;Acetothermia;	11130	phylum		123
+Bacteria;Acetothermia;Acetothermiia;	24412	class		132
+Bacteria;Acidobacteriota;	43177	phylum		138
+Bacteria;Acidobacteriota;Acidobacteriae;	43179	class		138
+Bacteria;Acidobacteriota;Acidobacteriae;Acidobacteriales;	43182	order		138
+Bacteria;Acidobacteriota;Acidobacteriae;Acidobacteriales;Acidobacteriaceae (Subgroup 1);	43183	family		138
+Bacteria;Acidobacteriota;Acidobacteriae;Acidobacteriales;Acidobacteriaceae (Subgroup 1);Acidicapsa;	43184	genus		138
+Bacteria;Acidobacteriota;Acidobacteriae;Acidobacteriales;Acidobacteriaceae (Subgroup 1);Acidipila-Silvibacterium;	50004	genus		138.1
+Bacteria;Acidobacteriota;Acidobacteriae;Acidobacteriales;Acidobacteriaceae (Subgroup 1);Acidobacterium;	43186	genus		138
+Bacteria;Acidobacteriota;Acidobacteriae;Acidobacteriales;Koribacteraceae;	43195	family		138
+Bacteria;Acidobacteriota;Acidobacteriae;Acidobacteriales;Koribacteraceae;Candidatus Koribacter;	43196	genus		138

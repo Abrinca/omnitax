@@ -28,7 +28,7 @@ class TestEndpoints:
         assert client.get("/").json()["service"] == "omnitax" and client.get("/health").json()["status"] == "ok"
         answer = client.get("/taxonomies").json()
         assert answer["max_batch"] == 1000
-        assert [e["label"] for e in answer["taxonomies"]] == ["custom:t", "dst:t", "gtdb:232", "ncbi:current", "ncbi:linked", "plain:t", "src:t"]
+        assert [e["label"] for e in answer["taxonomies"]] == ["custom:unit", "custom:t", "dst:t", "gtdb:mt", "gtdb:v1", "gtdb:v2", "gtdb:232", "ncbi:mt", "ncbi:current", "ncbi:linked", "plain:t", "src:t"]
 
     def test_calls(self, client) -> None:
         post = lambda path, body: client.post(f"/ncbi:current/{path}", json=body).json()  # noqa: E731
@@ -124,7 +124,7 @@ def test_routes_mount_into_another_starlette_app(ncbi_file) -> None:
     app = Starlette(routes=[Mount("/taxonomy", routes=taxonomy_routes())])
     app.state.catalog = Catalog(ncbi_file)
     with TestClient(app) as client:
-        assert len(client.get("/taxonomy/taxonomies").json()["taxonomies"]) == 7
+        assert len(client.get("/taxonomy/taxonomies").json()["taxonomies"]) == 12
         assert client.post("/taxonomy/ncbi:current/nodes", json={"ids": ["562"]}).json()["nodes"]["562"][3] == "Escherichia coli"
         assert client.post("/taxonomy/ncbi:current/nodes", json={}).status_code == 400
 

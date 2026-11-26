@@ -72,7 +72,7 @@ class TestQueries:
     def test_list(self, capsys) -> None:
         code, rows, _ = _main(capsys, "list")
         assert code == 0 and rows[0][:2] == ["taxonomy", "nodes"]
-        assert [r[0] for r in rows[1:]] == ["custom:t", "dst:t", "gtdb:232", "ncbi:current", "ncbi:linked", "plain:t", "src:t"] and rows[4][1] == "13"
+        assert [r[0] for r in rows[1:]] == ["custom:unit", "custom:t", "dst:t", "gtdb:mt", "gtdb:v1", "gtdb:v2", "gtdb:232", "ncbi:mt", "ncbi:current", "ncbi:linked", "plain:t", "src:t"] and rows[10][1] == "13"
 
     def test_lookup_by_id_alias_and_name(self, capsys) -> None:
         code, rows, _ = _main(capsys, "lookup", "562", "12", "Homo sapiens", "e. coli")

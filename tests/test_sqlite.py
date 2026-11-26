@@ -15,7 +15,7 @@ from conftest import DATA, gtdb_links, load_gtdb
 
 def test_save_and_open_several_taxonomies(ncbi_file: Path) -> None:
     labels = [e["label"] for e in omnitax.taxonomies(ncbi_file)]
-    assert labels == ["custom:t", "dst:t", "gtdb:232", "ncbi:current", "ncbi:linked", "plain:t", "src:t"]
+    assert labels == ["custom:unit", "custom:t", "dst:t", "gtdb:mt", "gtdb:v1", "gtdb:v2", "gtdb:232", "ncbi:mt", "ncbi:current", "ncbi:linked", "plain:t", "src:t"]
     entry = next(e for e in omnitax.taxonomies(ncbi_file) if e["label"] == "ncbi:current")
     assert entry["nodes"] == 13 and entry["aliases"] == 2 and entry["fuzzy"] is True
     assert omnitax.open(ncbi_file, "gtdb")["g__Escherichia"].name == "Escherichia"  # a bare kind
@@ -131,3 +131,18 @@ def test_genomes_resolve_merged_and_drop_unknown_taxids(tmp_path: Path) -> None:
     saved = omnitax.open(path)
     assert [saved.genome(f"GCF_{i}").id if saved.genome(f"GCF_{i}") else None for i in (1, 2, 3, 4)] == ["562", None, None, "562"]
     assert omnitax.taxonomies(path)[0]["genomes"] == 2 and gtdb_links()
+
+
+def test_empty_taxonomy_in_memory_and_in_a_file(tmp_path: Path) -> None:
+    """multitax's test_empty: a taxonomy without nodes answers every question with nothing."""
+    from omnitax.store import Rows
+
+    empty = omnitax.Taxonomy.from_rows(Rows([]), "custom", "empty")
+    empty.save(tmp_path / "empty.sqlite")
+    stored = omnitax.open(tmp_path / "empty.sqlite", "custom:empty")
+    for tax in (empty, stored):
+        assert tax.stats()["nodes"] == 0 and tax.stats()["leaves"] == 0 and tax.get("1") is None and "1" not in tax
+        assert tax.search("a") == [] and tax.search("abc", match="fuzzy") == [] and list(tax.of_rank("species")) == []
+        assert tax.lca(["a"]) is None and tax.consensus({"a": 1}, details=True).total == 0 and tax.subset(["a"]).stats()["nodes"] == 0
+        assert tax.genome("GCF_000005845.2") is None and dict(tax.meta) == {}
+    assert [e["nodes"] for e in omnitax.taxonomies(tmp_path / "empty.sqlite")] == [0]

@@ -445,3 +445,158 @@ def test_meta_tables(ncbi, gtdb) -> None:
     assert ncbi[562].attrs["genetic_code"] == 11 and str(ncbi[562].attrs["genetic_code"]) in ncbi.meta["genetic_codes"]
     assert dict(gtdb.meta) == {}
     assert ncbi.subset(["562"]).meta == ncbi.meta and ncbi.add("x", 1).meta == ncbi.meta  # copies keep them
+
+
+# -- ported from multitax: mixed-depth tree, skipped ranks, copies on odd input, real-file translation ---------------
+# unit tree: 1 > (2.1 > (3.1 > 4.1, 3.2 > 4.2, 4.3), 2.2 > (3.4 > 4.4 > 5.1, 5.2; 4.5), 4.6); ranks "rank-N" by depth,
+# so 4.5 and 4.6 skip ranks, and the root's parent "0" is no node.
+
+
+def ids(taxa) -> list:
+    return [t and t.id for t in taxa]
+
+
+@pytest.fixture(scope="module")
+def unit(backend):
+    return backend("custom:unit")
+
+
+@pytest.fixture(scope="module")
+def mt_ncbi(backend):
+    return backend("ncbi:mt")
+
+
+@pytest.fixture(scope="module")
+def mt_gtdb(backend):
+    return backend("gtdb:mt")
+
+
+@pytest.fixture(scope="module")
+def v1(backend):  # only its species representatives
+    return backend("gtdb:v1")
+
+
+@pytest.fixture(scope="module")
+def v2(backend):
+    return backend("gtdb:v2")
+
+
+def test_walks_over_leaves_of_mixed_depth(unit) -> None:
+    assert unit["1"].parent is None and unit.get("XXX") is None
+    assert sorted(ids(unit["2.2"].children)) == ["3.4", "4.5"] and unit["5.2"].children == []
+    assert sorted(ids(unit["1"].leaves())) == ["4.1", "4.2", "4.3", "4.5", "4.6", "5.1", "5.2"]
+    assert sorted(ids(unit["2.2"].leaves())) == ["4.5", "5.1", "5.2"] and ids(unit["5.1"].leaves()) == ["5.1"]
+    assert sorted(ids(unit["2.2"].descendants())) == ["3.4", "4.4", "4.5", "5.1", "5.2"]
+
+
+def test_lineage_ranks_keep_their_order_and_leave_gaps(unit) -> None:
+    slots = lambda node, ranks=None, **kw: ids(unit[node].lineage(ranks, **kw))  # noqa: E731
+    assert slots("5.2", ["rank-3", "rank-5", "rank-1"]) == ["3.4", "5.2", "1"]
+    assert slots("4.5", [f"rank-{i}" for i in range(1, 6)]) == ["1", "2.2", None, "4.5", None]  # 4.5 skips rank 3
+    assert slots("3.2", ["rank-4", "rank-5"]) == slots("4.6", ["xxxx", "yyy"]) == [None, None]
+    assert slots("5.2", root="2.2") == ["2.2", "3.4", "4.4", "5.2"] and slots("4.5", root="2.2") == ["2.2", "4.5"]
+    assert slots("5.2", ["rank-3", "rank-4"], root="2.2") == ["3.4", "4.4"]
+    assert slots("4.1", ["rank-1", "rank-2", "rank-3", "rank-5"], root="2.1") == [None, "2.1", "3.1", None]  # the root cuts rank-1 off
+    assert slots("4.1", ["XXXXX"], root="2.1") == [None]
+    for root in ("5.1", "XXX"):  # not an ancestor, or no node
+        assert slots("4.1", root=root) == [] and slots("4.1", ["rank-1", "rank-2"], root=root) == [None, None]
+
+
+def test_closest_and_at_across_skipped_ranks(unit) -> None:
+    closest = lambda node, ranks: unit[node].closest(ranks) and unit[node].closest(ranks).id  # noqa: E731
+    assert closest("5.2", ["rank-1", "rank-3"]) == "3.4" and closest("5.2", ["rank-1", "rank-3", "rank-4"]) == "4.4"
+    assert closest("5.2", ["rank-3", "rank-5", "XXXXX"]) == "5.2"  # itself, unknown ranks ignored
+    assert closest("3.4", ["rank-1", "rank-4", "rank-5"]) == "1" and closest("4.6", ["rank-1", "rank-2", "rank-5"]) == "1"
+    assert closest("4.6", ["rank-2", "rank-3", "rank-5"]) is None and closest("3.4", ["X", "Y"]) is None
+    assert unit["5.2"].at("rank-3").id == "3.4" and unit["3.2"].at("rank-4") is None and unit["4.6"].at("rank-3") is None
+
+
+def test_search_rank_filters(unit) -> None:
+    found = lambda text, **kw: sorted(ids(unit.search(text, **kw)))  # noqa: E731
+    assert found("Node1") == ["1"] and found("Node2") == ["2.1", "2.2"] and found("Node2", match="exact") == []
+    assert found("Node2.", match="exact") == [] and found("NotThere") == []
+    assert found("Node2.1", rank="rank-2") == ["2.1"] and found("Node2.1", rank="rank-3") == [] and found("Node4.4", rank="rank-1") == []
+    assert found("Node", rank="rank-5") == ["5.1", "5.2"] and found("Node5", rank="rank-XXX") == []
+
+
+def test_lca_of_mixed_depth_nodes(unit) -> None:
+    lca = lambda *nodes: unit.lca(nodes).id  # noqa: E731
+    assert lca("5.1", "5.2") == "4.4" and lca("4.1", "4.2", "4.3") == "2.1" and lca("4.1", "4.4", "4.3") == "1"
+    assert lca("4.4", "3.4") == "3.4"  # a node and its ancestor
+    assert lca("4.6") == "4.6" and lca("4.6", "5.1") == "1" and lca("5.2", "5.2") == "5.2"
+
+
+def test_subset_ignores_unknown_ids_and_overlaps(unit) -> None:
+    assert unit.subset(["4.5", "XXXX"]).stats()["nodes"] == 3 and unit.subset(["XXXX"]).stats()["nodes"] == 0
+    few = unit.subset(["4.1", "5.1", "5.2"])
+    assert few.stats()["nodes"] == 9 and sorted(ids(few["1"].leaves())) == ["4.1", "5.1", "5.2"]
+    below = unit.subset(["XXXXX", "3.4"], descendants=True)
+    assert below.stats()["nodes"] == 6 and ids(below["3.4"].lineage()) == ["1", "2.2", "3.4"] and sorted(ids(below["1"].leaves())) == ["5.1", "5.2"]  # ancestors stay, unlike multitax's filter
+    assert unit.subset(["3.2", "4.4"], descendants=True).stats()["nodes"] == 10 and unit.subset(["3.2", "3.2", "4.2"]).stats()["nodes"] == 4
+
+
+def test_prune_overlapping_ids_and_leaves(unit) -> None:
+    assert unit.prune("XXX").stats()["nodes"] == 14 and unit.prune("1").stats()["nodes"] == 0
+    leaf = unit.prune("4.6", keep=True)
+    assert leaf.stats() == unit.stats() and unit.prune("4.6").stats()["nodes"] == 13
+    for order in (["2.1", "3.2"], ["3.2", "2.1"]):  # the inner node is below the outer one, whatever the order
+        gone = unit.prune(order)
+        assert "3.2" not in gone and "2.1" not in gone and sorted(ids(gone["1"].leaves())) == ["4.5", "4.6", "5.1", "5.2"]
+
+
+@pytest.mark.xfail(strict=True, reason="prune(keep=True) keeps a listed node that lies below another listed node, so 2.1 is not a leaf")
+def test_prune_keep_with_nested_ids_keeps_only_the_outer_one(unit) -> None:
+    pruned = unit.prune(["2.1", "3.2"], keep=True)  # multitax: 2.1 is a leaf, 3.2 is gone
+    assert pruned["2.1"].leaves() == [pruned["2.1"]] and "3.2" not in pruned
+
+
+def test_add_defaults_and_remove_edge_cases(unit) -> None:
+    grown = unit.add("5.3", "4.4").add("6.1", "5.3", name="Node6.1", rank="rank-6")
+    assert (grown["5.3"].name, grown["5.3"].rank) == ("5.3", "no rank")  # the id names a node, no rank: "no rank"
+    assert ids(grown["6.1"].lineage()) == ["1", "2.2", "3.4", "4.4", "5.3", "6.1"] and grown["6.1"].rank == "rank-6"
+    with pytest.raises(ValueError):
+        grown.add("5.1", "4.4")
+    with pytest.raises(KeyError):
+        unit.remove("XXX")
+    headless = unit.remove("1")  # its children become roots: no tree-wide LCA, but every subtree is intact
+    assert headless.stats()["nodes"] == 13 and headless["2.1"].parent is None and headless["4.6"].parent is None
+    assert headless.lca(["4.1", "4.6"]) is None and headless.lca(["4.1", "4.2"]).id == "2.1"
+    assert unit.remove("5.2").stats()["nodes"] == 13 and "5.2" not in unit.remove("5.2")
+
+
+def test_write_separators(unit, tmp_path: Path) -> None:
+    out = tmp_path / "unit.csv"
+    unit.write(str(out), ["id", "lineage", "children", "leaves"], sep=",", sep_multi="_")
+    rows = {line.split(",")[0]: line.split(",") for line in out.read_text().splitlines()}
+    assert rows["5.2"] == ["5.2", "1_2.2_3.4_4.4_5.2", "", "5.2"] and sorted(rows["2.2"][2].split("_")) == ["3.4", "4.5"]
+    assert sorted(rows["2.2"][3].split("_")) == ["4.5", "5.1", "5.2"] and rows["1"][1] == "1"
+
+
+def test_search_finds_ncbi_names_of_every_class(mt_ncbi) -> None:
+    assert ids(mt_ncbi.search("Xylariaceae", match="exact")) == ["37990"]
+    assert ids(mt_ncbi.search("mitosporic Xylariaceae", match="exact")) == ["37990"]  # an "includes" name
+    assert ids(mt_ncbi.search("Xylariaceae sp.")) == ["363999"] and ids(mt_ncbi.search("Xylariaceae")) == ["37990", "363999"]
+    assert ("Xylariaceae sp. 5129", "includes") in mt_ncbi["363999"].names and mt_ncbi["37990"].names[0] == ("Xylariaceae", "name")
+    assert mt_ncbi.get("1235230").id == "459525" and mt_ncbi["459525"].rank == "species"  # a merged id
+
+
+def test_translate_on_real_pair_lifts_unranked_leaves_and_reports_the_distribution(mt_ncbi, mt_gtdb) -> None:
+    assert mt_ncbi["696749"].rank == "no rank" and mt_ncbi.translate("696749", mt_gtdb).id == "s__Saccharolobus solfataricus"
+    assert mt_gtdb.translate("g__Paenibacillus", mt_ncbi).id == "1406"  # the species holding its genome ...
+    assert mt_gtdb.translate("g__Paenibacillus", mt_ncbi, cap=True).id == "44249"  # ... or the genus, as multitax answers
+    spread = mt_ncbi.translate("2", mt_gtdb, weight="genome", details=True)  # five species of two domains
+    assert spread.taxon.id == "root" and spread.total == 5 and {w for _, w in spread.votes} == {1}
+    assert mt_ncbi.translate("2", mt_gtdb, weight="genome", top=0.6).id == "d__Bacteria"  # multitax's top_perc
+    assert mt_ncbi.translate("2", mt_gtdb, weight="genome", top=0.7).id == "root"  # Bacteria and Archaea both needed
+    shared = mt_ncbi.translate("44249", mt_gtdb, details=True)  # taxid 1406 holds genomes of two GTDB species
+    assert shared.taxon.id == "d__Bacteria" and {t.id for t, _ in shared.votes} == {"s__Escherichia coli", "s__Paenibacillus polymyxa"}
+
+
+def test_translate_between_gtdb_releases(v1, v2) -> None:
+    assert v1.translate("s__H", v2).id == "s__H"  # unchanged
+    assert v1.translate("s__HH", v2).id == "s__HH new"  # renamed; a non-representative joining it changes nothing
+    assert v1.translate("s__HHH", v2) is None  # its representative is no longer in v2
+    assert v1.translate("g__GG", v2, cap=True).id == "g__GG new"  # a renamed genus, through its species
+    split = v1.translate("g__GGG", v2, details=True)  # one genus split in two
+    assert split.taxon.id == "f__F" and {t.id for t, _ in split.votes} == {"s__GGG 1 H", "s__GGG 2 H"}
+    assert v1.translate("g__GGG", v2, top=0.5, cap=True).id == "g__GGG 1"  # the tie goes to the smaller id

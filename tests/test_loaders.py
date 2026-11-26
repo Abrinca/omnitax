@@ -151,3 +151,85 @@ def test_ncbi_division_and_genetic_code_tables_are_kept() -> None:
     meta = omnitax.load("ncbi", files=[DATA / "ncbi"]).meta
     assert meta["divisions"]["5"] == {"code": "PRI", "name": "Primates"}
     assert meta["genetic_codes"]["11"]["name"] == "Bacterial, Archaeal and Plant Plastid" and len(meta["genetic_codes"]["11"]["starts"]) == 64
+
+
+# -- ported from multitax: real-format extracts (tests/data/multitax) ------------------------------------------------
+
+MT = DATA / "multitax"
+GTDB_FILES = ["gtdb/ar_taxonomy.tsv", "gtdb/bac_taxonomy.tsv"]
+
+
+def names(taxa) -> list[str]:
+    return [t.name for t in taxa]
+
+
+@pytest.mark.parametrize(
+    ("kind", "files"),
+    [
+        ("gtdb", GTDB_FILES),
+        ("silva", ["silva.txt"]),
+        ("custom", ["custom_ncbi_lineages.tsv", "custom_gtdb_lineages.tsv"]),
+        ("ncbi", ["ncbi/nodes.dmp", "ncbi/names.dmp", "ncbi/merged.dmp"]),
+        ("ott", ["ott/taxonomy.tsv", "ott/forwards.tsv", "ott/synonyms.tsv"]),
+    ],
+)
+def test_plain_gzip_and_tarball_sources_load_the_same(kind: str, files: list[str], tmp_path: Path) -> None:
+    import gzip
+
+    def rows(paths):
+        r = omnitax.load(kind, files=paths).store.rows()
+        return sorted(r.nodes, key=lambda n: n.id), sorted(r.names), sorted(r.aliases, key=str), sorted(r.genomes)
+
+    plain = [MT / f for f in files]
+    zipped = []
+    for f in plain:
+        zipped.append(tmp_path / (f.name + ".gz"))
+        zipped[-1].write_bytes(gzip.compress(f.read_bytes()))
+    tarball = tmp_path / "all.tar.gz"
+    with tarfile.open(tarball, "w:gz") as tar:
+        for f in plain:
+            tar.add(f, arcname=f"dump/{f.name}")
+    assert len(rows(plain)[0]) > 1 and rows(plain) == rows(zipped) == rows([tarball])
+
+
+def test_ncbi_names_of_every_class_and_clades() -> None:
+    tax = omnitax.load("ncbi", files=[MT / "ncbi"])
+    assert {t.name for t in tax.search("Xylariaceae")} == {"Xylariaceae", "Xylaria grammica"}  # the second by an "includes" name
+    assert tax["715989"].rank == "clade" and tax["696749"].rank == "no rank" and tax["2759"].rank == "domain"
+    assert (tax["1235230"].id, tax["1235908"].id) == ("459525", "363999")  # merged.dmp
+    assert tax.stats()["aliases"] == 2 and "specified_species" not in tax["1329200"].attrs and tax["1329200"].attrs["genetic_code"] == 11  # an old taxdump: no new columns
+
+
+def test_ott_synonyms_forwards_and_rank_quirks() -> None:
+    tax = omnitax.load("ott", files=[MT / "ott"])
+    assert tax["805080"].parent is None and tax["525972"].rank == "no rank - terminal"  # the root has no parent; ranks are kept as written
+    assert (tax["5044012"].id, tax["391495"].id) == ("4603004", "391494")  # forwarded ids
+    assert names(tax.search("Haemophilus sp. HK 85", match="exact")) == ["Haemophilus pittmaniae HK 85"]  # an "equivalent name"
+    assert names(tax.search("CCUG 26672", match="substring")) == ["Haemophilus sputorum"] and tax.search("CCUG 26672") == []  # an "includes" synonym
+    assert len(tax.search("Haemophilus sp. CCUG")) == 5 and {t.id for t in tax.search("Haemophilus sp. CCUG", rank="species")} == {"4622", "4621", "158636", "391494", "788108"}
+
+
+def test_silva_names_with_parentheses_and_hyphens() -> None:
+    tax = omnitax.load("silva", files=[MT / "silva.txt"])
+    family = tax["43183"]
+    assert family.name == "Acidobacteriaceae (Subgroup 1)" and family.rank == "family"
+    assert names(tax["50004"].lineage())[-3:] == ["Acidobacteriales", "Acidobacteriaceae (Subgroup 1)", "Acidipila-Silvibacterium"]
+    assert tax["2"].parent.id == "root" and tax["11089"].parent.name == "Aenigmarchaeota"  # a class below a phylum, ids as SILVA numbers them
+
+
+def test_gtdb_real_files_with_prefixes_suffixes_and_repeated_names() -> None:
+    tax = omnitax.load("gtdb", "r", files=[MT / f for f in GTDB_FILES])
+    assert tax.stats()["genomes"] == 16 and {t.name for t in tax.of_rank("domain")} == {"Archaea", "Bacteria"}
+    assert tax.genome("GB_GCA_000341715.1") == tax.genome("RS_GCF_000979595.1") == tax["s__Methanosarcina mazei"]  # one species, two database prefixes
+    assert tax["p__Firmicutes_A"].name == "Firmicutes_A" and tax["p__Firmicutes"].name == "Firmicutes"
+    repeated = [tax[f"{p}__AABM5-125-24"] for p in "pcof"] + [tax["g__AABM5-125-24"]]  # one name at every rank, one node each
+    assert [t.rank for t in repeated] == ["phylum", "class", "order", "family", "genus"] and names(repeated[-1].lineage())[-3:] == ["AABM5-125-24"] * 3
+    assert tax.genome("GB_GCA_002127415.1").rank == "species" and tax.genome("RS_GCF_000478985.1").parent.name == "Peptoniphilus_B"
+
+
+def test_custom_files_that_continue_each_other() -> None:
+    tax = omnitax.load("custom", files=[MT / "custom_ncbi_lineages.tsv", MT / "custom_gtdb_lineages.tsv"])  # the second hangs below id 1
+    assert names(tax["s__Acidithiobacillus thiooxidans"].lineage())[:3] == ["root", "Bacteria", "Proteobacteria"] and tax["1"].parent is None
+    assert tax["GCF_018853795.1"].rank == "assembly" and tax["GCF_018853795.1"].parent.id == "s__Acidithiobacillus thiooxidans"
+    assert tax["366602"].rank == "species" and tax["2"].rank == "superkingdom"  # ranks are free text for custom files
+    assert tax["1"].parent is None and omnitax.load("custom", files=[MT / "unit_tree.tsv"])["1"].parent is None  # parent "0" names no node

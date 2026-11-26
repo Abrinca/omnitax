@@ -1,0 +1,40 @@
+uid	|	parent_uid	|	name	|	rank	|	sourceinfo	|	uniqname	|	flags	|	
+805080	|		|	life	|	no rank	|	silva:0,ncbi:1,gbif:0,irmng:0	|		|		|	
+4622	|	470454	|	Haemophilus sp. CCUG 32367	|	species	|	silva:EU909664,ncbi:554010	|		|	sibling_higher	|	
+4621	|	470454	|	Haemophilus sp. CCUG 35214	|	species	|	silva:EU909665,ncbi:554011	|		|	sibling_higher	|	
+158636	|	470454	|	Haemophilus sp. CCUG 30218	|	species	|	silva:EU909662,ncbi:554007	|		|	sibling_higher	|	
+391494	|	470454	|	Haemophilus sp. CCUG 31732	|	species	|	silva:EU909663,ncbi:554009	|		|	sibling_higher	|	
+525972	|	470454	|	Haemophilus pittmaniae HK 85	|	no rank - terminal	|	silva:AFUV01000004,ncbi:1035188	|	
+788108	|	470454	|	Haemophilus sputorum	|	species	|	silva:JF506644,ncbi:1078480,gbif:7522132	|	
+470454	|	1098176	|	Haemophilus	|	genus	|	silva:A16379/#6,ncbi:724,worms:571392,gbif:3219815,irmng:1307220	|		|		|	
+1098176	|	767311	|	Pasteurellaceae	|	family	|	silva:A16379/#5,ncbi:712,worms:394200,gbif:9536,irmng:104984	|	Pasteurellaceae (family silva:A16379/#5)	|		|	
+767311	|	822744	|	Pasteurellales	|	order	|	silva:A16379/#4,ncbi:135625,worms:394199,gbif:1472,irmng:11731	|		|	sibling_higher	|	
+822744	|	248067	|	Gammaproteobacteria	|	class	|	silva:A16379/#3,ncbi:1236,worms:393018,gbif:362,irmng:1392	|		|	sibling_higher	|	
+248067	|	844192	|	Proteobacteria	|	phylum	|	silva:A16379/#2,ncbi:1224,worms:178054,gbif:111,irmng:192	|	Proteobacteria (phylum silva:A16379/#2)	|		|	
+844192	|	93302	|	Bacteria	|	domain	|	silva:A16379/#1,ncbi:2,worms:6,gbif:3,irmng:13,irmng:109739,irmng:109741	|		|		|	
+93302	|	805080	|	cellular organisms	|	no rank	|	ncbi:131567	|		|		|	
+4603004	|	4603003	|	Abutiloneus idoneus	|	species	|	gbif:1047452,irmng:11523322	|		|		|	
+4603003	|	567698	|	Abutiloneus	|	genus	|	gbif:1047451,irmng:1172202	|		|	sibling_higher	|	
+567698	|	765489	|	Chrysomelidae	|	family	|	ncbi:27439,worms:150711,gbif:7780,irmng:101545	|		|		|	
+765489	|	684692	|	Chrysomeloidea	|	superfamily	|	ncbi:71528	|		|		|	
+684692	|	684689	|	Cucujiformia	|	infraorder	|	ncbi:41088	|		|		|	
+684689	|	865243	|	Polyphaga	|	suborder	|	ncbi:41084	|	Polyphaga (suborder in cohort Holometabola)	|		|	
+865243	|	1082885	|	Coleoptera	|	order	|	ncbi:7041,worms:118085,gbif:1470,irmng:10279	|		|	sibling_higher	|	
+1082885	|	815350	|	Holometabola	|	cohort	|	ncbi:33392	|		|		|	
+815350	|	1048707	|	Neoptera	|	infraclass	|	ncbi:33340	|		|		|	
+1048707	|	983656	|	Pterygota	|	subclass	|	ncbi:7496,worms:151152	|	Pterygota (subclass in Opisthokonta)	|		|	
+983656	|	1062253	|	Dicondylia	|	no rank	|	ncbi:85512	|		|		|	
+1062253	|	568991	|	Insecta	|	class	|	ncbi:50557,worms:1307,gbif:216,irmng:1096	|		|		|	
+568991	|	985906	|	Hexapoda	|	subphylum	|	ncbi:6960,worms:1278	|		|		|	
+985906	|	985907	|	Pancrustacea	|	no rank	|	ncbi:197562	|		|		|	
+985907	|	632179	|	Mandibulata	|	no rank	|	ncbi:197563	|		|		|	
+632179	|	816442	|	Arthropoda	|	phylum	|	ncbi:6656,worms:1065,gbif:54,irmng:235	|		|		|	
+816442	|	611099	|	Panarthropoda	|	no rank	|	ncbi:88770	|		|		|	
+611099	|	189832	|	Ecdysozoa	|	no rank	|	ncbi:1206794	|		|		|	
+189832	|	117569	|	Protostomia	|	no rank	|	ncbi:33317	|		|		|	
+117569	|	641038	|	Bilateria	|	no rank	|	ncbi:33213	|		|		|	
+641038	|	691846	|	Eumetazoa	|	no rank	|	ncbi:6072	|		|		|	
+691846	|	5246131	|	Metazoa	|	kingdom	|	silva:D14357/#4,ncbi:33208,worms:2,gbif:1,irmng:11	|		|		|	
+5246131	|	332573	|	Holozoa	|	no rank	|	silva:D14357/#3	|		|		|	
+332573	|	304358	|	Opisthokonta	|	no rank	|	silva:D11377/#2,ncbi:33154,irmng:183	|		|		|	
+304358	|	93302	|	Eukaryota	|	domain	|	silva:D11377/#1,ncbi:2759	|		|		|	

@@ -1,0 +1,12 @@
+c__Gammaproteobacteria	p__Proteobacteria	class	Gammaproteobacteria
+p__Proteobacteria	d__Bacteria	phylum	Proteobacteria
+d__Bacteria	1	domain	Bacteria
+s__Acidithiobacillus thiooxidans	g__Acidithiobacillus	species	Acidithiobacillus thiooxidans
+g__Acidithiobacillus	f__Acidithiobacillaceae	genus	Acidithiobacillus
+f__Acidithiobacillaceae	o__Acidithiobacillales	family	Acidithiobacillaceae
+o__Acidithiobacillales	c__Gammaproteobacteria	order	Acidithiobacillales
+1	0	root	root
+GCF_018853795.1	s__Acidithiobacillus thiooxidans	assembly	Acidithiobacillus thiooxidans
+GCF_018853915.1	s__Acidithiobacillus thiooxidans	assembly	Acidithiobacillus thiooxidans
+GCF_009662475.1	s__Acidithiobacillus thiooxidans	assembly	Acidithiobacillus thiooxidans
+GCF_018853595.1	s__Acidithiobacillus thiooxidans	assembly	Acidithiobacillus thiooxidans

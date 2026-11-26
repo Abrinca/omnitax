@@ -54,10 +54,27 @@ def weight_trees() -> dict[str, Taxonomy]:
     return {"src": src, "dst": dst, "plain": plain}
 
 
+def multitax_trees() -> dict[str, Taxonomy]:
+    """Fixtures taken from multitax (tests/data/multitax): a 14-node tree with leaves at mixed depth, an NCBI
+    and a GTDB taxonomy sharing genomes, and two GTDB releases (``v1`` keeps only its representative genomes)."""
+    base = DATA / "multitax"
+    links = [line.split("\t") for line in (base / "gtdb" / "links.tsv").read_text().splitlines()]
+    gtdb = lambda v, *names, **kw: omnitax.load("gtdb", v, files=[base / "gtdb" / n for n in names], **kw)  # noqa: E731
+    return {
+        "unit": omnitax.load("custom", "unit", files=[base / "unit_tree.tsv"]),
+        "mt-ncbi": omnitax.load("ncbi", "mt", files=[base / "ncbi"], assemblies=[(r[0], r[3]) for r in links]),
+        "mt-gtdb": gtdb("mt", "links_taxonomy.tsv"),
+        "v1": gtdb("v1", "v1_taxonomy.tsv", "v1_metadata.tsv", representatives=True),
+        "v2": gtdb("v2", "v2_taxonomy.tsv"),
+    }
+
+
 @pytest.fixture(scope="session")
 def ncbi_file(tmp_path_factory) -> Path:
     """A file with the fixture NCBI (with and without links to GTDB), GTDB and a custom tree."""
     path = tmp_path_factory.mktemp("db") / "taxonomies.sqlite"
+    for tree in multitax_trees().values():  # first: a bare "ncbi" or "gtdb" is the one added last
+        tree.save(path)
     ncbi = omnitax.load("ncbi", "current", files=[DATA / "ncbi"])
     ncbi.save(path)
     Taxonomy(ncbi.with_genomes(gtdb_links()).store, "ncbi", "linked").save(path)
