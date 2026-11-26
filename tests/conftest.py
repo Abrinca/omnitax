@@ -25,6 +25,35 @@ def gtdb_links() -> list[tuple[str, str]]:
     return list(omnitax.loaders.gtdb_links("232", files=[DATA / "gtdb" / f"{k}_metadata_r232.tsv" for k in ("bac120", "ar53")]))
 
 
+def weight_trees() -> dict[str, Taxonomy]:
+    """A pseudomonas-like pair: in ``src`` genus G has species S1 (8 genomes) and S2..S4 (1 each); clade C2
+    (no standard rank) under family F holds S7.  ``dst`` has the same genomes in species T1..T4, T7 of
+    genus G2 (family F2).  ``plain`` has no standard ranks at all."""
+    from omnitax.store import Rec, Rows
+
+    def tree(kind: str, nodes: list[tuple], genomes: list[tuple]) -> Taxonomy:
+        return Taxonomy.from_rows(Rows([Rec(i, p, r, i) for i, p, r in nodes], genomes=genomes), kind, "t")
+
+    acc = lambda n: f"GCF_1000000{n:02d}.1"  # noqa: E731
+    src = tree(
+        "src",
+        [("D", None, "domain"), ("F", "D", "family"), ("C2", "F", "clade"), ("G", "F", "genus")]
+        + [(f"S{i}", "G", "species") for i in (1, 2, 3, 4)] + [("S7", "C2", "species")],
+        [(acc(n), "S1") for n in range(1, 9)] + [(acc(9), "S2"), (acc(10), "S3"), (acc(11), "S4"), (acc(14), "S7")],
+    )
+    dst = tree(
+        "dst",
+        [("D2", None, "domain"), ("F2", "D2", "family"), ("G2", "F2", "genus")] + [(f"T{i}", "G2", "species") for i in (1, 2, 3, 4, 7)],
+        [(acc(n), "T1") for n in range(1, 9)] + [(acc(9), "T2"), (acc(10), "T3"), (acc(11), "T4"), (acc(14), "T7")],
+    )
+    plain = tree(
+        "plain",
+        [("P0", None, "no rank"), ("Q1", "P0", "no rank"), ("Q2", "P0", "no rank")],
+        [(acc(n), "Q1") for n in range(1, 9)] + [(acc(9), "Q2"), (acc(14), "Q2")],
+    )
+    return {"src": src, "dst": dst, "plain": plain}
+
+
 @pytest.fixture(scope="session")
 def ncbi_file(tmp_path_factory) -> Path:
     """A file with the fixture NCBI (with and without links to GTDB), GTDB and a custom tree."""
@@ -34,6 +63,8 @@ def ncbi_file(tmp_path_factory) -> Path:
     Taxonomy(ncbi.with_genomes(gtdb_links()).store, "ncbi", "linked").save(path)
     load_gtdb().save(path)
     omnitax.load("custom", "t", files=[DATA / "custom.tsv"]).save(path)
+    for tree in weight_trees().values():
+        tree.save(path)
     return path
 
 

@@ -64,7 +64,7 @@ class TestQueries:
     def test_list(self, capsys) -> None:
         code, rows, _ = _main(capsys, "list")
         assert code == 0 and rows[0][:2] == ["taxonomy", "nodes"]
-        assert [r[0] for r in rows[1:]] == ["custom:t", "gtdb:232", "ncbi:current", "ncbi:linked"] and rows[3][1] == "13"
+        assert [r[0] for r in rows[1:]] == ["custom:t", "dst:t", "gtdb:232", "ncbi:current", "ncbi:linked", "plain:t", "src:t"] and rows[4][1] == "13"
 
     def test_lookup_by_id_alias_and_name(self, capsys) -> None:
         code, rows, _ = _main(capsys, "lookup", "562", "12", "Homo sapiens", "e. coli")
@@ -95,6 +95,13 @@ class TestQueries:
         assert rows[2][2] == "g__Escherichia" and rows[3][2:] == ["", "", ""]
         _, rows, _ = _main(capsys, "translate", "-t", "ncbi:linked", "--to", "gtdb:232", "--threshold", "0.4", "561")
         assert rows[1][2] == "s__Escherichia coli"
+
+    def test_translate_weight_and_cap(self, capsys) -> None:
+        base = ["translate", "-t", "src:t", "--to", "dst:t", "--threshold", "0.5"]
+        assert _main(capsys, *base, "G")[1][1][2] == "G2"  # leaf is the default
+        assert _main(capsys, *base, "--weight", "genome", "G")[1][1][2] == "T1"
+        assert _main(capsys, *base, "--weight", "genome", "--cap", "G")[1][1][2:] == ["G2", "G2", "genus"]
+        assert _main(capsys, *base, "C2")[1][1][2] == "T7" and _main(capsys, *base, "--cap", "C2")[1][1][2] == "F2"
 
     def test_a_named_taxonomy_that_is_not_there(self, capsys) -> None:
         code, _, err = _main(capsys, "lookup", "-t", "silva", "562")

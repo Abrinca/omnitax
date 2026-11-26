@@ -81,8 +81,27 @@ links = omnitax.loaders.gtdb_links("232")          # (accession, NCBI taxid) fro
 ncbi = omnitax.load("ncbi", assemblies=links)       # or assemblies=True for NCBI's own assembly summaries
 gtdb.translate("g__Escherichia", ncbi)              # -> NCBI node
 ncbi.translate("562", gtdb, threshold=0.5)          # default 0.9; options are those of consensus
+gtdb.translate("g__Pseudomonas", ncbi, weight="genome", cap=True, top=0.95)   # multitax's behaviour
 ncbi.genome("GCF_000005845.2")                      # versioned or not, GCA or GCF
 ```
+
+Two orthogonal options of `translate` (not of `consensus`, which has no source node):
+
+- **`weight="leaf"`** (default): every node of the source subtree that holds genomes (the leaves, in
+  practice) votes with total weight 1, split equally among its genomes, so a species with thousands of
+  genomes does not outvote its genus. **`"genome"`**: every genome votes 1. For a single leaf they agree.
+  GTDB's *Pseudomonas* of release 214.1 becomes NCBI *P. aeruginosa* by genome weight and the genus
+  *Pseudomonas* by leaf weight; *Escherichia* becomes the family *Enterobacteriaceae* by genome weight and
+  the genus *Escherichia* by leaf weight.
+- **`cap=False`** (default) or **`True`**: never return something finer than the source node. Both are
+  placed on `omnitax.STANDARD_RANKS` (a node of another rank, such as a `clade`, by its nearest ancestor with
+  a standard one) and a finer result is lifted to its nearest ancestor of a standard rank at most the
+  source's. If the source or the result has no standard rank in its lineage nothing is capped (there is
+  no mapping to invent).
+
+multitax's own translation is `weight="genome", cap=True` (with `top=`). The
+[benchmark](https://github.com/Abrinca/omnitax/blob/main/benchmarks/README.md) measures the four
+combinations.
 
 `threshold` (default **0.9**) is the share of the weight a node must strictly exceed; `top` is the
 alternative rule, and giving both is a `ValueError`. 0.9 is the elbow of precision against resolution

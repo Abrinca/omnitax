@@ -205,8 +205,8 @@ def _genomes(store: SqliteStore, body: dict[str, Any]) -> Any:
 
 
 def _genomes_under(store: SqliteStore, body: dict[str, Any]) -> Any:
-    keys = store.genomes_under(_text(body.get("id"), "'id'"))
-    return {"keys": keys[:MAX_GENOMES], "truncated": len(keys) > MAX_GENOMES}
+    found = store.genomes_under(_text(body.get("id"), "'id'"))
+    return {"genomes": dict(list(found.items())[:MAX_GENOMES]), "truncated": len(found) > MAX_GENOMES}
 
 
 @answers_errors

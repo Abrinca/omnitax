@@ -79,8 +79,8 @@ class Store(Protocol):
         """Node id of each genome key (see :func:`genome_key`)."""
         ...
 
-    def genomes_under(self, id: str) -> list[str]:
-        """Keys of the genomes at ``id`` and everything below."""
+    def genomes_under(self, id: str) -> dict[str, str]:
+        """``{genome key: node id}`` of the genomes at ``id`` and everything below."""
         ...
 
     def rows(self) -> Rows:

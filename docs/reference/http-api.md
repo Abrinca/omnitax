@@ -52,7 +52,7 @@ node, under the id you asked for.
 | `names` | `{"ids": [...]}` | `{"names": {id: [[name, class], ...]}}`; the node's own name first, class `"name"` |
 | `search` | `{"text": "escherichia c", "rank": null, "fuzzy": false, "limit": 10}` | `{"hits": [record]}`: names equal to the text (any case), then starting with it, then (`fuzzy`) similar ones; one hit per node; `limit` at most 100. Fuzzy search on a taxonomy saved without its index is a `400` |
 | `genomes` | `{"keys": [...]}` | `{"genomes": {key: node id}}`; a key is the accession's number (`GCF_000005845.2` is `000005845`) |
-| `genomes_under` | `{"id": "561"}` | `{"keys": [...], "truncated": false}`; at most 500 000 keys, more is `truncated` |
+| `genomes_under` | `{"id": "561"}` | `{"genomes": {key: node id}, "truncated": false}`; at most 500 000 genomes, more is `truncated` |
 
 ## Export
 

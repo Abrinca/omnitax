@@ -127,14 +127,14 @@ class MemoryStore:
             at[node].append(key)
         return at
 
-    def genomes_under(self, id: str) -> list[str]:
+    def genomes_under(self, id: str) -> dict[str, str]:
         start = self._resolve(id)
-        keys, stack = [], [start] if start else []
+        found, stack = {}, [start] if start else []
         while stack:
             node = stack.pop()
-            keys += self._genomes_at.get(node, ())
+            found.update((key, node) for key in self._genomes_at.get(node, ()))
             stack += [c.id for c in self._children.get(node, ())]
-        return keys
+        return found
 
     def close(self) -> None:
         pass

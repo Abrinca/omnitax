@@ -72,6 +72,8 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--standard", action="store_true", help="one line per standard rank (domain ... species) instead")
         if name == "translate":
             command.add_argument("--to", required=True, metavar="NAME", help="the taxonomy to translate into, in the same file or server")
+            command.add_argument("--weight", choices=["leaf", "genome"], default="leaf", help="leaf: every leaf of the source votes once, splitting its vote among its genomes; genome: every genome votes [leaf]")
+            command.add_argument("--cap", action="store_true", help="never answer finer than the source node (compared on standard ranks)")
             command.add_argument("--threshold", type=float, default=None, help="the deepest node holding more than this share of the genomes [0.9]")
             command.add_argument("--top", type=float, metavar="SHARE", help="instead: the LCA of the most common nodes covering this share")
         _address_options(command)
@@ -215,7 +217,7 @@ def cmd_translate(args: argparse.Namespace) -> int:
     with _connect(args) as tax, _connect(args, args.to) as other:
         _row("id", "name", "to_id", "to_name", "to_rank")
         for query in args.queries:
-            target = tax.translate(query, other, threshold=args.threshold, top=args.top)
+            target = tax.translate(query, other, weight=args.weight, cap=args.cap, threshold=args.threshold, top=args.top)
             _row(query, tax[query].name, *((target.id, target.name, target.rank) if target else (None, None, None)))
             missing += target is None
     return 1 if missing else 0

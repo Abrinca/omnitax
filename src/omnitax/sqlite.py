@@ -180,16 +180,16 @@ class SqliteStore:
             out.update(self._db.execute(f"SELECT key, node FROM genome WHERE taxonomy = ? AND key IN ({_marks(len(chunk))})", [self.id, *chunk]))
         return out
 
-    def genomes_under(self, id: str) -> list[str]:
+    def genomes_under(self, id: str) -> dict[str, str]:
         if not (start := self.nodes([id])):
-            return []
-        keys, level = [], [start[id].id]
+            return {}
+        keys, level = {}, [start[id].id]
         while level:  # one query per level of the subtree: the planner is not trusted with a recursive join
             below: list[str] = []
             for begin in range(0, len(level), CHUNK):
                 chunk = level[begin : begin + CHUNK]
                 marks = _marks(len(chunk))
-                keys += [k for (k,) in self._db.execute(f"SELECT key FROM genome WHERE taxonomy = ? AND node IN ({marks})", [self.id, *chunk])]
+                keys.update(self._db.execute(f"SELECT key, node FROM genome WHERE taxonomy = ? AND node IN ({marks})", [self.id, *chunk]))
                 below += [i for (i,) in self._db.execute(f"SELECT id FROM node INDEXED BY node_by_parent WHERE taxonomy = ? AND parent IN ({marks})", [self.id, *chunk])]
             level = below
         return keys

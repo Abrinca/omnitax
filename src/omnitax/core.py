@@ -26,6 +26,10 @@ UNINFORMATIVE = {"ncbi": ("12908", "28384", "48479")}  # unclassified, other, en
 #: against resolution in benchmarks/README.md.
 DEFAULT_THRESHOLD = 0.9
 
+#: Relative slack of weight comparisons, so that sums of fractional weights (1/3 + 1/3 + 1/3) do not
+#: turn an exact tie into a coin toss.
+EPSILON = 1e-9
+
 COLUMNS = ("id", "parent", "rank", "name", "lineage", "name_lineage", "rank_lineage", "leaves", "children")
 
 type Ids = str | int | Taxon | Iterable[str | int | Taxon]
@@ -231,10 +235,10 @@ class Taxonomy:
                 votes[ids[-1]] = (ids, votes.get(ids[-1], (ids, 0))[1] + weight)
         if top is not None:
             total, kept, covered = sum(w for _, w in votes.values()), [], 0.0
-            for ids, weight in sorted(votes.values(), key=lambda v: (-v[1], -len(v[0]), v[0][-1])):
+            for ids, weight in sorted(votes.values(), key=lambda v: (-round(v[1], 9), -len(v[0]), v[0][-1])):
                 kept.append((ids, weight))
                 covered += weight
-                if covered >= top * total:
+                if covered >= top * total * (1 - EPSILON):
                     break
             votes, threshold = {ids[-1]: (ids, w) for ids, w in kept}, 1.0
         found = self._vote(list(votes.values()), threshold)
@@ -259,19 +263,60 @@ class Taxonomy:
             for id in ids:
                 counts[id] += weight
         best = max(  # deepest first, then heaviest
-            ((depth, counts[id], id) for ids, _ in votes for depth, id in enumerate(ids) if counts[id] > threshold * total),
+            ((depth, counts[id], id) for ids, _ in votes for depth, id in enumerate(ids) if counts[id] > threshold * total * (1 + EPSILON)),
             default=None,
         )
         return best[2] if best else None
 
     def translate(
-        self, node: str | int | Taxon, other: Taxonomy, *, threshold: float | None = None, top: float | None = None, **options: Any
+        self,
+        node: str | int | Taxon,
+        other: Taxonomy,
+        *,
+        weight: str = "leaf",
+        cap: bool = False,
+        threshold: float | None = None,
+        top: float | None = None,
+        **options: Any,
     ) -> Taxon | None:
-        """``node`` as a node of ``other``: the consensus (see :meth:`consensus`) of the nodes
-        of ``other`` that hold the genomes below ``node`` (``threshold`` defaults to 0.9).  Needs
-        genomes in both taxonomies."""
-        genomes = other.store.genomes(self.store.genomes_under(self[node].id))
-        return other.consensus(Counter(genomes.values()), threshold, top=top, **options)
+        """``node`` as a node of ``other``: the consensus (see :meth:`consensus`) of the nodes of
+        ``other`` that hold the genomes below ``node``.  Needs genomes in both taxonomies.
+
+        ``weight="leaf"`` (default): every node of the subtree that holds genomes (the leaves, in
+        practice) votes with total weight 1, split equally among its genomes in ``other``, so a
+        heavily sequenced species does not outvote its genus.  ``"genome"``: every genome votes 1.
+        ``cap=True``: never return something finer than ``node``: both are placed on
+        :data:`STANDARD_RANKS` (a node of another rank by its nearest ancestor with a standard
+        one) and a finer result is lifted to its nearest ancestor of a standard rank at most
+        ``node``'s.  Without a standard rank in either lineage nothing is capped.  multitax's
+        translation is ``weight="genome", cap=True`` with ``top=``.  The rest is as in
+        :meth:`consensus` (``threshold`` defaults to 0.9).
+        """
+        if weight not in ("leaf", "genome"):
+            raise ValueError("weight is 'leaf' or 'genome'")
+        source = self[node]
+        mapped = other.store.genomes(list((under := self.store.genomes_under(source.id))))
+        if weight == "genome":
+            votes: Counter[str] = Counter(mapped.values())
+        else:
+            size = Counter(under[key] for key in mapped)  # genomes with a node in ``other``, per source node
+            votes = Counter()
+            for key, target in mapped.items():
+                votes[target] += 1 / size[under[key]]
+        result = other.consensus(votes, threshold, top=top, **options)
+        return self._capped(source, result) if cap and result else result
+
+    @staticmethod
+    def _capped(source: Taxon, result: Taxon) -> Taxon:
+        """``result``, or its nearest ancestor of a standard rank no finer than ``source``'s."""
+        ranks = {rank: i for i, rank in enumerate(STANDARD_RANKS)}
+        wanted = next((ranks[r.rank] for r in reversed(source._lineage()) if r.rank in ranks), None)
+        lineage = result._lineage()
+        have = next((ranks[r.rank] for r in reversed(lineage) if r.rank in ranks), None)
+        if wanted is None or have is None or have <= wanted:
+            return result
+        keep = next((r for r in reversed(lineage) if ranks.get(r.rank, len(ranks)) <= wanted), None)
+        return result.taxonomy._taxon(keep) if keep else result
 
     # -- copies -------------------------------------------------------------
 

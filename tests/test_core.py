@@ -185,7 +185,7 @@ def test_translate_both_directions(ncbi_linked, gtdb) -> None:
     # GTDB -> NCBI: the genomes of the GTDB node sit at NCBI nodes 83333 (strain), 562, 564, 561
     assert gtdb.translate("s__Escherichia coli", ncbi).id == "562"
     assert gtdb.translate("g__Escherichia", ncbi).id == "561"  # 562 holds 2 of 4: not more than half
-    assert gtdb.translate("g__Escherichia", ncbi, threshold=0.4).id == "562"
+    assert gtdb.translate("g__Escherichia", ncbi, weight="genome", threshold=0.4).id == "562"
     # NCBI -> GTDB: the genomes below the NCBI node, at GTDB species coli (2), fergusonii, and the genus
     assert ncbi.translate(562, gtdb).id == "s__Escherichia coli"
     assert ncbi.translate(83333, gtdb).id == "s__Escherichia coli"
@@ -198,6 +198,72 @@ def test_translate_both_directions(ncbi_linked, gtdb) -> None:
     assert ncbi.translate(564, gtdb, ranks=["genus"]).id == "g__Escherichia"  # options go to consensus
     with pytest.raises(KeyError):
         ncbi.translate("nope", gtdb)
+
+
+# -- translation weights and caps ---------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def src(backend):
+    return backend("src:t")
+
+
+@pytest.fixture(scope="module")
+def dst(backend):
+    return backend("dst:t")
+
+
+@pytest.fixture(scope="module")
+def plain(backend):
+    return backend("plain:t")
+
+
+def test_leaf_weight_stops_a_heavily_sequenced_species_from_deciding(src, dst) -> None:
+    # genus G: species S1 has 8 of its 11 genomes, S2..S4 one each
+    assert src.translate("G", dst, weight="genome", threshold=0.5).id == "T1"  # 8/11 of the genomes
+    assert src.translate("G", dst, weight="leaf", threshold=0.5).id == "G2"  # each species is a quarter
+    assert src.translate("G", dst, threshold=0.5).id == "G2"  # leaf is the default
+    assert src.translate("G", dst).id == "G2" and src.translate("G", dst, weight="genome").id == "G2"  # 0.9: 8/11 is not enough
+    assert src.translate("S1", dst, weight="leaf").id == src.translate("S1", dst, weight="genome").id == "T1"  # one leaf: the same
+    with pytest.raises(ValueError, match="weight"):
+        src.translate("G", dst, weight="species")
+
+
+def test_leaf_weights_are_fractions_and_ties_are_deterministic(src, dst, tree) -> None:
+    import itertools
+
+    answers = {src.translate("G", dst, top=0.5).id for _ in range(3)}
+    assert answers == {"G2"}  # four equal weights of a quarter: ties settle the same way every time
+    thirds = [("a1", 1 / 3), ("a2", 1 / 3), ("b1", 1 / 3)]
+    assert {tree.consensus(dict(p), top=0.6).id for p in itertools.permutations(thirds)} == {"A"}  # a1 and a2 win the three-way tie
+    assert {tree.consensus(dict(p), 2 / 3).id for p in itertools.permutations(thirds)} == {"root"}  # 2/3 is not more than 2/3
+    assert tree.consensus({"a1": 0.1, "a2": 0.2, "U": 0.7}, 0.3).id == "U"
+    assert tree.consensus({"a1": 0.1, "a2": 0.2, "b1": 0.7}, 0.7).id == "root"  # 0.1 + 0.2 + 0.7 against 0.7 of 1.0
+
+
+def test_cap_never_returns_something_finer_than_the_source(src, dst) -> None:
+    assert src.translate("G", dst, weight="genome", threshold=0.5).id == "T1"
+    assert src.translate("G", dst, weight="genome", threshold=0.5, cap=True).id == "G2"  # species lifted to the genus
+    assert src.translate("S1", dst, weight="genome", cap=True).id == "T1"  # a species source may get a species
+    assert src.translate("F", dst, threshold=0.5, cap=True).id == "F2"  # the genus lifted to the family
+    assert src.translate("G", dst, cap=True).id == "G2"  # not finer already: unchanged
+
+
+def test_cap_places_a_non_standard_source_by_its_nearest_standard_ancestor(src, dst) -> None:
+    assert src.translate("C2", dst).id == "T7"  # the clade has one species
+    assert src.translate("C2", dst, cap=True).id == "F2"  # a clade of family F counts as a family
+
+
+def test_cap_falls_back_to_no_cap_without_standard_ranks(src, dst, plain) -> None:
+    assert plain.translate("Q1", dst, weight="genome", threshold=0.5, cap=True).id == "T1"  # the source has no standard rank
+    assert src.translate("G", plain, weight="genome", threshold=0.5, cap=True).id == "Q1"  # nor has the result
+    assert src.translate("G", plain, weight="genome", threshold=0.5).id == "Q1"
+
+
+def test_translate_options_still_reach_consensus(src, dst) -> None:
+    assert src.translate("G", dst, weight="genome", threshold=0.5, ranks=["genus"]).id == "G2"
+    with pytest.raises(ValueError, match="not both"):
+        src.translate("G", dst, threshold=0.5, top=0.5)
 
 
 def test_translate_between_versions_of_one_taxonomy(gtdb) -> None:

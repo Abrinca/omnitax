@@ -100,3 +100,75 @@ Full tables, per-clade-level and rank-distribution breakdowns: `results/consensu
   is advisable for naming.
 * Excluding NCBI's uninformative subtrees from the members makes no measurable difference (≤ 0.5 points,
   slightly negative at 0.5); keep it for principle, it is not needed for accuracy.
+
+## `translate_weights.py`: genome or leaf weights, with or without a cap
+
+Evaluates the two options of `Taxonomy.translate` on the data and scenarios above.  `weight="genome"` lets
+every genome of the source clade vote 1; `weight="leaf"` lets every leaf of the source (here: every GTDB
+species) vote 1 in total, split among its genomes.  `cap=True` never answers finer than the source clade's
+level (compared on standard ranks).  multitax's own behaviour is the combination *genome + cap* (with `top=`).
+Source = the GTDB clade of the walk: in leave-one-genome-out the species (then genus, ...), in
+leave-one-species-out the genus *minus the hidden species* (then family, ...), so leaf weighting means one vote
+per remaining species.
+
+```sh
+uv run python benchmarks/translate_weights.py --taxdump scratch/cache/new_taxdump.tar.gz \
+    --gtdb-dir scratch/gtdb232 --cache scratch/gtdb232/prepared.pkl --verify 200
+```
+
+Output: `results/translate_weights.md` (all tables) and `.csv`.  `--verify N` checks N random whole clades
+(all 8 combinations) against `Taxonomy.translate`: 1 600 comparisons, 0 mismatches.  The *genome*
+rows reproduce `consensus.md` (90.83 %, 81.08 % at 0.9).  Runtime 1 min (after the shared cache), 3.8 GB.
+
+### Results (threshold 0.9; 0.95 in `results/translate_weights.md`)
+
+Leave-one-species-out (n = 197 907):
+
+| combo | precision % | mean rank | species % | genus+ % | yield | correct genus+ % |
+|---|---|---|---|---|---|---|
+| a genome | 90.83 | 2.56 | 9.6 | 23.2 | 2.13 | 17.4 |
+| c leaf | 91.62 | 2.48 | 9.3 | 21.3 | 2.09 | 15.9 |
+| b genome + cap | 93.14 | 2.22 | 0.0 | 14.7 | 2.01 | 13.3 |
+| b+c leaf + cap | 93.81 | 2.16 | 0.0 | 12.9 | 1.97 | 11.8 |
+
+Leave-one-genome-out (n = 242 500: all genomes of small species plus a species-balanced sample):
+
+| combo | precision % | mean rank | species % | genus+ % | yield | correct genus+ % |
+|---|---|---|---|---|---|---|
+| a genome | 81.08 | 3.59 | 37.1 | 46.6 | 2.55 | 30.1 |
+| c leaf | 81.55 | 3.56 | 37.0 | 45.7 | 2.53 | 29.4 |
+| b genome + cap | 82.49 | 3.38 | 30.9 | 41.0 | 2.46 | 27.2 |
+| b+c leaf + cap | 82.90 | 3.35 | 30.9 | 40.2 | 2.45 | 26.6 |
+
+At 0.95 the order is the same (leave-one-species-out: 92.69, 93.07, 94.88, 95.20 %).  On the species-balanced
+sample alone all four are within 0.03 points: sampled species are big, so their own clade is a single leaf and
+weighting cannot matter below the genus.
+
+### Conclusions
+
+* **Leaf weighting does not lose to genome weighting; it wins slightly everywhere**: +0.8 points of
+  precision (leave-one-species-out), +0.5 (leave-one-genome-out), for 0.04 yield and 0.08 mean rank.  Its value is
+  the failure mode, not the average: where one species has thousands of genomes (*Pseudomonas*,
+  *Escherichia*), genome weighting answers that species, or a family, while leaf weighting answers the genus
+  (table below).  The default is `leaf`.
+* **The cap buys precision with resolution**: +2.3 points of precision for −0.12 yield and −0.34 mean rank
+  (leave-one-species-out), because it removes the over-fine answers (a species or genus for a genus or family
+  source), which are the likeliest wrong ones.  It is not the default because it hides information (a genus that
+  maps entirely to one species of the other taxonomy is returned as that genus), but it is the safer setting for naming.
+* Leaf + cap is the most precise and the coarsest; genome without cap is the finest and the least precise.
+
+### GTDB 214.1 → 232 for a few nodes (threshold 0.9, real releases)
+
+| 214.1 node | a genome | c leaf | b genome+cap | b+c leaf+cap |
+|---|---|---|---|---|
+| g__Pseudomonas | *Pseudomonas aeruginosa* (species) | Pseudomonas (genus) | Pseudomonas (genus) | Pseudomonas (genus) |
+| g__Escherichia | Enterobacteriaceae (family) | Escherichia (genus) | Enterobacteriaceae (family) | Escherichia (genus) |
+| g__Streptomyces | Streptomyces (genus) | Streptomyces (genus) | Streptomyces (genus) | Streptomyces (genus) |
+| g__Lactobacillus | Lactobacillus (genus) | Lactobacillus (genus) | Lactobacillus (genus) | Lactobacillus (genus) |
+| g__Bacillus | Bacillus (genus) | Bacillus (genus) | Bacillus (genus) | Bacillus (genus) |
+| g__Clostridium | Clostridium (genus) | Clostridium (genus) | Clostridium (genus) | Clostridium (genus) |
+| f__Lachnospiraceae | Lachnospiraceae (family) | Lachnospiraceae (family) | Lachnospiraceae (family) | Lachnospiraceae (family) |
+
+(Identical at 0.95.)  *Escherichia* by genome weight lands on the family because 31 % of the genomes of 214.1's
+*E. coli* moved to other species in 232 (about 9 000 to *ECMA0423 sp047199055*); by species weight the genus is
+still the answer.  The cap only changes *Pseudomonas*, whose genome-weighted answer was a species.

@@ -14,7 +14,8 @@ schema 1 file) is replaced and files must be rebuilt.
 #### Added
 
 - `Taxonomy` and `Taxon` over any taxonomy: lineage with rank slots, `at`, `closest(formal=)`, LCA,
-  `consensus` (majority `threshold` or `top`, `exclude`, lifting to ranks), `translate` through
+  `consensus` (majority `threshold` or `top`, `exclude`, lifting to ranks), `translate` (`weight=` leaf or
+  genome, `cap=`) through
   genomes, `subset`, `prune`, `add`, `remove`, `with_genomes`, `stats`, `write`, `names`.
 - Loaders for NCBI, GTDB (80 to 232), SILVA, Greengenes, Open Tree and custom tables
   (`omnitax.load`), with optional assembly and GTDB links as genomes.

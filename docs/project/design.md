@@ -68,6 +68,7 @@ tax.stats()
 other = omnitax.open("taxonomy.sqlite", "gtdb:232")
 tax.translate("562", other, threshold=0.9)   # through shared genomes
 tax.translate("562", other, top=0.95)        # multitax's top_perc heuristic
+tax.translate("562", other, weight="genome", cap=True, top=0.95)   # all of multitax's translate
 
 small = tax.subset(["g__Escherichia"], descendants=True)  # → new in-memory Taxonomy
 small = tax.prune(["d__Archaea"]).add("my_node", parent="g__Escherichia", rank="strain")
@@ -93,7 +94,7 @@ answered with the current node under the id asked):
 | `children(ids)` | `{id: [Rec]}` |
 | `search(text, rank, fuzzy, limit)` | `[Rec]`: exact, prefix, then fuzzy |
 | `genomes(keys)` | `{genome key: node id}` |
-| `genomes_under(id)` | genome keys at and below a node |
+| `genomes_under(id)` | `{genome key: node id}` at and below a node |
 | `rows()` | everything |
 
 A node of a taxonomy with several top nodes (GTDB, SILVA, Greengenes) hangs
@@ -162,6 +163,24 @@ resolves deeper), and that 0.5 is too eager: leaving out a whole species,
 precision is 68 % at 0.5, 81 % at 0.7, **91 % at 0.9** (mean rank still
 2.6 of 6, 17 % of answers at genus or below), 93 % at 0.95 and 0.99, where
 resolution collapses.  0.9 is the elbow, hence the default.
+
+`translate` adds two orthogonal options, measured by `benchmarks/translate_weights.py`:
+
+* `weight="leaf"` (default) or `"genome"`.  By genome, a heavily sequenced species decides for its
+  genus (GTDB *Pseudomonas* 214.1 → NCBI *P. aeruginosa*).  By leaf, every node of the source subtree
+  that holds genomes votes with weight 1 in total, split equally among its genomes (fractional weights;
+  ties stay deterministic, and comparisons carry a relative slack of 1e-9 so that 1/3 + 1/3 + 1/3 is not a
+  coin toss).  Rank-free, so it works for any taxonomy pair; for one leaf it equals genome weighting.
+  Genomes sit on the node they are attached to, which is a leaf in GTDB and mostly in NCBI.
+* `cap=False` (default) or `True`: never answer finer than the source, compared on `STANDARD_RANKS`
+  (a non-standard source counts as its nearest standard ancestor; a finer result is lifted to the nearest
+  ancestor whose own rank is standard and at most the source's; with no standard rank in either lineage
+  nothing is capped).  multitax's translation is `weight="genome", cap=True` with `top=`.
+
+`consensus` has neither (its weights are the caller's, and it has no source node).  In the benchmark leaf
+weighting is a small gain (leave-one-species-out at 0.9: precision 90.8 → 91.6 %, yield 2.13 → 2.09) and
+the cap trades resolution for precision (93.1 %, yield 2.01; leaf+cap 93.8 %, yield 1.97); the table is in the
+benchmark README.  The default is `leaf`, no cap.
 
 ## SQLite file
 

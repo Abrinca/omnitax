@@ -5,7 +5,7 @@ omnitax list                                      [WHERE]
 omnitax lookup    ID_OR_NAME...                   [WHERE]
 omnitax lineage   ID... [--standard]              [WHERE]
 omnitax search    TEXT [--fuzzy] [--rank RANK] [--limit N]   [WHERE]
-omnitax translate ID... --to NAME [--threshold T | --top P]  [WHERE]
+omnitax translate ID... --to NAME [--weight leaf|genome] [--cap] [--threshold T | --top P]  [WHERE]
 ```
 
 Questions about taxonomies in a file made by [`build`](build.md) (no server needed) or on a running
@@ -22,7 +22,9 @@ reported on stderr and makes the exit status 1.
   (`escherichia colli`); `--rank species` keeps one rank.
 - **`translate`**: the node of another taxonomy of the same file or server that holds the same
   genomes: `--to gtdb:232`, with the consensus rule of the [Python API](../guides/python-api.md#lca-consensus-translation)
-  (`--threshold`, default 0.9, or `--top`; not both). Needs genomes in both taxonomies (see
+  (`--threshold`, default 0.9, or `--top`; not both). `--weight leaf` (default) lets every leaf of the source
+  vote once, `--weight genome` every genome; `--cap` never answers finer than the source node (see the
+  [Python guide](../guides/python-api.md#lca-consensus-translation)). Needs genomes in both taxonomies (see
   [`build`](build.md#genomes-and-translation)).
 
 ```bash

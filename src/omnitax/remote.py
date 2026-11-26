@@ -60,11 +60,11 @@ class RemoteStore:
     def genomes(self, keys: Sequence[str]) -> dict[str, str]:
         return {k: n for a in self._post("genomes", "keys", keys) for k, n in a["genomes"].items()}
 
-    def genomes_under(self, id: str) -> list[str]:
+    def genomes_under(self, id: str) -> dict[str, str]:
         answer = self.client.post(f"{self._path}/genomes_under", {"id": id})
         if answer["truncated"]:
             raise ValueError(f"too many genomes under {id} for the server to list them; translate on a local copy")
-        return answer["keys"]
+        return answer["genomes"]
 
     def rows(self) -> Rows:
         def part(name: str) -> Iterator[Any]:
