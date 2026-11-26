@@ -131,8 +131,18 @@ _NCBI_COLUMNS = (  # nodes.dmp after the rank (new_taxdump layout): the attribut
 )
 
 
-def _numbers(ids: Iterable[str]) -> bool:
-    return all(i.isascii() and i.isdigit() for i in ids)
+def _is_number(id: str) -> bool:
+    return id.isascii() and id.isdigit()
+
+
+class _Made(dict):
+    """The taxid of a node of a taxonomy whose ids are numbers: the id made for it when it is not one, else the number itself."""
+
+    def __missing__(self, id: str) -> int:
+        return int(id)
+
+    def __contains__(self, id: object) -> bool:
+        return super().__contains__(id) or (isinstance(id, str) and _is_number(id))
 
 
 def _field(value: Any) -> str:
@@ -181,10 +191,13 @@ def write_taxdump(
     """Write ``taxonomy`` into ``directory``; see :meth:`omnitax.core.Taxonomy.write_taxdump`."""
     if ids not in ("auto", "keep", "hash"):
         raise ValueError("ids is auto, keep or hash")
-    numbers = ids != "hash" and _numbers(rec.id for rec in taxonomy.store.rows().nodes)  # one pass: NCBI has three million nodes, so they are not kept
-    if ids == "keep" and not numbers:
-        raise ValueError("the ids are not all numbers: ids='hash' makes them, as TaxonKit does")
-    keep = ids == "keep" or (ids == "auto" and numbers)
+    if ids != "hash":  # one pass: NCBI has three million nodes, so they are not kept
+        total = numbers = 0
+        for rec in taxonomy.store.rows().nodes:
+            total, numbers = total + 1, numbers + _is_number(rec.id)
+    keep = ids != "hash" and 2 * numbers > total  # the ids are numbers (NCBI), maybe with a few of an overlay's, which get ids of their own
+    if ids == "keep" and not keep:
+        raise ValueError("the ids are not numbers: ids='hash' makes them, as TaxonKit does")
     genome_nodes = taxonomy.kind == "gtdb" and links == GENOME if genome_nodes is None else genome_nodes
     if keep and genome_nodes:
         raise ValueError("genome nodes need ids='hash' (they have no id of their own)")
@@ -196,7 +209,8 @@ def write_taxdump(
         return (link for link in taxonomy.store.rows().links if link.source in chosen)
 
     if keep:
-        summary, taxid_of, genome_taxid = _write_kept(taxonomy, target, rank_names or {}), None, {}
+        made = _made_ids(taxonomy, rank_names or {})
+        summary, taxid_of, genome_taxid = _write_kept(taxonomy, target, rank_names or {}, made), (made or None), {}
     else:
         summary, taxid_of, genome_taxid = _write_hashed(taxonomy, selected(), target, {"domain": "superkingdom", **(rank_names or {})}, genome_nodes)
     summary["ids"] = "keep" if keep else "hash"
@@ -241,27 +255,43 @@ def _write_aliases(taxonomy: Taxonomy, target: Path, taxid_of: Mapping[str, int]
     return {"merged": len(merged), "deleted": len(deleted)}
 
 
-def _write_kept(taxonomy: Taxonomy, target: Path, rank_names: Mapping[str, str]) -> dict[str, Any]:
-    """The ids as they are (NCBI), streamed: every top node is a child of the root 1, made when there is none."""
+def _made_ids(taxonomy: Taxonomy, rank_names: Mapping[str, str]) -> _Made:
+    """Taxids for the nodes whose ids are not numbers (an overlay's: ``abrinca:mag7``): TaxonKit's hash of rank and name, the next number when
+    it is taken by any id of the export, in the order of the nodes.  Empty (and nothing is read twice) when every id is a number."""
+    others = [rec for rec in taxonomy.store.rows().nodes if not _is_number(rec.id)]
+    made = _Made()
+    if others:
+        taken = {int(rec.id) for rec in taxonomy.store.rows().nodes if _is_number(rec.id)} | {1}
+        for rec in others:
+            taxid = taxid_hash(rank_names.get(rec.rank, rec.rank), rec.name or rec.id)
+            while taxid in taken:
+                taxid += 1
+            taken.add(taxid)
+            made[rec.id] = taxid
+    return made
+
+
+def _write_kept(taxonomy: Taxonomy, target: Path, rank_names: Mapping[str, str], made: Mapping[str, int]) -> dict[str, Any]:
+    """The ids as they are (NCBI), streamed, and ``made`` for the ones that are not numbers: every top node is a child of the root 1, made when there is none."""
     count = root = 0
     with open(target / "nodes.dmp", "w") as out:
         for rec in taxonomy.store.rows().nodes:
             root |= rec.id == "1"
             count += 1
-            out.write(_node_line(rec.id, rec.parent or 1, rank_names.get(rec.rank, rec.rank), rec.attrs))
+            out.write(_node_line(made.get(rec.id, rec.id), made.get(rec.parent, rec.parent) if rec.parent else 1, rank_names.get(rec.rank, rec.rank), rec.attrs))
         if not root:
             out.write(_ROOT_NODE)
     rows = taxonomy.store.rows()
-    unique = {node: name for node, name, cls in rows.names if cls == "unique name"}
+    unique = {made.get(node, node): name for node, name, cls in rows.names if cls == "unique name"}
     others = 0
     with open(target / "names.dmp", "w") as out:
         for rec in taxonomy.store.rows().nodes:
-            out.write(f"{rec.id}\t|\t{rec.name}\t|\t{unique.get(rec.id, '')}\t|\tscientific name\t|\n")
+            out.write(f"{made.get(rec.id, rec.id)}\t|\t{rec.name}\t|\t{unique.get(made.get(rec.id, rec.id), '')}\t|\tscientific name\t|\n")
         if not root:
             out.write(_ROOT_NAME)
         for node, name, cls in taxonomy.store.rows().names:
             if cls != "unique name":
-                out.write(f"{node}\t|\t{name}\t|\t\t|\t{cls}\t|\n")
+                out.write(f"{made.get(node, node)}\t|\t{name}\t|\t\t|\t{cls}\t|\n")
                 others += 1
     return {"nodes": count + (not root), "names": count + (not root) + others}
 

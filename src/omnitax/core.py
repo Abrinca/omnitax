@@ -9,6 +9,7 @@ Taxonomies are read-only: ``subset``, ``prune``, ``add``, ``remove`` and
 from __future__ import annotations
 
 import gzip
+import os
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from functools import cache
@@ -344,8 +345,20 @@ class Taxonomy:
 
     @property
     def sources(self) -> tuple[str, ...]:
-        """Where the taxonomy came from: the URLs or paths of its :attr:`provenance` files."""
-        return tuple(f["source"] for f in self.provenance.get("files", ()))
+        """Where the taxonomy came from: the URLs or paths of its :attr:`provenance` files (not the overlays')."""
+        return tuple(f["source"] for f in self.provenance.get("files", ()) if f.get("role") != "overlay")
+
+    def apply(self, overlay: str | os.PathLike[str] | Sequence[str | os.PathLike[str]]) -> Taxonomy:
+        """The taxonomy with ``overlay`` applied: a directory with ``nodes.tsv``, ``links.tsv`` and ``remove.tsv`` (or files named so), or several
+        in turn.  An overlay says how nodes should be (a new id adds, an existing one changes), so it applies again to a newer version of the
+        taxonomy; everything wrong with it is an :class:`omnitax.overlay.OverlayError` before anything is built.  The files are recorded in the
+        provenance (``"role": "overlay"``).  See :mod:`omnitax.overlay` and the guide *Adding your own taxa*."""
+        from .overlay import apply_all
+
+        items = [overlay] if isinstance(overlay, str | os.PathLike) else list(overlay)
+        rows, entries = apply_all(self.store.rows(), items)
+        whole = self._whole_provenance()
+        return Taxonomy.from_rows(rows, self.kind, self.version, {**whole, "files": [*whole.get("files", ()), *entries]})
 
     def close(self) -> None:
         """Release the file or connection behind the store."""

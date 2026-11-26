@@ -15,31 +15,6 @@ here under "Decided against" so they are not re-proposed.
 - **sylphd switch** – sylphd pins omnitax by path today (expected commit in
   a comment); becomes a real pin once omnitax is on GitHub/PyPI.
 
-## Next: modifying a taxonomy (queued after the taxdump-export round)
-
-Overlays: user changes kept as data, re-applied to every new dump.
-
-- **Declarative, not an operation log**: an overlay says how nodes should be
-  (idempotent, order-free, mergeable), not a sequence of add/move/rename.
-- **Format = the custom loader's TSV**: `nodes.tsv` (`id parent rank name`
-  [+ attribute columns, optional `parent_name` guard]): a new id adds a node,
-  an existing id changes it; optional `links.tsv` (`key node kind name`);
-  `remove.tsv` (ids) for removals. `#` comment lines allowed. JSON was
-  considered and rejected (no comments, not spreadsheet/script friendly, no
-  nesting needed).
-- **Ids**: never numeric for numeric taxonomies (rejected); docs recommend a
-  per-project slug, `<slug>:<id>` (e.g. `abrinca:mag7`), same namespace style
-  as cross-reference keys. Taxdump export gives them stable integer taxids
-  (gtdb-taxdump hash).
-- **Replay on a newer dump**: merged parents followed; deleted parent or id
-  clash → error; `parent_name` mismatch (reused taxid) → error; changes to
-  the base taxonomy's own nodes logged as warnings.
-- **Atomic**: applied in memory, validated, then written in one SQLite
-  transaction (new files via `.part` + rename); the overlay files' sha256 go
-  into provenance.
-- **API/CLI**: `tax.apply(overlay_dir_or_files)` → new taxonomy;
-  `omnitax build ... ncbi --overlay DIR`.
-
 ## Taxonomies and translation
 
 - **SILVA ↔ NCBI / GTDB** through `seq` links. SILVA publishes

@@ -174,6 +174,13 @@ def test_link_attrs_come_with_the_links_unless_not_wanted(stores) -> None:
     assert rows == [5000, 6000]  # exported too
 
 
+def test_links_come_back_in_the_order_they_went_in(tmp_path) -> None:
+    rows = lambda: Rows([Rec("1", None, "no rank", "r")], links=[("Z_1.1", "1"), ("A_1.1", "1"), ("M_1.1", "1", None, "second"), ("A_1.1", "1", None, "second")])  # noqa: E731
+    write_taxonomy(tmp_path / "t.sqlite", rows(), "custom", "t")
+    for store in (MemoryStore(rows()), SqliteStore(tmp_path / "t.sqlite"), RemoteStore(client_for_app(create_app(tmp_path / "t.sqlite")))):
+        assert [(g.source, g.key) for g in store.rows().links] == [("taxonomy", "Z_1.1"), ("taxonomy", "A_1.1"), ("second", "M_1.1"), ("second", "A_1.1")]  # not sorted by key
+
+
 def test_links_of_other_kinds_have_their_own_bases(stores) -> None:
     seq = compare(stores, lambda s: {b: [tuple(g) for g in gs] for b, gs in s.links("seq", ["A16379", "AB000278", "X1", "GCF_1", "562"]).items()})
     assert seq == {"A16379": [("A16379.1.1485", "3", "Haemophilus", "silva", "seq", None), ("A16379.1486.2000", "5", None, "silva", "seq", None)],  # the regions of one accession; case folded

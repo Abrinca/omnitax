@@ -27,6 +27,11 @@ It writes:
 **Ids.** `--ids auto` (the default) keeps ids that are all numbers (NCBI) and makes the others. NCBI's `nodes.dmp` is written with the attributes it was read with (division, genetic codes, `hidden`,
 `specified_species`, ...), in the 18-column layout of `new_taxdump`, and what is unknown is left empty. `--ids hash` makes ids for any taxonomy, `--ids keep` insists on the ones it has.
 
+### Mixed ids: NCBI plus your own taxa
+
+A taxonomy whose ids are mostly numbers keeps them, and the rest (the `abrinca:mag7` of an [overlay](overlays.md)) get the same recipe's ids: the hash of rank and lower-cased name, the next number when it is
+taken by **any** id of the export (NCBI's included, which are never moved). `ids="keep"` and `"auto"` do this; `ids="hash"` rehashes everything.
+
 ### The ids of the taxonomies that have none
 
 For GTDB, SILVA, a custom table or an edited taxonomy with string ids, omnitax uses **exactly TaxonKit's recipe** (`taxonkit/cmd/create-taxdump.go`), so that the ids are those of the published
@@ -58,8 +63,8 @@ Checked against the release **gtdb-taxdump R232** (GTDB 232: 199,923 species, 90
 
 The 911 collisions of that export are resolved as in the release. **The order matters**: ids that collide go to the taxon seen first, and the records are fed in the order of the genome links.
 A taxonomy loaded from files has them in the order of the file's lines (`omnitax.load("gtdb", "232", files=[...ar53, ...bac120]).write_taxdump(...)` is the exact route); a
-taxonomy that was saved into a SQLite file keeps its links sorted by key, so exported from the file it matches the release except for the colliding pairs: **99.94 % of the lines of
-`nodes.dmp`** (720 of 1,148,710 differ: 296 colliding pairs whose two taxids are swapped). Use the first when your taxids have to be the published ones.
+taxonomy saved into a SQLite file keeps its links in that order too (the `link.seq` column), so **exporting from the file gives the same bytes**: `nodes.dmp`, `names.dmp` and `taxid.map` of R232 are identical from
+both routes. (Files built before `link.seq` existed need a rebuild.)
 
 ictv-taxdump (ICTV MSL40, 20,850 nodes): loaded and written with its own ids, the files read back identical in nodes (id, parent, rank, name); loaded and written with `--ids hash`, the 20,850
 taxids are re-derived from the ranks and names, all of them.

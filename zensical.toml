@@ -17,6 +17,7 @@ nav = [
   { "Guides" = [
     { "Python API" = "guides/python-api.md" },
     { "NCBI taxonomy without pitfalls" = "guides/ncbi-taxonomy.md" },
+    { "Adding your own taxa" = "guides/overlays.md" },
     { "Taxdumps" = "guides/taxdump.md" },
   ] },
   { "Commands" = [

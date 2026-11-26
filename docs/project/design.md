@@ -185,11 +185,19 @@ attributes in the 18 columns of `new_taxdump` (unknown ones empty, so reading it
 ids, a port of `taxonkit/cmd/create-taxdump.go` (`Assigner`): the xxHash64 of the rank and the lower-cased name, 31 bits, the root 1, a collision in one export moves to the next number, so does the
 same name under another parent, lineages fed one at a time, lowest rank first; GTDB's `domain` is written `superkingdom` and hashed so; genomes are `no rank` nodes named by their assembly number without prefix and
 version; `taxid.map` is `key<TAB>taxids`.  The port is order dependent where ids collide (911 collisions among GTDB 232's 1.1 million nodes), so the records are the genome links in order: a taxonomy loaded from GTDB's files
-(`ar53`, `bac120`) writes **byte-identical** `nodes.dmp`, `names.dmp` and `taxid.map` to gtdb-taxdump R232 (1,148,710 nodes, 901,341 genomes); one saved into a SQLite file has its links sorted by key and matches except for the 296
-colliding pairs it swaps (99.94 % of the lines of `nodes.dmp`).  `merged.dmp` and `delnodes.dmp` of the releases carry the history of the earlier ones and are not reproducible from one release; omnitax writes its aliases that
+(`ar53`, `bac120`) writes **byte-identical** `nodes.dmp`, `names.dmp` and `taxid.map` to gtdb-taxdump R232 (1,148,710 nodes, 901,341 genomes); one saved into a SQLite file keeps its links in their order (`link.seq`) and writes the same bytes.  `merged.dmp` and `delnodes.dmp` of the releases carry the history of the earlier ones and are not reproducible from one release; omnitax writes its aliases that
 have numbers.  The xxHash64 is the `xxhash` package's when installed (optional extra `taxdump`), else a pure-Python one (tested against the package and published digests; 34 s against 12 s for GTDB 232).
 The reader is the loader kind `taxdump` (NCBI's parser, the dump's `taxid.map` as genome links of source `taxid.map`, further taxids of a key in `taxid.map/2`, ...): gtdb-taxdump and ictv-taxdump are readable sources; ictv-taxdump
 loaded, hashed again with the recipe, has all 20,850 of its ids.  No native ICTV loader.
+
+**Overlays** (`omnitax.overlay`).  Changes kept as data and applied again to every new version: the format of the `custom` loader in `nodes.tsv` (`id parent rank name`, `parent_name` guard, other columns are
+attributes), `links.tsv` (`key node kind name source`) and `remove.tsv`.  Declarative: a new id adds a node, an existing id changes it, so applying twice or in another order gives the same taxonomy (a JSON operation
+log was rejected: no comments, not spreadsheet friendly).  `_Apply` stages every change on the base's nodes and aliases (in memory; names and links stay streams), collects **every** problem with its file and line, and only
+then lets the rows through, so the SQLite write (one transaction, `.part` + rename for a new file) never starts on a bad overlay.  Rules: merged parents followed (info), deleted or unknown parent, `parent_name` mismatch, numeric new
+ids in a taxonomy of numbers (the majority of ids are digits), merged or deleted ids, cycles, nodes with children removed (an error unless the overlay deals with the children: the least surprising, nothing moves silently),
+links to missing nodes; changes to the base's own nodes are one warning each.  `Taxonomy.apply(overlay)` and `omnitax build --overlay` (repeatable); the files' sha256 are in the provenance with `"role": "overlay"`.  Links
+keep the order they were given in (`link.seq`), which makes the taxdump export of a file the same as that of the files it came from.  In a taxdump, nodes with ids that are not numbers of an otherwise numeric
+taxonomy get the recipe's ids, avoiding every id of the export.
 
 **How SILVA, Greengenes2 and OTT plug in** (nothing of this is implemented; the research is in the mapping report): each is a *loader that emits links*, a pure addition.
 

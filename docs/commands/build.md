@@ -22,6 +22,8 @@ A `SPEC` is `kind[:version][+modifier]...`:
 | `custom:NAME` | your own table, from `--file custom=PATH` |
 | `taxdump:NAME` | an NCBI-style taxdump (a TaxonKit `create-taxdump` one: [gtdb-taxdump](https://github.com/shenwei356/gtdb-taxdump), [ictv-taxdump](https://github.com/shenwei356/ictv-taxdump); or NCBI's), from `--file taxdump=DIRECTORY-OR-TARBALL`; its `taxid.map` becomes genome links (see [taxdumps](../guides/taxdump.md)) |
 
+Add `--overlay DIR` (repeatable, applied in order to each SPEC) to change the taxonomy with your own taxa; it is checked before anything is written and its files are recorded in the provenance (see [Adding your own taxa](../guides/overlays.md)).
+
 Modifiers: `ncbi+assemblies` and `ncbi+gtdb:VERSION` add genomes (below), and `gtdb:VERSION+representatives`
 keeps only the species-representative genomes of that release (it also reads the release's metadata
 files; with `--file`, pass them too). `--url KIND=URL` downloads from your own URL instead of the default.

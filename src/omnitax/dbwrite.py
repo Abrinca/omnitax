@@ -14,7 +14,7 @@ import os
 import sqlite3
 import time
 from collections.abc import Mapping
-from itertools import batched
+from itertools import batched, count
 from pathlib import Path
 
 from . import __version__
@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS link (                               -- a key attache
     base TEXT NOT NULL,                                         -- the key without its version or region: what lookups ask for (store.split_key)
     node TEXT NOT NULL, name TEXT,
     attrs INTEGER,                                              -- attrs.id: what else is known of the link (NULL: nothing), shared with the nodes
+    seq INTEGER NOT NULL,                                       -- the order the links came in: Store.rows() gives them back so (TaxonKit's ids depend on it)
     PRIMARY KEY (taxonomy, key, source),
     FOREIGN KEY (taxonomy, node) REFERENCES node (taxonomy, id) {_DEFER},
     FOREIGN KEY (taxonomy, attrs) REFERENCES attrs (taxonomy, id) {_DEFER}) WITHOUT ROWID;
@@ -208,10 +209,11 @@ def _insert_links(db: sqlite3.Connection, tid: int, rows: Rows, attrs: _Attrs) -
             ids[link.source] = db.execute("INSERT INTO link_source (taxonomy, label, kind) VALUES (?, ?, ?)", (tid, link.source, link.kind)).lastrowid
         return ids[link.source]
 
+    seq = count()
     for batch in batched(rows.links, BATCH):
         links = [(lambda link: link._replace(key=link_key(link.kind, link.key)))(Link(*row)) for row in batch]
         try:
-            db.executemany("INSERT INTO link VALUES (?,?,?,?,?,?,?)", [(tid, g.key, source(g), split_key(g.kind, g.key)[0], g.node, g.name or None, attrs.of_link(g.attrs)) for g in links])
+            db.executemany("INSERT INTO link VALUES (?,?,?,?,?,?,?,?)", [(tid, g.key, source(g), split_key(g.kind, g.key)[0], g.node, g.name or None, attrs.of_link(g.attrs), next(seq)) for g in links])
         except sqlite3.IntegrityError as error:
             raise ValueError("a source lists a key twice (every key may appear once per source)") from error
     for _ in range(MAX_ALIAS_HOPS):  # merged ids move to their replacement, a hop at a time (they may chain)

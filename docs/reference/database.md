@@ -51,6 +51,7 @@ CREATE TABLE link (taxonomy INTEGER REFERENCES taxonomy, key TEXT,   -- a genome
     base TEXT,                              -- the key without its version (genome) or region (seq): what lookups ask for
     node TEXT, name TEXT,                   -- the node, and a name of the key (the organism of a genome), both optional but the node
     attrs INTEGER,                          -- attrs.id: other fields of the link as JSON (an assembly's level, category, ...), NULL for none; interned with the nodes' sets
+    seq INTEGER,                            -- the order the links were given in; `rows()` returns them in it (TaxonKit's taxids depend on the order of the records, so a file exports the same taxdump as the files it was built from)
     PRIMARY KEY (taxonomy, key, source),
     FOREIGN KEY (taxonomy, node) REFERENCES node (taxonomy, id), FOREIGN KEY (taxonomy, attrs) REFERENCES attrs (taxonomy, id)) WITHOUT ROWID;
 CREATE INDEX node_by_parent ON node (taxonomy, parent);

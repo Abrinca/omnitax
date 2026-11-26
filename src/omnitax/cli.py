@@ -64,6 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--file", action="append", default=[], metavar="KIND=PATH", help="use a local file instead of downloading (repeatable; KIND is a kind, or gtdb-links for the GTDB metadata)")
     build.add_argument("--url", action="append", default=[], metavar="KIND=URL", help="download from this URL instead of the default (repeatable)")
     build.add_argument("--cache-dir", metavar="DIR", help="keep downloads here and reuse them [default: temporary]")
+    build.add_argument("--overlay", action="append", default=[], metavar="DIR|FILE", help="apply an overlay (a directory with nodes.tsv, links.tsv, remove.tsv, or such files) to every SPEC, in the order given (repeatable); checked before anything is written")
     build.add_argument("--no-fuzzy", action="store_true", help="skip the trigram index: fuzzy and substring search (about 5%% of an NCBI file)")
     build.add_argument("--columns", default="id,parent,rank,name", help="custom: the columns of the file [id,parent,rank,name]")
     build.add_argument("--sep", default="\t", help="custom: the column separator [tab]")
@@ -178,7 +179,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         if kind == "custom":
             options |= {"columns": args.columns.split(","), "sep": args.sep, "header": args.header}
         log.info(spec)
-        with loaders.source(kind, version, files[kind] or None, urls=urls[kind] or None, cache_dir=args.cache_dir, progress=progress, link_files=files["gtdb-links"], **options) as (rows, version, provenance):
+        with loaders.source(kind, version, files[kind] or None, urls=urls[kind] or None, cache_dir=args.cache_dir, progress=progress, link_files=files["gtdb-links"], overlay=args.overlay or None, **options) as (rows, version, provenance):
             entry = write_taxonomy(args.output, rows, kind, version, provenance, fuzzy=not args.no_fuzzy)
         log.info(f"wrote {entry['label']} to {args.output}: {entry['nodes']:,} nodes, {entry['names']:,} names, {entry['links']:,} links")
     return 0

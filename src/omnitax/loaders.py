@@ -516,11 +516,12 @@ def source(
     cache_dir: str | Path | None = None,
     progress: Callable[[str, int, int | None], None] | None = None,
     link_files: Sequence[str | Path] = (),
+    overlay: Sequence[str | Path] | None = None,
     **options: Any,
 ) -> Iterator[tuple[Rows, str | None, dict]]:
     """``(rows, version, provenance)`` of a taxonomy; the rows are streams over files that live
     (when downloaded without ``cache_dir``) until the block ends.  Arguments as in :func:`load`;
-    ``link_files`` are local metadata files for ``gtdb_links``.  ``provenance`` is ``{"files": [...]}``, one
+    ``link_files`` are local metadata files for ``gtdb_links``.  ``overlay``: overlays (directories or files, see :mod:`omnitax.overlay`) applied in turn, their files recorded with ``"role": "overlay"``.  ``provenance`` is ``{"files": [...]}``, one
     ``{"source", "size", "sha256", "verified"}`` for each file of the tree (the URL, or the path of a local file;
     ``verified``: ``"md5"`` when a download matched the checksum its publisher gives), and under ``"link_sources"``
     the files of each source of links by label.  Streams add theirs when they are read to the end, so
@@ -560,7 +561,13 @@ def source(
         bundle = Files(_local(files, record) if files else _download_all(urls, cache_dir, progress, tmp, record))
         if kind == "ncbi":
             version = _dump_date(version, bundle.date)
-        yield spec.parse(bundle, **options), version, provenance
+        rows = spec.parse(bundle, **options)
+        if overlay:  # validated here, before anything is written; the files are recorded with their role
+            from .overlay import apply_all
+
+            rows, entries = apply_all(rows, overlay)
+            provenance["files"] += entries
+        yield rows, version, provenance
 
 
 def load(kind: str, version: str | None = None, files: Sequence[str | Path] | None = None, urls: Sequence[str] | None = None, **options: Any) -> Taxonomy:

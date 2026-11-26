@@ -397,6 +397,7 @@ ncbi.remove("562")                                  # children and genomes move 
 ncbi.with_links(pairs)                              # more (key, node) pairs; kind genome unless given
 ncbi.stats()                                        # nodes, leaves, ranks, leaf_ranks, aliases, genomes
 small.write("tax.tsv", columns=["id", "rank", "name_lineage"], ranks=omnitax.GTDB_RANKS)
+ncbi.apply("abrinca/")                                   # your own taxa on top (an overlay: nodes.tsv, links.tsv, remove.tsv; see Adding your own taxa)
 gtdb.write_taxdump("gtdb-r232/")                       # nodes.dmp, names.dmp, merged.dmp, delnodes.dmp, taxid.map for Kraken2, KMCP, ganon, TaxonKit (see Taxdumps)
 ```
 

@@ -121,7 +121,7 @@ def test_ids_are_kept_or_hashed_as_asked(backend, tmp_path) -> None:
     assert ncbi.write_taxdump(tmp_path / "hash", ids="hash")["ids"] == "hash"  # a numeric taxonomy can be hashed too
     names = {r[0]: r[1] for r in dmp(tmp_path / "hash" / "names.dmp")}
     assert names[str(taxid_hash("species", "Escherichia coli"))] == "Escherichia coli" and "562" not in names
-    with pytest.raises(ValueError, match="not all numbers"):
+    with pytest.raises(ValueError, match="ids are not numbers"):
         backend("gtdb:232").write_taxdump(tmp_path / "x", ids="keep")
     with pytest.raises(ValueError, match="need ids='hash'"):
         ncbi.write_taxdump(tmp_path / "y", ids="keep", genome_nodes=True)
