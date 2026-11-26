@@ -72,10 +72,10 @@ omnitax translate --db taxonomies.sqlite -t gtdb:232 --to ncbi "s__Escherichia c
 
 Every source file of a taxonomy is recorded in the file, downloaded or local: its URL or path, its size and its
 sha256 (computed while it downloads; a cached or local file is read once), and whether it matched the checksum its
-publisher gives. NCBI publishes `new_taxdump.tar.gz.md5` and GTDB an `MD5SUM.txt` per release: a download that does
+publisher gives (a file of a URL is recorded under its URL, downloaded now or found in a `--cache-dir`, then with its `path` too; a local file by its path). NCBI publishes `new_taxdump.tar.gz.md5` and GTDB an `MD5SUM.txt` per release: a download that does
 not match fails the build and nothing is kept. NCBI's assembly summaries (`ncbi+assemblies`), the archive dumps and
 the other sources have no published checksum, so the checksum is only recorded. The version of omnitax that wrote the file is
-recorded too. [`omnitax list`](query.md) shows it, `omnitax list --json` all of it, and `Taxonomy.provenance` has it in Python.
+recorded too. The files are split as the data is: a taxonomy keeps those its tree came from, and every genome source (`ncbi-assemblies`, `gtdb:232`) the assembly summaries or metadata files its links came from. [`omnitax list`](query.md) shows it, `omnitax list --json` all of it, and `Taxonomy.provenance` has it in Python.
 
 The dump of `ncbi:YYYY-MM-DD` can be rebuilt from the archive (a zip named `new_taxdump_YYYY-MM-01.zip`: its files are
 of the day before, the name is the date). NCBI keeps no archive of the **assembly summaries**: genome links from

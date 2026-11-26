@@ -61,6 +61,15 @@ schema 1 file) is replaced and files must be rebuilt.
   replace level by level walks; `GET /{taxonomy}/subtree`; `search(within=)` / `omnitax search --within`.
 - Search ranks a standard rank before the length of a name; `--no-fuzzy` now only leaves out the trigram index (fuzzy and
   substring search), the word index (word starts, abbreviations) is always built.
+- SQLite layout 7: a `genome_source` table (label, links, the provenance of the files its links came from) that `genome.source` refers to
+  (`taxonomy.genome_sources` is gone; `Taxonomy.genome_sources`); the taxonomy's provenance is that of its tree; a node's own
+  name is its row in `name` (`node.name` is its id: the name is stored once); a `name_class` table (`name.class` refers to it,
+  the counts are in it); every reference is a declared foreign key (enforced when `OMNITAX_FOREIGN_KEYS` is set, as in the
+  tests); a parent that is no node is a root.  A test guards that the ids of the names are in their ranking order.
+- A file of a URL is recorded under its URL also when it was found in the `--cache-dir` (with its `path`).
+- `omnitax annotate`: appends id, name, rank, lineage, `lineage_string` or a rank (`genus`) of the taxa a column of a table names (by
+  id, exact name or genome accession), a batch of rows at a time; `omnitax.annotate.annotate`; `Taxonomy.lookup` and the store
+  primitive `by_name` (`POST /{taxonomy}/by_name`): exact names for many texts at once.
 
 #### Removed
 

@@ -16,7 +16,7 @@ from itertools import batched, chain
 from typing import Any, Literal, NamedTuple, overload
 
 from .memory import MemoryStore
-from .store import EMPTY, MATCHES, MAX_QUERY, STANDARD_RANKS, GenomeRow, Rec, Rows, Store, genome_bases, match_genome
+from .store import EMPTY, MATCHES, MAX_QUERY, STANDARD_RANKS, GenomeRow, GenomeSource, Rec, Rows, Store, genome_bases, match_genome
 
 #: Ids that carry no taxonomic information and should not vote in a consensus.
 UNINFORMATIVE = {"ncbi": ("12908", "28384", "48479")}  # unclassified, other, environmental samples
@@ -253,7 +253,19 @@ class Taxonomy:
 
     @classmethod
     def from_rows(cls, rows: Rows, kind: str = "custom", version: str | None = None, provenance: Mapping[str, Any] | None = None) -> Taxonomy:
-        return cls(MemoryStore(rows), kind, version, provenance)
+        """``provenance``: ``{"files": [...]}`` of the tree and, under ``"genome_sources"``, ``{label: {"files": [...]}}`` of each source of genome links."""
+        provenance = dict(provenance or {})
+        genomes = provenance.pop("genome_sources", {})
+        return cls(MemoryStore(rows, genomes), kind, version, provenance)
+
+    @property
+    def genome_sources(self) -> Mapping[str, GenomeSource]:
+        """The sources of the genome links, by label, in the order they were built: ``GenomeSource(links, provenance)``, the
+        provenance being the files the links came from (the assembly summaries, GTDB's metadata)."""
+        return self.store.genome_sources
+
+    def _whole_provenance(self) -> dict[str, Any]:
+        return {**self.provenance, "genome_sources": {label: dict(g.provenance) for label, g in self.genome_sources.items()}}
 
     @property
     def sources(self) -> tuple[str, ...]:
@@ -277,7 +289,7 @@ class Taxonomy:
         return Taxon(self, rec)
 
     def _derive(self, rows: Rows) -> Taxonomy:
-        return Taxonomy.from_rows(rows, self.kind, self.version, self.provenance)
+        return Taxonomy.from_rows(rows, self.kind, self.version, self._whole_provenance())
 
     def _subtrees(self, recs: Iterable[Rec], below: bool = False) -> Iterator[tuple[Rec, bool]]:
         """The nodes ``recs`` and everything below them, each once, in pre-order, with whether each is a leaf
@@ -355,6 +367,13 @@ class Taxonomy:
                 raise ValueError(f"no {what} {', '.join(map(repr, bad))} in {self!r} (there are: {', '.join(known)})")
         hits = self.store.search(text, rank, match, limit, classes, self[within].id if within is not None else None)
         return [Match(self._taxon(h.rec), h.name, h.name_class) for h in hits] if details else [self._taxon(h.rec) for h in hits]
+
+    def lookup(self, names: Iterable[str]) -> dict[str, list[Taxon]]:
+        """The nodes each name names exactly (as ``search(match="exact")``: any class, case and the like do not matter),
+        best first, for many names in one batch; a name that names nothing is left out, one that names several nodes
+        (homonyms: ``Morus``) has them all."""
+        names = list(dict.fromkeys(names))
+        return {name: [self._taxon(h.rec) for h in hits] for name, hits in self.store.by_name(names).items()}
 
     def of_rank(self, rank: str) -> Iterator[Taxon]:
         """Every node of ``rank``, streamed."""
@@ -612,7 +631,7 @@ class Taxonomy:
         by the ``omnitax`` logger."""
         from .dbwrite import write_taxonomy
 
-        write_taxonomy(path, self.store.rows(), self.kind, self.version, self.provenance, fuzzy=fuzzy)
+        write_taxonomy(path, self.store.rows(), self.kind, self.version, self._whole_provenance(), fuzzy=fuzzy)
 
     # -- reports ------------------------------------------------------------
 

@@ -163,6 +163,14 @@ class GenomeRow(NamedTuple):
     source: str = DEFAULT_SOURCE
 
 
+class GenomeSource(NamedTuple):
+    """A source of genome links: how many links it has in the taxonomy and the ``provenance`` of the files they came from
+    (``{"files": [...]}``, see :mod:`omnitax.loaders`)."""
+
+    links: int
+    provenance: Mapping[str, object]
+
+
 class Rows(NamedTuple):
     """A taxonomy as streams (any iterable, usually a lazy generator).
 
@@ -235,11 +243,11 @@ class Store(Protocol):
     """Batched primitives.  Unknown ids are left out of the answers; ids that are
     aliases (merged, renamed; at most ``MAX_ALIAS_HOPS`` steps) are answered with the current
     node, under the id asked.  ``meta`` holds the taxonomy's metadata tables (see :class:`Rows`);
-    ``genome_sources`` the labels of its genome sources, in the order they were built, ``ranks`` the ranks of its nodes, ``name_classes`` the classes of its names."""
+    ``genome_sources`` its genome sources, in the order they were built, ``ranks`` the ranks of its nodes, ``name_classes`` the classes of its names."""
 
     meta: Mapping[str, object]
-    provenance: Mapping[str, object]  # {"omnitax": version, "files": [{"source", "size", "sha256", "verified"}]}
-    genome_sources: Sequence[str]
+    provenance: Mapping[str, object]  # of the tree: {"omnitax": version, "files": [{"source", "size", "sha256", "verified"}]}
+    genome_sources: Mapping[str, GenomeSource]  # by label, in the order they were built
     ranks: Mapping[str, int]  # the ranks of the nodes, with their counts
     name_classes: Mapping[str, int]  # the classes of the names, with their counts
 
@@ -268,6 +276,11 @@ class Store(Protocol):
 
     def of_rank(self, rank: str) -> Iterator[Rec]:
         """Every node of a rank (streamed: NCBI has 2.5 million species)."""
+        ...
+
+    def by_name(self, texts: Sequence[str]) -> dict[str, list[Hit]]:
+        """The nodes each text names exactly (compared as :func:`query_text` makes it, any class), each once, best
+        first, as :meth:`search` with ``match="exact"`` would give them but for many texts at once; texts that name nothing are left out."""
         ...
 
     def names(self, ids: Sequence[str]) -> dict[str, list[tuple[str, str]]]:

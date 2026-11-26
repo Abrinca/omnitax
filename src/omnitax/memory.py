@@ -7,11 +7,27 @@ import heapq
 import re
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from functools import cached_property
 from typing import NamedTuple
 
-from .store import MAX_ALIAS_HOPS, MAX_DEPTH, NOT_INDEXED, GenomeRow, Hit, Rec, Rows, abbreviated, genome_key, name_pref, normalize, number_tree, query_text, split_accession
+from .store import (
+    MAX_ALIAS_HOPS,
+    MAX_DEPTH,
+    NOT_INDEXED,
+    GenomeRow,
+    GenomeSource,
+    Hit,
+    Rec,
+    Rows,
+    abbreviated,
+    genome_key,
+    name_pref,
+    normalize,
+    number_tree,
+    query_text,
+    split_accession,
+)
 
 END = "\U0010ffff"  # sorts after every character: ``lc`` that start with a text are below text + END
 
@@ -37,10 +53,13 @@ class MemoryStore:
     to its current node and one of an unknown or deleted id goes; of several entries for one id
     or alias the last wins, a genome listed twice by one source is an error."""
 
-    def __init__(self, rows: Rows) -> None:
+    def __init__(self, rows: Rows, genome_provenance: Mapping[str, Mapping] | None = None) -> None:
         nodes: dict[str, Rec] = {}
         for rec in rows.nodes:
             nodes[rec.id] = rec._replace(parent=None) if not rec.parent or rec.parent == rec.id else rec
+        for id, rec in nodes.items():
+            if rec.parent is not None and rec.parent not in nodes:  # a parent that is no node: a root
+                nodes[id] = rec._replace(parent=None)
         self._nodes = nodes
         self._names = [(i, n, c) for i, n, c in rows.names if i in nodes]
         self._aliases = {old: new for old, new in rows.aliases if old not in nodes}
@@ -48,15 +67,17 @@ class MemoryStore:
         self.provenance: dict = {}
         self.ranks = Counter(rec.rank for rec in nodes.values())
         self._genomes: dict[tuple[str, str], GenomeRow] = {}  # (accession, source) -> link
-        self.genome_sources: list[str] = []  # in the order they come
+        labels: list[str] = []  # the genome sources, in the order they come
         for accession, node, *more in rows.genomes:
             link = GenomeRow(genome_key(accession), node, *more)
-            if link.source not in self.genome_sources:
-                self.genome_sources.append(link.source)
+            if link.source not in labels:
+                labels.append(link.source)
             if (link.accession, link.source) in self._genomes:
                 raise ValueError(f"genome {link.accession} is listed twice by {link.source}")
             if found := self._resolve(node):
                 self._genomes[link.accession, link.source] = link._replace(node=nodes[found].id, organism=link.organism or None)  # the shared id string
+        links = Counter(link.source for link in self._genomes.values())
+        self.genome_sources = {label: GenomeSource(links[label], (genome_provenance or {}).get(label, {})) for label in labels}
 
     def _resolve(self, id: str) -> str | None:
         for _ in range(MAX_ALIAS_HOPS + 1):  # merged ids may chain
@@ -107,7 +128,7 @@ class MemoryStore:
     def _entries(self) -> list[_Entry]:
         """Every name, sorted by its comparable form (``lc``, see :func:`~omnitax.store.normalize`)."""
         pairs = [(rec.id, rec.name, "name") for rec in self._nodes.values() if rec.name] + self._names
-        entries = [_Entry(lc, name_pref(lc, cls, self._nodes[node].rank), node, order, name, cls, self._nodes[node].rank) for order, (node, name, cls) in enumerate(pairs) if (lc := normalize(name))]
+        entries = [_Entry(lc, name_pref(lc, cls, self._nodes[node].rank), node, order, name, cls, self._nodes[node].rank) for order, (node, name, cls) in enumerate(pairs) if (lc := normalize(name)) or cls == "name"]
         return sorted(entries, key=lambda e: e.lc)
 
     @cached_property
@@ -161,6 +182,17 @@ class MemoryStore:
             for close in difflib.get_close_matches(query, set(self._lcs), n=limit, cutoff=0.7):
                 take(self._range(close, close))
         return list(found.values())
+
+    def by_name(self, texts: Sequence[str]) -> dict[str, list[Hit]]:
+        out: dict[str, list[Hit]] = {}
+        for text in texts:
+            if query := normalize(text):
+                best: dict[str, _Entry] = {}
+                for e in sorted(self._range(query, query), key=_Entry.sort_key):
+                    best.setdefault(e.node, e)
+                if best:
+                    out[text] = [Hit(self._nodes[e.node], e.name, e.cls) for e in best.values()]
+        return out
 
     def of_rank(self, rank: str) -> Iterator[Rec]:
         return (rec for rec in self._nodes.values() if rec.rank == rank)

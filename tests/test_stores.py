@@ -87,7 +87,7 @@ def compare(stores, call):
 def test_nodes(stores) -> None:
     found = compare(stores, lambda s: s.nodes(IDS))
     assert found["A"].id == "3" and found["B"].id == "3" and found["G"].id == "5"  # a chain, the last alias
-    assert found["1"].parent is None and found["7"].parent == "nowhere"
+    assert found["1"].parent is None and found["7"].parent is None  # a parent that is no node: a root
     assert found[f"l{MAX_ALIAS_HOPS}"].id == "4" and "l1" not in found  # the tail of the long chain is short enough, its head is not
     assert "l0" not in found and "C" not in found and "D" not in found and "E" not in found and "H" not in found  # too long, deleted, a cycle, unknown
     assert found["s0"].id == "5"  # as many hops as allowed

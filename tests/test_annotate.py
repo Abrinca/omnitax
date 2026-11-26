@@ -1,0 +1,91 @@
+"""``annotate``: columns added to the rows of a table, on every store, and as a command."""
+
+from __future__ import annotations
+
+import logging
+
+import pytest
+
+from omnitax import cli
+from omnitax.annotate import annotate
+
+
+@pytest.fixture(scope="module")
+def ncbi(backend):
+    return backend("ncbi:current")
+
+
+@pytest.fixture(scope="module")
+def names(backend):
+    return backend("names:t")
+
+
+def test_by_id_follows_merged_ids_and_leaves_the_unknown_empty(ncbi, caplog) -> None:
+    rows = [["a", "562"], ["b", "12"], ["c", "nope"], ["d", ""], ["e"], ["f", " 9606 "]]
+    with caplog.at_level(logging.WARNING, logger="omnitax"):
+        out = list(annotate(ncbi, rows, column=1, add=("id", "name", "rank", "genus", "lineage", "lineage_string")))
+    coli = ["562", "Escherichia coli", "species", "Escherichia", "1|2|561|562", "d__Bacteria;p__;c__;o__;f__;g__Escherichia;s__Escherichia coli"]
+    assert out == [["a", "562", *coli], ["b", "12", *coli], ["c", "nope", *[""] * 6], ["d", "", *[""] * 6], ["e", *[""] * 6], ["f", " 9606 ", "9606", "Homo sapiens", "species", "Homo", "1|2759|9605|9606", "d__Eukaryota;p__;c__;o__;f__;g__Homo;s__Homo sapiens"]]
+    assert "1 of 4 values name no taxon" in caplog.text  # the empty ones are not values
+
+
+def test_by_name_is_exact_and_homonyms_are_ambiguous(names, caplog) -> None:
+    rows = [["human"], ["Homo sapiens"], ["Morus"], ["E. coli"], ["bakers yeast"], ["homo"], ["nothing"]]
+    with caplog.at_level(logging.WARNING, logger="omnitax"):
+        out = [r[1:] for r in annotate(names, rows, by="name", add=("id", "rank"))]
+    assert out == [["2", "species"], ["2", "species"], ["", ""], ["13", "species"], ["7", "species"], ["3", "genus"], ["", ""]]  # Morus names two nodes
+    assert "1 of 7 values name no taxon and 1 name several" in caplog.text
+    assert [r[1] for r in annotate(names, [["Morus"]], by="name", add=("id",), ambiguous="first")] == ["10"]  # the best: equal names, so the smaller id (as text)
+
+
+def test_by_genome_with_versions_and_sources(backend) -> None:
+    multi = backend("multi:t")
+    rows = [["GCF_000000001.1"], ["GCF_000000002.1"], ["RS_GCF_000000004.1"], ["GCF_9.1"]]
+    assert [r[1] for r in annotate(multi, rows, by="genome", add=("id",))] == ["X", "", "Z", ""]  # the sources disagree on the second
+    assert [r[1] for r in annotate(multi, rows, by="genome", add=("id",), ambiguous="first")] == ["X", "X", "Z", ""]
+    assert [r[1] for r in annotate(multi, rows, by="genome", add=("id",), sources=["B", "A"])] == ["X", "Y", "Z", ""]
+
+
+def test_bad_options(ncbi) -> None:
+    with pytest.raises(ValueError, match="cannot add nope"):
+        list(annotate(ncbi, [["1"]], add=("nope",)))
+    with pytest.raises(ValueError, match="by is one of"):
+        list(annotate(ncbi, [["1"]], by="rank"))
+
+
+def test_rows_are_looked_up_a_batch_at_a_time(ncbi, monkeypatch) -> None:
+    calls = []
+    many = ncbi.many
+    monkeypatch.setattr(ncbi, "many", lambda ids: calls.append(len(list(ids))) or many(ids))
+    out = list(annotate(ncbi, [[str(i % 3 + 561)] for i in range(25)], add=("name",), batch=10))
+    assert len(out) == 25 and calls == [3, 3, 3]  # three batches, each asking for the distinct ids only
+
+
+class TestCommand:
+    @pytest.fixture(autouse=True)
+    def db(self, ncbi_file, monkeypatch) -> None:
+        monkeypatch.setenv("OMNITAX_DB", str(ncbi_file))
+        monkeypatch.setenv("OMNITAX_TAXONOMY", "ncbi:current")
+
+    def test_a_tsv_with_a_header(self, tmp_path, capsys) -> None:
+        table = tmp_path / "t.tsv"
+        table.write_text("sample\tn\ns1\t562\ns2\t999\ns3\tnope\n")
+        assert cli.main(["annotate", str(table), "--column", "sample", "--add", "name,genus"]) == 0  # sample is no taxon: all empty
+        assert capsys.readouterr().out.splitlines()[0] == "sample\tn\tname\tgenus"
+        assert cli.main(["annotate", str(table), "--column", "2", "--add", "id,genus"]) == 0
+        captured = capsys.readouterr()
+        assert captured.out.splitlines() == ["sample\tn\tid\tgenus", "s1\t562\t562\tEscherichia", "s2\t999\t999\tEscherichia", "s3\tnope\t\t"] and "1 of 3 values" in captured.err
+
+    def test_csv_from_standard_input_into_a_file(self, tmp_path, monkeypatch, capsys) -> None:
+        import io
+
+        monkeypatch.setattr("sys.stdin", io.StringIO("Escherichia coli,1\nHomo sapiens,2\n"))
+        out = tmp_path / "out.csv"
+        assert cli.main(["annotate", "--by", "name", "--no-header", "--add", "id,species", "-o", str(out)]) == 0
+        assert out.read_text().splitlines() == ["Escherichia coli,1,562,Escherichia coli", "Homo sapiens,2,9606,Homo sapiens"] and capsys.readouterr().out == ""
+
+    def test_the_delimiter_can_be_given_and_a_missing_column_is_an_error(self, tmp_path, capsys) -> None:
+        table = tmp_path / "t.txt"
+        table.write_text("id;x\n562;a\n")
+        assert cli.main(["annotate", str(table), "--sep", ";", "--add", "rank"]) == 0 and capsys.readouterr().out == "id;x;rank\n562;a;species\n"
+        assert cli.main(["annotate", str(table), "--sep", ";", "--column", "nope"]) == 1 and "no column 'nope' (the header has id, x)" in capsys.readouterr().err

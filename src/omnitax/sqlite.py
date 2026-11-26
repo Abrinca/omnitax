@@ -21,17 +21,18 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from .store import EMPTY, MAX_ALIAS_HOPS, MAX_DEPTH, GenomeRow, Hit, Rec, Rows, abbreviated, query_text
+from .store import EMPTY, MAX_ALIAS_HOPS, MAX_DEPTH, GenomeRow, GenomeSource, Hit, Rec, Rows, abbreviated, normalize, query_text
 
 #: ``PRAGMA user_version`` of the layout; other files are refused.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 CHUNK = 500  # ids per IN (...)
 CAP_STARTS = 3000  # names that start with a text up to which they are all sorted (more: read in order of rank)
 SMALL = 20_000  # nodes of a rank, or names of some classes, up to which searches within them read all of them
 END = "\U0010ffff"  # sorts after every character
-_SELECT = "SELECT n.id, n.parent, n.rank, n.name, n.attrs, m.name, m.class"
-_HIT = f"{_SELECT} FROM name m JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node"
+_SELECT = "SELECT n.id, n.parent, n.rank, o.name, n.attrs, m.name, m.class"
+_OWN = "LEFT JOIN name o ON o.id = n.name"  # the node's own name
+_HIT = f"{_SELECT} FROM name m JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node {_OWN}"
 
 FUZZY_CANDIDATES = 600  # names re-ranked per query
 FUZZY_WORDS = 1000  # vocabulary words weighed per query word
@@ -70,16 +71,23 @@ def connect(path: str | os.PathLike[str]) -> sqlite3.Connection:
     return db
 
 
-_COLUMNS = ("id", "kind", "version", "provenance", "built", "fuzzy", "nodes", "names", "aliases", "genomes", "genome_sources", "ranks", "name_classes", "name_from", "name_to")
+_COLUMNS = ("id", "kind", "version", "provenance", "built", "fuzzy", "nodes", "names", "aliases", "genomes", "ranks", "name_from", "name_to")
 
 
 def list_taxonomies(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
-    """The taxonomies of a file: id, label, kind, version, provenance (the omnitax that built it and its source files), built, fuzzy, nodes, names,
-    aliases, genomes (links) and genome_sources (``{label: links}``, in the order they were built)."""
-    rows = connect(path).execute(f"SELECT {', '.join(_COLUMNS)} FROM taxonomy ORDER BY kind, id").fetchall()
+    """The taxonomies of a file: id, label, kind, version, provenance (the omnitax that built it and the files its tree came
+    from), built, fuzzy, nodes, names, aliases, genomes (links), ranks (``{rank: nodes}``), name_classes (``{class: names}``)
+    and genome_sources (``{label: {"links", "provenance"}}``, in the order they were built)."""
+    db = connect(path)
+    sources: dict[int, dict] = {}
+    for tid, label, links, provenance in db.execute("SELECT taxonomy, label, links, provenance FROM genome_source ORDER BY id"):
+        sources.setdefault(tid, {})[label] = {"links": links, "provenance": json.loads(provenance)}
+    classes: dict[int, dict] = {}
+    for tid, name, count in db.execute("SELECT taxonomy, name, count FROM name_class ORDER BY count DESC, id"):
+        classes.setdefault(tid, {})[name] = count
     return [
-        {**dict(zip(_COLUMNS, r, strict=True)), "label": f"{r[1]}:{r[2]}" if r[2] else r[1], "provenance": json.loads(r[3]), "fuzzy": bool(r[5]), "genome_sources": json.loads(r[10]), "ranks": json.loads(r[11]), "name_classes": json.loads(r[12]), "name_from": r[13], "name_to": r[14]}
-        for r in rows
+        {**dict(zip(_COLUMNS, r, strict=True)), "label": f"{r[1]}:{r[2]}" if r[2] else r[1], "provenance": json.loads(r[3]), "fuzzy": bool(r[5]), "ranks": json.loads(r[10]), "genome_sources": sources.get(r[0], {}), "name_classes": classes.get(r[0], {})}
+        for r in db.execute(f"SELECT {', '.join(_COLUMNS)} FROM taxonomy ORDER BY kind, id").fetchall()
     ]
 
 
@@ -112,9 +120,13 @@ class SqliteStore:
         self.path = Path(path)
         entry = pick(list_taxonomies(self.path), taxonomy, f"in {self.path}")
         self.id, self.kind, self.version, self.provenance, self.fuzzy = (entry[k] for k in ("id", "kind", "version", "provenance", "fuzzy"))
-        self.genome_sources: list[str] = list(entry["genome_sources"])
+        self.genome_sources = {label: GenomeSource(g["links"], g["provenance"]) for label, g in entry["genome_sources"].items()}
         self.ranks: dict[str, int] = entry["ranks"]
         self.name_classes: dict[str, int] = entry["name_classes"]
+        db = self._db
+        self._source_label = {i: label for i, label in db.execute("SELECT id, label FROM genome_source WHERE taxonomy = ?", (self.id,))}
+        self._class_id = {name: i for i, name in db.execute("SELECT id, name FROM name_class WHERE taxonomy = ?", (self.id,))}
+        self._class_name = {i: name for name, i in self._class_id.items()}
         self._name_ids = (entry["name_from"], entry["name_to"])  # the names of this taxonomy are these ids, in order of rank
 
     @property
@@ -144,14 +156,14 @@ class SqliteStore:
         return json.loads(self._db.execute("SELECT meta FROM taxonomy WHERE id = ?", (self.id,)).fetchone()[0])
 
     def _rec(self, row: Sequence[Any]) -> Rec:
-        return Rec(row[0], row[1], row[2], row[3], self._attrs[row[4]] if row[4] else EMPTY)
+        return Rec(row[0], row[1], row[2], row[3] or "", self._attrs[row[4]] if row[4] else EMPTY)
 
     def _in(self, sql: str, keys: Iterable[Any]) -> Iterator[tuple]:
         """The rows of ``sql`` (``... WHERE taxonomy = ? AND col IN ({marks})``) for ``keys``, a chunk at a time."""
         for chunk in batched(keys, CHUNK):
             yield from self._db.execute(sql.format(marks=",".join("?" * len(chunk))), [self.id, *chunk])
 
-    _NODE = "SELECT n.id, n.parent, n.rank, n.name, n.attrs FROM node n"
+    _NODE = "SELECT n.id, n.parent, n.rank, o.name, n.attrs FROM node n LEFT JOIN name o ON o.id = n.name"
 
     def _fetch(self, ids: Iterable[str]) -> dict[str, Rec]:
         return {row[0]: self._rec(row) for row in self._in(f"{self._NODE} WHERE n.taxonomy = ? AND n.id IN ({{marks}})", ids)}
@@ -190,7 +202,7 @@ class SqliteStore:
     def children(self, ids: Sequence[str]) -> dict[str, list[Rec]]:
         start = self.nodes(ids)
         kids: dict[str, list[Rec]] = {}
-        sql = "SELECT n.parent, n.id, n.parent, n.rank, n.name, n.attrs FROM node n INDEXED BY node_by_parent WHERE n.taxonomy = ? AND n.parent IN ({marks})"
+        sql = "SELECT n.parent, n.id, n.parent, n.rank, o.name, n.attrs FROM node n INDEXED BY node_by_parent LEFT JOIN name o ON o.id = n.name WHERE n.taxonomy = ? AND n.parent IN ({marks})"
         for row in self._in(sql, sorted({rec.id for rec in start.values()})):
             kids.setdefault(row[0], []).append(self._rec(row[1:]))
         return {asked: kids[rec.id] for asked, rec in start.items() if rec.id in kids}
@@ -199,14 +211,25 @@ class SqliteStore:
         start = self.nodes(ids)
         names: dict[str, list[tuple[str, str]]] = {}
         for node, name, cls in self._in("SELECT node, name, class FROM name WHERE taxonomy = ? AND node IN ({marks}) ORDER BY id", sorted({rec.id for rec in start.values()})):
-            names.setdefault(node, []).append((name, cls))
+            names.setdefault(node, []).append((name, self._class_name[cls]))
         return {asked: names.get(rec.id, []) for asked, rec in start.items()}
 
     def genomes(self, bases: Sequence[str]) -> dict[str, list[GenomeRow]]:
         found: dict[str, list[GenomeRow]] = {}
         for base, accession, source, node, organism in self._in("SELECT base, accession, source, node, organism FROM genome INDEXED BY genome_by_base WHERE taxonomy = ? AND base IN ({marks}) ORDER BY accession, source", bases):
-            found.setdefault(base, []).append(GenomeRow(accession, node, organism, self.genome_sources[source]))
+            found.setdefault(base, []).append(GenomeRow(accession, node, organism, self._source_label[source]))
         return found
+
+    def by_name(self, texts: Sequence[str]) -> dict[str, list[Hit]]:
+        by_lc: dict[str, list[str]] = {}
+        for text in texts:
+            if lc := normalize(text):
+                by_lc.setdefault(lc, []).append(text)
+        sql = _HIT.replace("m.class", "m.class, m.lc", 1).replace("name m", "name m INDEXED BY name_by_lc", 1) + " WHERE m.taxonomy = ? AND m.lc IN ({marks}) ORDER BY m.id"
+        found: dict[str, dict[str, Hit]] = {}
+        for row in self._in(sql, by_lc):
+            found.setdefault(row[7], {}).setdefault(row[0], Hit(self._rec(row), row[5], self._class_name[row[6]]))
+        return {text: list(found[lc].values()) for lc, asked in by_lc.items() if lc in found for text in asked}
 
     def of_rank(self, rank: str) -> Iterator[Rec]:
         for row in self._db.execute(f"{self._NODE} WHERE n.taxonomy = ? AND n.rank = ?", (self.id, rank)):
@@ -221,7 +244,7 @@ class SqliteStore:
         if not (start := self.nodes([id])):
             return
         if span := self._span(start[id].id):
-            sql = "SELECT n.id, n.parent, n.rank, n.name, n.attrs, n.rgt = n.lft FROM node n INDEXED BY node_by_lft WHERE n.taxonomy = ? AND n.lft BETWEEN ? AND ? ORDER BY n.lft"
+            sql = "SELECT n.id, n.parent, n.rank, o.name, n.attrs, n.rgt = n.lft FROM node n INDEXED BY node_by_lft LEFT JOIN name o ON o.id = n.name WHERE n.taxonomy = ? AND n.lft BETWEEN ? AND ? ORDER BY n.lft"
             for row in self._db.execute(sql, (self.id, *span)):
                 yield self._rec(row), bool(row[5])
         else:  # a node in a cycle has no subtree
@@ -234,7 +257,7 @@ class SqliteStore:
             "SELECT g.accession, g.node, g.source FROM node n INDEXED BY node_by_lft CROSS JOIN genome g INDEXED BY genome_by_node ON g.taxonomy = n.taxonomy AND g.node = n.id "
             "WHERE n.taxonomy = ? AND n.lft BETWEEN ? AND ?" + (f" LIMIT {limit + 1}" if limit is not None else "")
         )
-        return [(accession, node, self.genome_sources[source]) for accession, node, source in self._db.execute(sql, (self.id, *span))]
+        return [(accession, node, self._source_label[source]) for accession, node, source in self._db.execute(sql, (self.id, *span))]
 
     # -- search -------------------------------------------------------------
 
@@ -247,14 +270,14 @@ class SqliteStore:
         by_rank = ("AND m.rank = ?", [rank]) if rank else ("", [])
         if span:
             by_rank = (f"{by_rank[0]} AND n.lft BETWEEN ? AND ?", [*by_rank[1], *span])  # (the rank and the subtree restrict the nodes, whatever the classes)
-        by_class = (f"AND m.class IN ({','.join('?' * len(classes))})", list(classes)) if classes else ("AND m.class != 'authority'", [])
+        by_class = (f"AND m.class IN ({','.join('?' * len(classes))})", [self._class_id.get(c, -1) for c in classes]) if classes else ("AND m.class != ?", [self._class_id.get("authority", -1)])
         scope = (f"{by_rank[0]} {by_class[0]}", [*by_rank[1], *by_class[1]])  # what every kind of match looks at
         exact = scope if classes else by_rank  # an exact match looks in all classes unless some are asked for
 
         def take(sql: str | None, *params: Any) -> None:
             """The rows of ``sql`` (:data:`_HIT` columns, in the order of rank), a node by its best name."""
             for row in self._db.execute(sql, params) if sql and len(found) < limit else ():
-                found.setdefault(row[0], Hit(self._rec(row), row[5], row[6]))
+                found.setdefault(row[0], Hit(self._rec(row), row[5], self._class_name[row[6]]))
                 if len(found) >= limit:
                     return
 
@@ -287,7 +310,7 @@ class SqliteStore:
         if rank and self.ranks.get(rank, 0) <= SMALL:
             return names.format("name_by_rank"), "m.rank = ?", [rank]
         if classes and sum(self.name_classes.get(c, 0) for c in classes) <= SMALL:
-            return names.format("name_by_class"), f"m.class IN ({','.join('?' * len(classes))})", list(classes)
+            return names.format("name_by_class"), f"m.class IN ({','.join('?' * len(classes))})", [self._class_id.get(c, -1) for c in classes]
         return None
 
     def _among(self, query: str, small: tuple[str, str, list], scope: tuple[str, list], exact: tuple[str, list], match: str) -> tuple:
@@ -304,7 +327,7 @@ class SqliteStore:
         case = " ".join(f"WHEN {cond} {scoped[0]} THEN {i}" for i, (cond, _, scoped) in enumerate(kinds))
         params = [p for _, ps, scoped in kinds for p in (*ps, *scoped[1])]
         select = _SELECT.replace("m.class", f"m.class, m.id AS nid, CASE {case} END AS kind", 1)
-        return f"SELECT * FROM ({select} FROM {source} WHERE n.taxonomy = ? AND m.taxonomy = ? AND {driver}) WHERE kind IS NOT NULL ORDER BY kind, nid", *params, self.id, self.id, *driver_params
+        return f"SELECT * FROM ({select} FROM {source} {_OWN} WHERE n.taxonomy = ? AND m.taxonomy = ? AND {driver}) WHERE kind IS NOT NULL ORDER BY kind, nid", *params, self.id, self.id, *driver_params
 
     def _via(self, text: str, condition: str, params: list, scope: tuple[str, list]) -> tuple:
         """``(sql, params)``: the names that have all the words of ``text`` (the last only started, when ``text`` does not end
@@ -393,9 +416,9 @@ class SqliteStore:
         for joiner in (" AND ", " OR "):  # all words first; if that finds nothing, any of them
             expression = joiner.join(f"({_phrases(group)})" for group in groups)
             sql = (
-                "SELECT n.id, n.parent, n.rank, n.name, n.attrs, m.name, m.class, m.lc "
+                "SELECT n.id, n.parent, n.rank, o.name, n.attrs, m.name, m.class, m.lc "
                 f"FROM (SELECT rowid FROM ft{t} WHERE ft{t} MATCH ?) f JOIN name m ON m.id = f.rowid "
-                f"JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node WHERE 1 {scope[0]} ORDER BY abs(length(m.lc) - ?) LIMIT ?"
+                f"JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node {_OWN} WHERE 1 {scope[0]} ORDER BY abs(length(m.lc) - ?) LIMIT ?"
             )
             rows = self._db.execute(sql, [expression, *scope[1], len(text), FUZZY_CANDIDATES]).fetchall()
             if rows or len(groups) == 1:
@@ -409,7 +432,7 @@ class SqliteStore:
                 difflib.SequenceMatcher(None, ordered, " ".join(sorted(re.findall(r"[^\W_]+", lc)))).ratio(),
             )
             if score >= FUZZY_CUTOFF and score > scored.get(row[0], (0, None))[0]:
-                scored[row[0]] = (score, Hit(self._rec(row), row[5], row[6]))
+                scored[row[0]] = (score, Hit(self._rec(row), row[5], self._class_name[row[6]]))
         return [hit for _, hit in sorted(scored.values(), key=lambda s: -s[0])][:limit]
 
     # -- export -------------------------------------------------------------
@@ -419,10 +442,10 @@ class SqliteStore:
             yield from self._db.execute(sql, (self.id,))
 
         return Rows(
-            (self._rec(r) for r in query("SELECT id, parent, rank, name, attrs FROM node WHERE taxonomy = ?")),
-            query("SELECT node, name, class FROM name WHERE taxonomy = ? AND class != 'name' ORDER BY id"),
+            (self._rec(r) for r in query("SELECT n.id, n.parent, n.rank, o.name, n.attrs FROM node n LEFT JOIN name o ON o.id = n.name WHERE n.taxonomy = ?")),
+            ((node, name, self._class_name[cls]) for node, name, cls in query(f"SELECT node, name, class FROM name WHERE taxonomy = ? AND class != {self._class_id.get('name', -1)} ORDER BY id")),
             query("SELECT old, new FROM alias WHERE taxonomy = ?"),
-            (GenomeRow(a, n, o, self.genome_sources[s]) for a, n, o, s in query("SELECT accession, node, organism, source FROM genome WHERE taxonomy = ?")),
+            (GenomeRow(a, n, o, self._source_label[s]) for a, n, o, s in query("SELECT accession, node, organism, source FROM genome WHERE taxonomy = ?")),
             self.meta,
         )
 

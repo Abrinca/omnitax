@@ -54,7 +54,7 @@ def test_overlapping_genome_sources_are_all_kept() -> None:
     assemblies = [omnitax.store.GenomeRow("GCF_000005845.2", "562", None, "ncbi-assemblies")]
     with omnitax.loaders.source("ncbi", files=[DATA / "ncbi"], assemblies=assemblies, gtdb_links="232", link_files=links) as (rows, _, _):
         tax = omnitax.Taxonomy.from_rows(rows)
-    assert tax.store.genome_sources == ["ncbi-assemblies", "gtdb:232"]  # in the order they came
+    assert list(tax.store.genome_sources) == ["ncbi-assemblies", "gtdb:232"]  # in the order they came
     assert tax.genome("GCF_000005845.2") is None  # the sources disagree (562 and 83333)
     assert tax.genome("GCF_000005845.2", sources=["ncbi-assemblies", "gtdb:232"]).taxon.id == "562"
     assert tax.genome("GCF_000005845.2", sources="gtdb:232").taxon.id == "83333"

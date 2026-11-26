@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import calendar
+import os
 import tarfile
 from pathlib import Path
 
@@ -14,6 +15,8 @@ from omnitax import Taxonomy, api
 from omnitax.client import Client
 from omnitax.remote import RemoteStore
 from omnitax.server import create_app
+
+os.environ.setdefault("OMNITAX_FOREIGN_KEYS", "1")  # every file the tests write is checked against its declared foreign keys
 
 DATA = Path(__file__).parent / "data"
 

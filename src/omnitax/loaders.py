@@ -126,26 +126,29 @@ def published_md5(url: str) -> str | None:
     return None
 
 
-def _entry(source: str, size: int, sha256: str, verified: str | None = None) -> dict:
-    return {"source": source, "size": size, "sha256": sha256, "verified": verified}
+def _entry(source: str, size: int, sha256: str, verified: str | None = None, path: Path | None = None) -> dict:
+    """What is recorded of a file: where it came from (a URL, or the path of a local file), and for a file of a URL kept in
+    a cache directory also the ``path`` it is at."""
+    return {"source": source, "size": size, "sha256": sha256, "verified": verified, **({"path": str(path.resolve())} if path else {})}
 
 
-def _fetch(url: str, directory: str | Path, progress: Callable | None, record: Record) -> Path:
-    """The file of ``url`` in ``directory`` (a cache: delete the file to refresh it), recorded with its checksums;
-    a download is hashed as it arrives and checked against the published md5, when there is one."""
+def _fetch(url: str, directory: str | Path, progress: Callable | None, record: Record, keep: bool = False) -> Path:
+    """The file of ``url`` in ``directory`` (a cache: delete the file to refresh it), recorded with its checksums under
+    the URL it came from, whether it was downloaded or found in the cache (``keep``: the directory is the user's, so its
+    path is recorded too); a download is hashed as it arrives and checked against the published md5, when there is one."""
     from ._download import DownloadError, download, hash_file
 
     destination = Path(directory) / url.rsplit("/", 1)[1]
     if destination.exists():
         size, sha, _ = hash_file(destination)
-        record(_entry(url, size, sha))
+        record(_entry(url, size, sha, path=destination if keep else None))
         return destination
     got = download(url, destination, progress)
     published = published_md5(url)
     if published and published != got.md5:
         destination.unlink()
         raise DownloadError(f"{url}: its md5 is {got.md5}, the published one {published}")
-    record(_entry(url, got.size, got.sha256, "md5" if published else None))
+    record(_entry(url, got.size, got.sha256, "md5" if published else None, destination if keep else None))
     return destination
 
 
@@ -180,7 +183,7 @@ def _stream_lines(url: str, record: Record) -> Iterator[str]:
 
 
 def _download_all(urls: Sequence[str], cache_dir: str | Path | None, progress: Callable | None, tmp: str, record: Record) -> list[Path]:
-    return [_fetch(url, cache_dir or tmp, progress, record) for url in urls]
+    return [_fetch(url, cache_dir or tmp, progress, record, keep=bool(cache_dir)) for url in urls]
 
 
 # -- NCBI -------------------------------------------------------------------
@@ -255,7 +258,7 @@ def ncbi_assemblies(cache_dir: str | Path | None = None, record: Record = lambda
     organism name)``, source ``ncbi-assemblies``.  NCBI keeps no older versions of these files: what was built can
     only be told by the checksums that ``record`` gets (see ``Taxonomy.provenance``), not rebuilt."""
     for url in NCBI_ASSEMBLIES:
-        lines = Files([_fetch(url, cache_dir, None, record)]).lines(url.rsplit("/", 1)[1]) if cache_dir else _stream_lines(url, record)
+        lines = Files([_fetch(url, cache_dir, None, record, keep=True)]).lines(url.rsplit("/", 1)[1]) if cache_dir else _stream_lines(url, record)
         for line in lines:
             if not line.startswith("#"):
                 fields = line.split("\t", 8)
@@ -463,6 +466,15 @@ def parse_spec(spec: str) -> tuple[str, str | None, dict[str, Any]]:
     return kind, version or None, options
 
 
+def _dump_date(version: str | None, date: str | None) -> str | None:
+    """The version of an NCBI dump is its date; a date asked for must be the dump's, a label is a label."""
+    if version in (None, "current"):
+        return date or version
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", version) and date and date != version:
+        raise ValueError(f"the NCBI dump is of {date}, not {version}")
+    return version
+
+
 @contextmanager
 def source(
     kind: str,
@@ -478,8 +490,9 @@ def source(
     """``(rows, version, provenance)`` of a taxonomy; the rows are streams over files that live
     (when downloaded without ``cache_dir``) until the block ends.  Arguments as in :func:`load`;
     ``link_files`` are local metadata files for ``gtdb_links``.  ``provenance`` is ``{"files": [...]}``, one
-    ``{"source", "size", "sha256", "verified"}`` for each file (the URL or the path; ``verified``: ``"md5"`` when
-    a download matched the checksum its publisher gives).  Streams add theirs when they are read to the end, so
+    ``{"source", "size", "sha256", "verified"}`` for each file of the tree (the URL, or the path of a local file;
+    ``verified``: ``"md5"`` when a download matched the checksum its publisher gives), and under ``"genome_sources"``
+    the files of each source of genome links by label.  Streams add theirs when they are read to the end, so
     the dict is complete once the rows have been consumed."""
     if kind not in SPECS:
         raise ValueError(f"unknown kind {kind!r}; choose from {', '.join(SPECS)}")
@@ -499,22 +512,23 @@ def source(
         urls = spec.urls(version)
         if options.get("representatives"):
             urls += _gtdb_urls(version, metadata=True)
-    provenance: dict = {"files": []}
+    provenance: dict = {"files": [], "genome_sources": {}}
     record = provenance["files"].append
+
+    def sink(label: str) -> Record:  # the files of a source of genome links are its own, not the tree's
+        return provenance["genome_sources"].setdefault(label, {"files": []})["files"].append
+
     genomes = []  # the genomes of an NCBI taxonomy come from rows or from these sources
     if assemblies := options.pop("assemblies", None):
-        genomes.append(ncbi_assemblies(cache_dir, record) if assemblies is True else assemblies)
+        genomes.append(ncbi_assemblies(cache_dir, sink("ncbi-assemblies")) if assemblies is True else assemblies)
     if gtdb_version := options.pop("gtdb_links", None):
-        genomes.append(gtdb_links(gtdb_version, link_files, cache_dir, progress, record))
+        genomes.append(gtdb_links(gtdb_version, link_files, cache_dir, progress, sink(f"gtdb:{gtdb_version}")))
     if genomes:
         options["assemblies"] = chain(*genomes)
     with tempfile.TemporaryDirectory() as tmp:
         bundle = Files(_local(files, record) if files else _download_all(urls, cache_dir, progress, tmp, record))
-        if kind == "ncbi":  # the version of a dump is its date, and a date asked for must be the dump's
-            if version in (None, "current"):
-                version = bundle.date or version
-            elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", version) and bundle.date and bundle.date != version:
-                raise ValueError(f"the NCBI dump is of {bundle.date}, not {version}")
+        if kind == "ncbi":
+            version = _dump_date(version, bundle.date)
         yield spec.parse(bundle, **options), version, provenance
 
 

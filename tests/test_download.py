@@ -205,3 +205,12 @@ def test_local_files_are_recorded_and_dated_too(tarball, site, tmp_path) -> None
     with pytest.raises(ValueError, match="dump is of 2026-11-26, not 2019-01-01"):
         omnitax.load("ncbi", "2019-01-01", files=[tarball])
     assert omnitax.load("ncbi", "mine", files=[tarball]).version == "mine"  # a label is a label
+
+
+def test_a_file_of_a_url_is_recorded_under_its_url_whether_downloaded_or_cached(site, tmp_path) -> None:
+    cache = tmp_path / "cache"
+    first = omnitax.load("ncbi", cache_dir=cache).provenance["files"][0]
+    again = omnitax.load("ncbi", cache_dir=cache).provenance["files"][0]  # found in the cache this time
+    assert first["source"] == again["source"] == loaders.NCBI_TAXDUMP and first["path"] == again["path"] == str((cache / "new_taxdump.tar.gz").resolve())
+    assert first["sha256"] == again["sha256"] and first["verified"] == "md5" and again["verified"] is None  # only a download is checked
+    assert "path" not in omnitax.load("ncbi").provenance["files"][0]  # a download that is not kept has no path

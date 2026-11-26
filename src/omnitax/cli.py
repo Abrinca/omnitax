@@ -12,8 +12,10 @@ import sqlite3
 import sys
 from collections import defaultdict
 from collections.abc import Sequence
+from itertools import chain
 
 from . import STANDARD_RANKS, Taxon, Taxonomy, __version__, api
+from .annotate import BY, COLUMNS
 from .client import ClientError
 from .core import WEIGHTS
 from .paths import check_socket_path, default_socket_path, parse_tcp
@@ -82,6 +84,19 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "translate":
             command.add_argument("--to-source", action="append", metavar="LABEL", help="as --source, for the taxonomy translated into")
         _address_options(command)
+
+    annotate = sub.add_parser("annotate", help="add taxa to the rows of a table", description="Reads a delimited table (FILE or standard input), takes the taxa named by one of its columns, appends columns about them (the lineage, a rank, ...) and writes the table (standard output, or -o).")
+    annotate.add_argument("file", nargs="?", metavar="FILE", help="[default: standard input]")
+    annotate.add_argument("--column", default="1", metavar="NAME|N", help="the column with the taxa: its header name, or its number from 1 [1]")
+    annotate.add_argument("--by", choices=BY, default="id", help="what the column holds: id (merged ids work), name (exact; homonyms are ambiguous), genome (accessions) [id]")
+    annotate.add_argument("--add", default="id,name,rank", metavar="COLUMNS", help=f"columns to append, comma separated: {', '.join(COLUMNS)}, or a rank of the taxonomy such as genus or species [id,name,rank]")
+    annotate.add_argument("--sep", metavar="CHAR", help="the delimiter of the table (also of the output) [a tab if the first line has one, else a comma]; tab spelled \\t works")
+    annotate.add_argument("--no-header", action="store_true", help="the first line is data")
+    annotate.add_argument("--ambiguous", choices=("empty", "first"), default="empty", help="a name of several taxa, or an accession of several genomes: leave empty, or take the best [empty]")
+    annotate.add_argument("--gca-gcf", action="store_true", help="for --by genome: GCA_ and GCF_ accessions of one number are one genome")
+    annotate.add_argument("--source", action="append", metavar="LABEL", help="for --by genome: use only this genome source; repeat for several, best first")
+    annotate.add_argument("-o", "--output", metavar="FILE", help="[default: standard output]")
+    _address_options(annotate)
 
     serve = sub.add_parser("serve", help="serve a taxonomy file over HTTP (needs the 'server' extra)", description="Serve every taxonomy of FILE on a Unix socket (the default, or --socket), on --tcp HOST:PORT, or on both.")
     serve.add_argument("file", nargs="?", metavar="FILE", help="[default: $OMNITAX_DB]")
@@ -159,7 +174,7 @@ def cmd_list(args: argparse.Namespace) -> int:
         return 0
     _row("taxonomy", "nodes", "names", "aliases", "genomes", "genome_sources", "fuzzy", "built", "omnitax", "files")
     for e in entries:
-        sources = ",".join(f"{label}={count}" for label, count in e["genome_sources"].items())
+        sources = ",".join(f"{label}={g['links']}" for label, g in e["genome_sources"].items())
         files = e["provenance"].get("files", ())
         _row(e["label"], e["nodes"], e["names"], e["aliases"], e["genomes"], sources, str(e["fuzzy"]).lower(), e["built"], e["provenance"].get("omnitax"), len(files))
     return 0
@@ -224,6 +239,41 @@ def cmd_genome(args: argparse.Namespace) -> int:
     return 0 if all(isinstance(found.get(q), Genome) for q in args.queries) else 1
 
 
+def cmd_annotate(args: argparse.Namespace) -> int:
+    import csv
+
+    from .annotate import annotate
+
+    _log_to_stderr("info")
+    add = [c.strip() for c in args.add.split(",") if c.strip()]
+    with contextlib.ExitStack() as stack:
+        source = stack.enter_context(open(args.file, newline="")) if args.file and args.file != "-" else sys.stdin
+        out = stack.enter_context(open(args.output, "w", newline="")) if args.output else sys.stdout
+        lines = iter(source)
+        first = next(lines, None)
+        if first is None:
+            return 0
+        sep = args.sep.replace("\\t", "\t") if args.sep else "\t" if "\t" in first else ","
+        rows = csv.reader(chain([first], lines), delimiter=sep)
+        header = None if args.no_header else next(rows)
+        column = _column(args.column, header)
+        tax = stack.enter_context(_connect(args))
+        writer = csv.writer(out, delimiter=sep, lineterminator="\n")
+        if header is not None:
+            writer.writerow([*header, *add])
+        writer.writerows(annotate(tax, rows, column, args.by, add, ambiguous=args.ambiguous, sources=args.source, gca_gcf=args.gca_gcf))
+    return 0
+
+
+def _column(spec: str, header: list[str] | None) -> int:
+    """The index of the column ``spec`` names: a header name, else a number from 1."""
+    if header is not None and spec in header:
+        return header.index(spec)
+    if spec.isdigit() and int(spec) >= 1:
+        return int(spec) - 1
+    raise ValueError(f"no column {spec!r}" + (f" (the header has {', '.join(header)})" if header else " (without a header give its number from 1)"))
+
+
 def cmd_translate(args: argparse.Namespace) -> int:
     missing = 0
     with _connect(args) as tax, _connect(args, args.to) as other:
@@ -258,7 +308,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    commands = {"build": cmd_build, "list": cmd_list, "lookup": cmd_lookup, "lineage": cmd_lineage, "search": cmd_search, "translate": cmd_translate, "genome": cmd_genome, "serve": cmd_serve}
+    commands = {"build": cmd_build, "list": cmd_list, "lookup": cmd_lookup, "lineage": cmd_lineage, "search": cmd_search, "translate": cmd_translate, "genome": cmd_genome, "annotate": cmd_annotate, "serve": cmd_serve}
     try:
         return int(commands[args.command](args))
     except KeyboardInterrupt:

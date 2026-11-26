@@ -104,6 +104,7 @@ id asked); `meta` is an attribute, not a call:
 | `children(ids)` | `{id: [Rec]}` |
 | `search(text, rank, match, limit, classes, within)` | `[Hit(rec, name, name_class)]`: exact, then (by `match`) prefix, word start, substring or fuzzy; `within`: the id of a node whose subtree is searched |
 | `subtree(id)` | the node and everything below it as `(Rec, is leaf)`, in pre-order, streamed |
+| `by_name(texts)` | `{text: [Hit]}`: the nodes each text names exactly, any class, best first |
 | `names(ids)` | `{id: [(name, class)]}`, the best first |
 | `of_rank(rank)` | every `Rec` of a rank, streamed |
 | `genomes(bases)` | `{versionless accession: [GenomeRow]}`: every stored version, with node and organism |
@@ -138,8 +139,8 @@ cross-taxonomy machinery: one table shape, one join, either direction.
 **Genome sources.**  The links of one taxonomy can come from several sources (NCBI with `ncbi-assemblies`,
 which NCBI keeps current, and `gtdb:232`, a snapshot of release time) and may disagree.  Every link has a
 `source` label (`GenomeRow.source`; the default is `taxonomy`, a loader's own links; `with_genomes(links, source=)`
-labels added ones), the file keeps the labels in the order they were built (`store.genome_sources`; the `genome` table has the
-label's number), and **nothing is dropped at build time**: a source that lists an accession twice is an error, different
+labels added ones), the file keeps the labels in the order they were built (`store.genome_sources`, label to `GenomeSource(links, provenance)`: the `genome_source` table, which `genome.source`
+refers to, with the number of links and the files the links came from), and **nothing is dropped at build time**: a source that lists an accession twice is an error, different
 sources may list it, on different nodes.  `genome(acc, sources=)`, `genomes` and `translate(sources=, other_sources=)`
 take `sources`: a label, a list of labels in order of precedence, or `None` for all.  A lookup in *all*
 sources (`None`) finds the genome when they agree on the node and is *ambiguous* when they disagree: the
@@ -180,7 +181,12 @@ is hashed as its lines are read, and its entry is added when it ends, which is w
 after the rows.  `verified` is `"md5"` for a download that matched the checksum the publisher gives: NCBI's
 `new_taxdump.tar.gz.md5`, the `MD5SUM.txt` of a GTDB release; a mismatch fails the build and the file is not kept.
 NCBI publishes no checksum for the assembly summaries or for the archive dumps (checked: 404), so those are only recorded.
-Stores carry the provenance (`SqliteStore`, `RemoteStore`: `/taxonomies`), copies keep it.
+Stores carry the provenance (`SqliteStore`, `RemoteStore`: `/taxonomies`), copies keep it.  It is split as the data is:
+`Taxonomy.provenance` is that of the **tree** (the taxdump, the GTDB taxonomy files), and every source of genome links keeps the files its links came from
+(`Taxonomy.genome_sources[label].provenance`: the assembly summaries of `ncbi-assemblies`, GTDB's metadata for `gtdb:232`), because they
+are different files at different dates.  The loaders hand `write_taxonomy` one dict, `{"files": [...], "genome_sources": {label: {"files": [...]}}}`, and it
+files each part where it belongs.  A file of a URL is recorded under its URL, downloaded now or found in a `--cache-dir` (then with its `path` too); only
+a local file (`--file`, `files=`) is recorded by its path.
 
 **NCBI versions are dates.**  A dump has no version number, but the files inside `new_taxdump.tar.gz` carry the time they were made
 (all within ten minutes of one day, UTC: the dump of 2026-11-26 has members of 11:31 to 11:40, published at 14:42), so a
@@ -329,12 +335,19 @@ name is fine for a file with one).  Every table is keyed by the taxonomy's row i
 
 | table | content |
 |---|---|
-| `taxonomy` | id, kind, version, provenance (JSON), built, fuzzy, counts, meta (JSON) |
+| `taxonomy` | id, kind, version, provenance (JSON, of the tree), built, fuzzy, counts, meta (JSON), `ranks` (cache) |
 | `attrs` | taxonomy, id, JSON: one row per *distinct* attribute set |
-| `node` | taxonomy, id, parent, rank, name, attrs (an `attrs.id`), `lft`, `rgt` (nested intervals, below) |
-| `name` | taxonomy, node, name, class, normalised name (`lc`), rank of the node: **every** name, in rank order |
+| `node` | taxonomy, id, parent, rank, name (the id of the node's own row in `name`), attrs (an `attrs.id`), `lft`, `rgt` (nested intervals, below) |
+| `name_class` | taxonomy, name, count: the classes of the names (`name`, `synonym`, `authority`, ...) |
+| `name` | taxonomy, node, name, class (a `name_class`), normalised name (`lc`), rank of the node (a cache): **every** name, in rank order |
 | `alias` | taxonomy, old id, new id (NULL: deleted) |
-| `genome` | taxonomy, accession (upper case, no `RS_`/`GB_`), source (number), base (without version), node, organism (optional) |
+| `genome_source` | taxonomy, label, links, provenance (JSON, the files of its links): where genome links come from |
+| `genome` | taxonomy, accession (upper case, no `RS_`/`GB_`), source (a `genome_source`), base (without version), node, organism (optional) |
+
+Every reference is a declared foreign key (deferred: a node refers to its name and a name to its node), enforced when
+`OMNITAX_FOREIGN_KEYS` is set, as the tests do, and a parent that is no node is stored as a root.  A node's name is stored once, as
+its row in `name` (`node.name` is the id): before, the name was in `node` and again in `name`.  `name.rank` and `taxonomy.ranks`
+are caches of the node table that make rank filters cheap.  Details in the [database reference](../reference/database.md).
 
 Deviations from the first sketch: attributes are interned in `attrs` (NCBI's attribute JSON
 would have been 400 MB of 1.1 GB; now it is a few thousand rows), and `name` holds the primary names
@@ -383,6 +396,10 @@ The server has no authentication and no rate limit: those belong to the host app
   uses local files; `custom:NAME` loads a table.  The spec grammar is `loaders.parse_spec`.  Files are parsed as streams straight into the file.
 * `omnitax list`, `lookup`, `lineage`, `search`, `genome`, `translate`: queries against a file, a server or
   the environment default (`-t kind:version` picks the taxonomy), TSV with a header.
+* `omnitax annotate [FILE]`: adds columns of taxa (id, name, rank, lineage, a rank such as genus) to a table, one batch of rows at a time:
+  the batches are `Taxonomy.many`, `Taxonomy.lookup` (the store primitive `by_name`: exact names for many texts at once, as `search(match="exact")`
+  gives them, for one query or one request) and `Taxonomy.genomes`, plus one `ancestors` call for the lineages.  Homonyms (a name of several
+  nodes) and accessions of several versions or sources are ambiguous: empty cells, or the best with `--ambiguous first`; the count of what was not found is logged.
 * `omnitax serve FILE`.
 
 ## Not doing

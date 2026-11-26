@@ -60,6 +60,7 @@ t.closest(ranks=["species", "genus"], formal=True)   # nearest one; formal skips
 t.leaves(), t.descendants()
 t.names                              # [(name, class)]: its own name, then synonyms, common names, ...
 ncbi.many(["562", "12", "nope"])     # one batch; merged ids give the current node, unknown gives None
+ncbi.lookup(["Homo sapiens", "Morus"])   # {name: [Taxon, ...]}: the nodes each name names exactly (Morus: several), one batch
 ncbi.search("escherichia coli", rank="species", match="fuzzy", limit=5)
 ncbi.search("e. coli", within="2")                   # only below a node (Bacteria): an id or a Taxon
 ncbi.search("sapiens", classes=["name", "common name"], details=True)   # [Match(taxon, name, name_class)]
@@ -184,7 +185,8 @@ The links of a taxonomy can come from several sources, each with a label: `ncbi-
 
 ```python
 ncbi = omnitax.open("taxonomies.sqlite", "ncbi")      # built with ncbi+assemblies+gtdb:232
-ncbi.store.genome_sources                              # ["ncbi-assemblies", "gtdb:232"], in the order they were built
+ncbi.genome_sources                                    # {"ncbi-assemblies": GenomeSource(links, provenance), "gtdb:232": ...}, in the order they were built
+ncbi.genome_sources["gtdb:232"].provenance["files"]    # the files its links came from; ncbi.provenance is the tree's
 ncbi.genome("GCF_000005845.2")                         # the sources agree: the Genome (its .source is the first)
 ncbi.genome("GCF_000005845.2")                         # they disagree: None; genomes() lists the candidates with their sources
 ncbi.genomes(["GCF_000005845.2"])["GCF_000005845.2"]   # [GenomeRow(accession, node, organism, source), ...]
@@ -246,6 +248,22 @@ def place(gtdb_taxon, ncbi, gtdb):
             return hit
     return None
 ```
+
+## Annotating a table
+
+`omnitax.annotate.annotate(tax, rows, column, by, add)` appends columns about taxa to rows (lists of strings), a batch at a time (so a server is asked once per batch),
+as [`omnitax annotate`](../commands/annotate.md) does for a file:
+
+```python
+from omnitax.annotate import annotate
+
+rows = [["sample1", "562"], ["sample2", "9606"]]
+for row in annotate(ncbi, rows, column=1, by="id", add=("name", "genus", "lineage_string")):
+    print(row)      # ['sample1', '562', 'Escherichia coli', 'Escherichia', 'd__Bacteria;p__;...;s__Escherichia coli']
+```
+
+`by` is `"id"`, `"name"` (exact, as `lookup`) or `"genome"` (accessions, with `sources=` and `gca_gcf=`); a value that names nothing, or
+several taxa (`ambiguous="empty"`, or `"first"` for the best), gives empty cells and the count is logged when the rows are used up.
 
 ## Copies and exports
 

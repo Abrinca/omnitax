@@ -461,7 +461,7 @@ def tgt(backend):
 
 
 def test_sources_that_agree_give_one_genome_and_that_disagree_are_ambiguous(multi) -> None:
-    assert multi.store.genome_sources == ["A", "B"]  # in the order they were built
+    assert list(multi.store.genome_sources) == ["A", "B"]  # in the order they were built
     found = multi.genome("GCF_000000001.1")
     assert (found.taxon.id, found.source) == ("X", "A")  # they agree: the first is reported
     assert (at(multi, "GCF_000000003.1"), at(multi, "GCF_000000004.1")) == ("X", "Z")  # one source has it

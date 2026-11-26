@@ -179,6 +179,10 @@ def _search(store: SqliteStore, body: dict[str, Any]) -> Any:
     return {"hits": [[*to_wire(hit.rec), hit.name, hit.name_class] for hit in hits]}
 
 
+def _by_name(store: SqliteStore, body: dict[str, Any]) -> Any:
+    return {"hits": {t: [[*to_wire(h.rec), h.name, h.name_class] for h in hits] for t, hits in store.by_name(_strings(body, "texts")).items()}}
+
+
 def _genomes(store: SqliteStore, body: dict[str, Any]) -> Any:
     return {"genomes": store.genomes(_strings(body, "bases"))}
 
@@ -258,6 +262,7 @@ def taxonomy_routes(catalog: Catalog) -> list[Route]:
         post("children", _children),
         post("names", _names),
         post("search", _search),
+        post("by_name", _by_name),
         post("genomes", _genomes),
         post("genomes_under", _genomes_under),
     ]
@@ -276,7 +281,7 @@ def _json_http_error(request: Request, error: Exception) -> JSONResponse:
 ENDPOINTS = [
     "/health",
     "/taxonomies",
-    "/{taxonomy}/{nodes,ancestors,children,names,search,genomes,genomes_under}",
+    "/{taxonomy}/{nodes,ancestors,children,names,search,by_name,genomes,genomes_under}",
     "/{taxonomy}/{meta,rank/RANK,subtree?id=ID,rows/{nodes,names,aliases,genomes}}",
 ]
 

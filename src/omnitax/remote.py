@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from .client import Client
 from .sqlite import pick
-from .store import API_VERSION, GenomeRow, Hit, Rec, Rows, from_wire
+from .store import API_VERSION, GenomeRow, GenomeSource, Hit, Rec, Rows, from_wire
 
 
 class RemoteStore:
@@ -24,7 +24,7 @@ class RemoteStore:
         self.max_batch: int = answer["max_batch"]
         entry = pick(answer["taxonomies"], taxonomy, "on the server")
         self.kind, self.version, self.provenance, self.label = entry["kind"], entry["version"], entry["provenance"], entry["label"]
-        self.genome_sources: list[str] = list(entry["genome_sources"])
+        self.genome_sources = {label: GenomeSource(g["links"], g["provenance"]) for label, g in entry["genome_sources"].items()}
         self.ranks: dict[str, int] = entry["ranks"]
         self.name_classes: dict[str, int] = entry["name_classes"]
         self._path = quote(self.label, safe="")  # a colon would read as a URL scheme
@@ -63,6 +63,9 @@ class RemoteStore:
         body = {"text": text, "rank": rank, "match": match, "limit": limit, "classes": classes and list(classes), "within": within}
         answer = self.client.post(f"{self._path}/search", body)
         return [Hit(from_wire(w), w[5], w[6]) for w in answer["hits"]]
+
+    def by_name(self, texts: Sequence[str]) -> dict[str, list[Hit]]:
+        return {t: [Hit(from_wire(w), w[5], w[6]) for w in ws] for a in self._post("by_name", "texts", texts) for t, ws in a["hits"].items()}
 
     def of_rank(self, rank: str) -> Iterator[Rec]:
         return (from_wire(w) for w in self.client.lines(f"{self._path}/rank/{quote(rank, safe='')}"))

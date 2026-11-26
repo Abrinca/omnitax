@@ -13,6 +13,7 @@ from conftest import DATA, gtdb_links, load_gtdb
 import omnitax
 from omnitax import Taxonomy
 from omnitax.dbwrite import write_taxonomy
+from omnitax.store import name_pref
 
 
 def test_save_and_open_several_taxonomies(ncbi_file: Path) -> None:
@@ -100,6 +101,19 @@ def test_other_files_are_refused(tmp_path: Path) -> None:
         omnitax.open(tmp_path / "missing.sqlite")
 
 
+def test_every_foreign_key_holds_and_the_names_are_in_the_order_of_their_rank(ncbi_file: Path) -> None:
+    with sqlite3.connect(ncbi_file) as db:
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []  # the keys are declared (and checked at every write of the tests)
+        for (tid,) in db.execute("SELECT id FROM taxonomy").fetchall():
+            names = db.execute("SELECT m.id, m.lc, c.name, m.rank, m.node FROM name m JOIN name_class c ON c.id = m.class WHERE m.taxonomy = ? ORDER BY m.id", (tid,)).fetchall()
+            keys = [(name_pref(lc, cls, rank), lc, node) for _, lc, cls, rank, node in names]
+            assert keys == sorted(keys), "the ids of the names of a taxonomy are their ranking order (name_pref, lc, node)"
+            first, last = db.execute("SELECT name_from, name_to FROM taxonomy WHERE id = ?", (tid,)).fetchone()
+            assert (names[0][0], names[-1][0]) == (first, last) if names else first is None
+            own = db.execute("SELECT count(*) FROM node n JOIN name m ON m.id = n.name JOIN name_class c ON c.id = m.class WHERE n.taxonomy = ? AND (c.name != 'name' OR m.node != n.id)", (tid,)).fetchone()[0]
+            assert own == 0  # a node's name is its own name row
+
+
 def test_no_fuzzy_index(tmp_path: Path) -> None:
     path = tmp_path / "t.sqlite"
     omnitax.load("ncbi", files=[DATA / "ncbi"]).save(path, fuzzy=False)
@@ -154,7 +168,7 @@ def test_building_logs_the_sources_and_warns_about_disagreements(tmp_path: Path,
     rows = ncbi.store.rows()._replace(genomes=[("GCF_1.1", "562", None, "a"), ("GCF_2.1", "561", None, "a"), ("GCF_1.1", "564", None, "b"), ("GCF_2.1", "561", None, "b")])
     with caplog.at_level(logging.DEBUG, logger="omnitax"):
         entry = write_taxonomy(tmp_path / "t.sqlite", rows, "ncbi", "x")
-    assert entry["genome_sources"] == {"a": 2, "b": 2} and entry["genomes"] == 4
+    assert {k: g["links"] for k, g in entry["genome_sources"].items()} == {"a": 2, "b": 2} and entry["genomes"] == 4
     messages = [(r.levelname, r.getMessage()) for r in caplog.records]
     assert ("INFO", "genomes from a: 2") in messages and ("INFO", "genomes from b: 2") in messages
     assert ("WARNING", "the sources disagree on the node of 1 genomes (the first source wins in translations)") in messages
