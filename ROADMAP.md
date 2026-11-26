@@ -9,14 +9,21 @@ here under "Decided against" so they are not re-proposed.
 - **Final review round**: technical review and refactor are done (see the changelog); left: prune unnecessary tests → docs correctness check
   (every page against the code; remove claims about unsupported taxonomies, e.g. in `docs/guides/python-api.md`; credit get-tax-info next to
   sylphd and multitax).
-- **Windows**: CPython has no `socket.AF_UNIX` on Windows, so `serve
-  --socket` / `connect(socket=)` cannot work there. `serve --tcp
-  127.0.0.1:PORT` + `connect(url=...)` already work. To do: make the default
-  address fall back to TCP on localhost when Unix sockets are unavailable,
-  document "on Windows use a file or TCP on 127.0.0.1" (optionally a token
-  via `headers=`), and add a Windows CI job once CI exists. Untested on
-  Windows so far.
-- **CI/CD, tags, PyPI** – on hold until the owner says so.
+- **Real-data test subsets**: a script that cuts small, consistent subsets of
+  the real sources (NCBI with merged/deleted/reused ids, assembly summaries,
+  GTDB taxonomy + metadata, SILVA, Greengenes2, OTT, an ICTV dump slice),
+  committed under `tests/data/real/` with provenance and licences, covering
+  the cases met so far (Escherichia, Pseudomonas, Arenimonas,
+  Ruminococcoides, Thiolapillus, Aenigmatarchaeales, Patescibacteria,
+  placeholder species, Morus homonym, a few eukaryotes and viruses).
+  Re-running the script detects upstream format changes.
+- **NCBI facts out of core**: `UNINFORMATIVE` becomes taxonomy metadata written
+  by the NCBI loader (`meta["uninformative"]`), declarable by other loaders
+  and overlays.
+- **CI/CD, tags, PyPI** – on hold until the owner says so. When it comes: one
+  fast job, Linux only, one Python version, no network tests.
+
+**Platform scope: Linux only until omnitax is near-complete.**
 - **sylphd switch** – sylphd pins omnitax by path today (expected commit in
   a comment); becomes a real pin once omnitax is on GitHub/PyPI.
 
@@ -70,6 +77,15 @@ here under "Decided against" so they are not re-proposed.
   sequences that are not whole assemblies (nt, single GenBank records,
   Kraken `seqid2taxid`). Loading everything (billions of rows) is out of
   scope.
+
+## Later: other platforms
+
+- **Windows** (deferred, Linux first): CPython has no `socket.AF_UNIX` on
+  Windows, so `serve --socket` / `connect(socket=)` cannot work there; `serve
+  --tcp 127.0.0.1:PORT` + `connect(url=...)` already work. To do: default
+  address falls back to TCP on localhost when Unix sockets are unavailable,
+  docs ("on Windows use a file or TCP on 127.0.0.1", optionally a token via
+  `headers=`), a Windows CI job. Also macOS and non-x86 architectures.
 
 ## Small features
 
