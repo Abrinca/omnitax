@@ -22,7 +22,9 @@ API_VERSION = 1
 MAX_ALIAS_HOPS = 100
 MAX_DEPTH = 10_000
 
-STANDARD_RANKS = ("domain", "phylum", "class", "order", "family", "genus", "species")
+#: GTDB's seven ranks, domain ... species.  They also define the ``d__...;s__`` format of ``lineage_string()``.  This is not a universal ladder
+#: (there is no kingdom: eukaryotes have one, and NCBI's prokaryotes since 2024): every function that needs ranks takes ``ranks=`` for another.
+GTDB_RANKS = ("domain", "phylum", "class", "order", "family", "genus", "species")
 
 #: How ``search`` compares: each mode finds what the one before finds, then more.
 MATCHES = ("exact", "prefix", "substring", "fuzzy")
@@ -111,7 +113,7 @@ def name_pref(lc: str, name_class: str, rank: str) -> int:
     """How good a name is, whatever the query (smaller is better): the class (:data:`CLASS_RANK`: a node's own
     name, then synonyms and common names, then ``includes`` and the like), then whether the node has a standard
     rank, then the length.  The stores sort a match by this, then by ``lc``, the node id and the order of the names."""
-    return name_pref_of(lc, name_class) + (rank not in STANDARD_RANKS) * NONSTANDARD
+    return name_pref_of(lc, name_class) + (rank not in GTDB_RANKS) * NONSTANDARD
 
 
 def name_pref_of(lc: str, name_class: str) -> int:

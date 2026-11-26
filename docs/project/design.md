@@ -53,7 +53,7 @@ omnitax.taxonomies("taxonomy.sqlite")                    # what a file holds
 t = tax["562"]                 # Taxon; KeyError when unknown; tax.get() → None
 t.name, t.rank, t.parent, t.children, t.attrs   # attrs: taxonomy-specific (NCBI genetic codes, specified_species, …)
 t.lineage()                    # root … t, as Taxa
-t.lineage(ranks=omnitax.STANDARD_RANKS)   # fixed slots, None where missing
+t.lineage(ranks=omnitax.GTDB_RANKS)   # fixed slots, None where missing
 t.lineage(root="2")            # cut at an ancestor
 t.at("genus")                  # ancestor-or-self at a rank, or None
 t.closest(ranks=…, formal=True)            # nearest ancestor-or-self with one of the ranks
@@ -228,7 +228,7 @@ the number of genomes behind it):
   `ValueError`.
 * Ties are broken the same way everywhere, so the input order never matters: the deeper node, then
   (for `threshold`) the heavier, then the smaller id.
-* `min_informative=f` (**0.2 by default**; `None`: off; `top=` has none and ignores it): **abstention**.  Votes on informal species are lifted to their nearest
+* `min_informative=f` (**0.2 by default**; `False`: off; `top=` has none and ignores it): **abstention**.  Votes on informal species are lifted to their nearest
   formal ancestor (with `ranks`, to the nearest ancestor of one of them), and when a node X is judged the votes whose node is a *proper
   ancestor* of X are not in X's total (they say nothing below their node); votes in other branches still count against, and the weight
   left must be at least `f` of all the weight (the guard against one informative vote among many placeholders).
@@ -237,6 +237,12 @@ the number of genomes behind it):
   abstention (it is a different rule: a fixed share of the heaviest votes), so `top=` forces it off instead of raising now that the default is on; `lca` is plain.  A `Placement` has the
   `support`, the informative `total` and the `abstained` weight.  The benchmark (below) picked the guard and the default, and shows precision and recall per rank.
   `threshold` stays 0.9 (naming, precision first); for placing novel genomes 0.8 is the recommended value (benchmark README).
+* **Defaults per conversion.**  `translate` reads `threshold` and `min_informative` from `core.DEFAULTS[(source kind, target kind)]`, falling back to `core.FALLBACK`
+  (`consensus` always uses the fallback); the signature defaults are `None` (= from the table; `min_informative=False` is off).  Only measured conversions are entered, each
+  with the benchmark that measured it: today `("gtdb", "ncbi")` = 0.9 / 0.2, measured on GTDB 232 → NCBI 2026-11 (bacteria and archaea, leave-one-species-out and
+  leave-one-genome-out; [benchmarks/](https://github.com/Abrinca/omnitax/tree/main/benchmarks)).  NCBI → GTDB and GTDB release → release were not measured and use the fallback, which has the same values.
+  `Taxonomy.defaults_for(other)` shows what applies, with `measured`.  Translation needs keys that both taxonomies share (today genome accessions: NCBI assemblies, GTDB),
+  so SILVA, Greengenes and OTT cannot be translated yet.
 * `exclude`: subtrees whose members do not vote (for NCBI: *unclassified
   sequences*, *other sequences*, *environmental samples*;
   `tax.uninformative`).
@@ -271,10 +277,11 @@ resolution collapses.  0.9 is the elbow, hence the default.
   Genomes sit on the node they are attached to, which is a leaf in GTDB and mostly in NCBI.
   Genomes whose target node falls under `exclude` are dropped before the weights are split, so a leaf's
   vote is shared only among its voting genomes, and a leaf left with none contributes nothing.
-* `cap=False` (default) or `True`: never answer finer than the source, compared on `STANDARD_RANKS`
-  (a non-standard source counts as its nearest standard ancestor; a finer result is lifted to the nearest
-  ancestor whose own rank is standard and at most the source's; with no standard rank in either lineage
-  nothing is capped).  multitax's translation is `weight="genome", cap=True` with `top=`.
+* `cap=False` (default), `True` or a ladder of ranks (coarse to fine): never answer finer than the source, compared on `GTDB_RANKS` for `True` or on the
+  given ladder (a source off the ladder counts as its nearest ancestor on it; a finer result is lifted to the nearest
+  ancestor whose own rank is on the ladder and at most the source's; with no ladder rank in either lineage
+  nothing is capped).  `GTDB_RANKS` is GTDB's seven ranks, which also fix `lineage_string`'s `d__...;s__` format; it is not a universal ladder (no kingdom),
+  and everything that needs ranks takes `ranks=`; the abstention lift uses the `ranks` it is given, not `GTDB_RANKS`.  multitax's translation is `weight="genome", cap=True` with `top=`.
 
 `consensus` has neither (its weights are the caller's, and it has no source node).  In the benchmark leaf
 weighting is a small gain (leave-one-species-out at 0.9: precision 90.8 → 91.6 %, yield 2.13 → 2.09) and

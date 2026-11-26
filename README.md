@@ -24,7 +24,7 @@ tax = omnitax.open("taxonomies.sqlite", "ncbi")             # a file (omnitax bu
 tax = omnitax.connect(url="https://...", taxonomy="ncbi")   # a server (omnitax serve)
 
 t = tax["562"]
-t.lineage(ranks=omnitax.STANDARD_RANKS)      # domain ... species, None where missing
+t.lineage(ranks=omnitax.GTDB_RANKS)      # domain ... species, None where missing
 t.closest(["species", "genus"], formal=True) # skips informal species such as "Escherichia sp. X"
 tax.consensus({"562": 6, "564": 4}, threshold=0.5, exclude=tax.uninformative)
 tax.translate("562", omnitax.open("taxonomies.sqlite", "gtdb:232"))   # through shared genomes

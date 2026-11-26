@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import omnitax
-from omnitax import STANDARD_RANKS, Taxonomy
+from omnitax import GTDB_RANKS, Taxonomy
 
 DATA = Path(__file__).parent / "data"
 
@@ -49,9 +49,9 @@ def test_lookup_and_aliases(ncbi) -> None:
 def test_lineage_and_rank_slots(ncbi) -> None:
     coli = ncbi[562]
     assert [t.id for t in coli.lineage()] == ["1", "2", "561", "562"]
-    slots = coli.lineage(ranks=STANDARD_RANKS)
+    slots = coli.lineage(ranks=GTDB_RANKS)
     assert [t and t.id for t in slots] == ["2", None, None, None, None, "561", "562"]
-    assert ncbi[83333].lineage(STANDARD_RANKS)[-1].id == "562"  # a strain sits in its species slot
+    assert ncbi[83333].lineage(GTDB_RANKS)[-1].id == "562"  # a strain sits in its species slot
     assert coli.at("genus").id == "561" and coli.at("class") is None and coli.at("species") == coli
 
 
@@ -255,10 +255,10 @@ def test_consensus_exclude_and_unknown(tree, ncbi) -> None:
 
 def test_consensus_lifts_to_ranks_and_formal(ncbi) -> None:
     assert ncbi.consensus([83333, 83333, 562], 0.5).id == "83333"
-    assert ncbi.consensus([83333], ranks=STANDARD_RANKS).id == "562"
+    assert ncbi.consensus([83333], ranks=GTDB_RANKS).id == "562"
     assert ncbi.consensus([999], ranks=["species", "genus"], formal=True).id == "561"
     assert ncbi.consensus([999], formal=True).id == "561"
-    assert ncbi.consensus([2242, 9606], ranks=STANDARD_RANKS) is None  # only the root in common
+    assert ncbi.consensus([2242, 9606], ranks=GTDB_RANKS) is None  # only the root in common
 
 
 # -- translation --------------------------------------------------------------
@@ -267,20 +267,20 @@ def test_consensus_lifts_to_ranks_and_formal(ncbi) -> None:
 def test_translate_both_directions(ncbi_linked, gtdb) -> None:
     ncbi = ncbi_linked
     # GTDB -> NCBI: the genomes of the GTDB node sit at NCBI nodes 83333 (strain), 562, 564, 561
-    assert gtdb.translate("s__Escherichia coli", ncbi, min_informative=None).id == "562"  # plain voting: 562 holds 3 of 4 genomes below it
+    assert gtdb.translate("s__Escherichia coli", ncbi, min_informative=False).id == "562"  # plain voting: 562 holds 3 of 4 genomes below it
     assert gtdb.translate("s__Escherichia coli", ncbi).id == "83333"  # abstention (the default): the votes on 562 say nothing below it
-    assert gtdb.translate("g__Escherichia", ncbi, min_informative=None).id == "561"  # 562 holds 2 of 4: not more than half
-    assert gtdb.translate("g__Escherichia", ncbi, weight="genome", threshold=0.4, min_informative=None).id == "562"
+    assert gtdb.translate("g__Escherichia", ncbi, min_informative=False).id == "561"  # 562 holds 2 of 4: not more than half
+    assert gtdb.translate("g__Escherichia", ncbi, weight="genome", threshold=0.4, min_informative=False).id == "562"
     # NCBI -> GTDB: the genomes below the NCBI node, at GTDB species coli (2), fergusonii, and the genus
-    assert ncbi.translate(562, gtdb, min_informative=None).id == "s__Escherichia coli"
-    assert ncbi.translate(83333, gtdb, min_informative=None).id == "s__Escherichia coli"
-    assert ncbi.translate(561, gtdb, min_informative=None).id == "g__Escherichia"
-    assert ncbi.translate(561, gtdb, threshold=0.4, min_informative=None).id == "s__Escherichia coli"
-    assert ncbi.translate(561, gtdb, top=0.5, min_informative=None).id == "s__Escherichia coli"
-    assert ncbi.translate(561, gtdb, top=0.99, min_informative=None).id == "g__Escherichia"
-    assert ncbi.translate(2242, gtdb, min_informative=None).id == "s__Halobacterium salinarum"
-    assert ncbi.translate(9606, gtdb, min_informative=None) is None  # no genomes
-    assert ncbi.translate(564, gtdb, ranks=["genus"], min_informative=None).id == "g__Escherichia"  # options go to consensus
+    assert ncbi.translate(562, gtdb, min_informative=False).id == "s__Escherichia coli"
+    assert ncbi.translate(83333, gtdb, min_informative=False).id == "s__Escherichia coli"
+    assert ncbi.translate(561, gtdb, min_informative=False).id == "g__Escherichia"
+    assert ncbi.translate(561, gtdb, threshold=0.4, min_informative=False).id == "s__Escherichia coli"
+    assert ncbi.translate(561, gtdb, top=0.5, min_informative=False).id == "s__Escherichia coli"
+    assert ncbi.translate(561, gtdb, top=0.99, min_informative=False).id == "g__Escherichia"
+    assert ncbi.translate(2242, gtdb, min_informative=False).id == "s__Halobacterium salinarum"
+    assert ncbi.translate(9606, gtdb, min_informative=False) is None  # no genomes
+    assert ncbi.translate(564, gtdb, ranks=["genus"], min_informative=False).id == "g__Escherichia"  # options go to consensus
     with pytest.raises(KeyError):
         ncbi.translate("nope", gtdb)
 
@@ -549,7 +549,7 @@ def test_write_columns(tree, ncbi, tmp_path: Path) -> None:
     assert row["a1"][1:] == ["root|A|a1", "root|Alpha|Alpha one", "no rank|genus|species", "a1", ""]
     assert row["A"][4:] == ["a1|a2", "a1|a2"] and row["root"][5].split("|") == ["A", "B", "U"]
 
-    ncbi.write(str(out), ["id", "name", "lineage"], ranks=STANDARD_RANKS)  # only nodes of these ranks, one slot per rank
+    ncbi.write(str(out), ["id", "name", "lineage"], ranks=GTDB_RANKS)  # only nodes of these ranks, one slot per rank
     rows = [line.split("\t") for line in out.read_text().splitlines()]
     assert {r[0] for r in rows} == {"2", "561", "562", "564", "999", "2157", "2242", "2759", "9605", "9606"}
     assert dict((r[0], r[2]) for r in rows)["562"] == "2|||||561|562"
@@ -630,7 +630,7 @@ def test_of_rank(ncbi, gtdb) -> None:
 def test_lineage_can_start_at_an_ancestor(ncbi) -> None:
     coli = ncbi[562]
     assert [t.id for t in coli.lineage(root="2")] == ["2", "561", "562"] and [t.id for t in coli.lineage(root=ncbi[562])] == ["562"]
-    assert [t and t.id for t in coli.lineage(ranks=STANDARD_RANKS, root=561)] == [None] * 5 + ["561", "562"]
+    assert [t and t.id for t in coli.lineage(ranks=GTDB_RANKS, root=561)] == [None] * 5 + ["561", "562"]
     assert coli.lineage(root="9606") == [] and coli.lineage(ranks=["genus"], root="9606") == [None]  # not an ancestor
 
 
@@ -827,21 +827,21 @@ def abdst(backend):
 
 
 def test_without_abstention_placeholders_vote_against_the_lower_ranks(absrc, abdst) -> None:
-    kw = {"ranks": STANDARD_RANKS, "min_informative": None}  # None: plain voting
+    kw = {"ranks": GTDB_RANKS, "min_informative": False}  # False: plain voting
     assert absrc.translate("Sg1", abdst, **kw).id == "XF"  # 3 of 10 are in the genus
     assert absrc.translate("Sg2", abdst, **kw).id == "CC"  # the family has 6 of 8, the class all
     assert absrc.translate("So", abdst, **kw).id == "D2"  # 6 of 10 under the phylum
 
 
 def test_abstention_is_the_default_and_top_has_none(absrc, abdst) -> None:
-    kw = {"ranks": STANDARD_RANKS}
+    kw = {"ranks": GTDB_RANKS}
     assert absrc.translate("Sg1", abdst, **kw).id == "AG" and absrc.translate("Sg1", abdst, **kw).id == absrc.translate("Sg1", abdst, min_informative=0.2, **kw).id
-    assert absrc.translate("Sg1", abdst, top=0.9, **kw).id == absrc.translate("Sg1", abdst, top=0.9, min_informative=None, **kw).id  # top= has no abstention, and no error either
+    assert absrc.translate("Sg1", abdst, top=0.9, **kw).id == absrc.translate("Sg1", abdst, top=0.9, min_informative=False, **kw).id  # top= has no abstention, and no error either
     assert abdst.lca(["A1", "PX1"]).id == "XF"  # the LCA is plain
 
 
 def test_votes_above_a_node_abstain_there_and_the_guard_keeps_thin_evidence_out(absrc, abdst) -> None:
-    kw = {"ranks": STANDARD_RANKS}
+    kw = {"ranks": GTDB_RANKS}
     assert absrc.translate("Sg1", abdst, min_informative=0.2, **kw).id == "AG"  # g__Arenimonas: the 7 placeholders say nothing below the family
     assert absrc.translate("Sg1", abdst, min_informative=0.3, **kw).id == "AG" and absrc.translate("Sg1", abdst, min_informative=0.31, **kw).id == "XF"  # 3 of 10 informative
     assert absrc.translate("Sg2", abdst, min_informative=0.2, **kw).id == "RG"  # g__Ruminococcoides, not the class
@@ -856,7 +856,7 @@ def test_a_vote_in_another_branch_still_counts_against(abdst) -> None:
     assert abdst.consensus(votes, 0.9, min_informative=0.0).id == "XF"  # 8 of 10 is not 0.9
     thin = {"A1": 1, "A2": 1, "PX1": 98}
     assert abdst.consensus(thin, 0.9, min_informative=0.0).id == "AG" and abdst.consensus(thin, 0.9, min_informative=0.05).id == "XF"
-    assert abdst.consensus(thin, 0.9, formal=True, min_informative=None).id == "XF"  # plain voting: the placeholder (98 of 100) is the answer, lifted by formal
+    assert abdst.consensus(thin, 0.9, formal=True, min_informative=False).id == "XF"  # plain voting: the placeholder (98 of 100) is the answer, lifted by formal
     assert abdst.consensus(thin, 0.9).id == "XF"  # abstention is the default (0.2): 2 of 100 are informative at the genus
 
 
@@ -864,9 +864,37 @@ def test_abstention_details_and_options(absrc, abdst) -> None:
     placement = absrc.translate("Sg1", abdst, min_informative=0.2, details=True)
     assert placement.taxon.id == "AG" and (placement.support, placement.total, placement.abstained) == (3, 3, 7) and placement.share == 1
     assert sum(w for _, w in placement.votes) == 10 and {t.id for t, _ in placement.votes} == {"A1", "A2", "A3", "XF"}  # informal votes are lifted to the family
-    plain = absrc.translate("Sg1", abdst, min_informative=None, details=True)
+    plain = absrc.translate("Sg1", abdst, min_informative=False, details=True)
     assert plain.taxon.id == "XF" and plain.abstained == 0 and plain.total == 10 and {t.id for t, _ in plain.votes} >= {"PX1", "PX2"}
     assert abdst.consensus({"A1": 1, "PX1": 1}, min_informative=0.5, details=True).abstained == 1  # at the genus the family vote abstains
-    assert abdst.consensus({"A1": 1, "PX1": 1}, top=0.9, min_informative=0.1, ranks=STANDARD_RANKS).id == abdst.consensus({"A1": 1, "PX1": 1}, top=0.9, min_informative=None, ranks=STANDARD_RANKS).id  # top= has no abstention
+    assert abdst.consensus({"A1": 1, "PX1": 1}, top=0.9, min_informative=0.1, ranks=GTDB_RANKS).id == abdst.consensus({"A1": 1, "PX1": 1}, top=0.9, min_informative=False, ranks=GTDB_RANKS).id  # top= has no abstention
     assert abdst.consensus({"A1": 1, "r1": 1}, 1.0, min_informative=0.0).id == "D1"  # strict: the votes agree on the domain only
     assert abdst.consensus({"A1": 1, "PX1": 1}, 1.0, min_informative=0.0).id == "A1"  # strict, and the family vote abstains
+
+
+# -- defaults per conversion, ladders --------------------------------------------
+
+
+def test_defaults_come_from_the_table_by_conversion(absrc, abdst, gtdb, ncbi_linked, monkeypatch) -> None:
+    from omnitax import core
+
+    assert gtdb.defaults_for(ncbi_linked) == core.Defaults(0.9, 0.2, measured=True)  # measured: benchmarks/translate_weights.py
+    assert ncbi_linked.defaults_for(gtdb) == core.FALLBACK and not core.FALLBACK.measured and absrc.defaults_for(abdst) == core.FALLBACK
+    kw = {"ranks": GTDB_RANKS}
+    assert absrc.translate("Sg1", abdst, **kw).id == "AG"
+    monkeypatch.setitem(core.DEFAULTS, ("absrc", "abdst"), core.Defaults(0.5, False))  # an entry for this pair: threshold 0.5, no abstention
+    assert absrc.defaults_for(abdst) == core.Defaults(0.5, False)
+    assert absrc.translate("Sg1", abdst, **kw).id == "XF"  # the table's rule: plain 0.5, the genus holds 3 of 10
+    assert absrc.translate("Sg1", abdst, min_informative=0.2, threshold=0.9, **kw).id == "AG"  # what is asked wins over the table
+    assert absrc.translate("Sg1", abdst, threshold=0.9, **kw).id == "XF"  # the table's guard is off: plain 0.9
+    assert absrc.translate("Sg1", abdst, top=0.9, **kw).id == "XF"
+    assert abdst.consensus({"A1": 1, "PX1": 1}, 0.5).id == abdst.consensus({"A1": 1, "PX1": 1}, 0.5, min_informative=0.2).id  # consensus: the fallback
+
+
+def test_cap_uses_a_ladder_you_give(src, dst) -> None:
+    base = {"weight": "genome", "threshold": 0.5}
+    assert src.translate("G", dst, cap=True, **base).id == "G2" and src.translate("G", dst, cap=GTDB_RANKS, **base).id == "G2"
+    assert src.translate("G", dst, cap=("domain", "family", "species"), **base).id == "F2"  # genus is not on this ladder: G counts as its family
+    assert src.translate("G", dst, cap=("domain", "family"), **base).id == "T1"  # the result is a family on this ladder too: not finer, no cap
+    assert src.translate("G", dst, cap=("domain", "genus", "species"), **base).id == "G2"
+    assert src.translate("G", dst, cap=("class",), **base).id == "T1"  # nothing of the lineages on the ladder: no cap

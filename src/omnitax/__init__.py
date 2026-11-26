@@ -17,10 +17,10 @@ downloaded or a server is used, ``starlette`` only by :mod:`omnitax.server`.
 
 from . import loaders
 from .api import connect, open, taxonomies
-from .core import STANDARD_RANKS, Taxon, Taxonomy
+from .core import GTDB_RANKS, Taxon, Taxonomy
 from .loaders import load
 from .sqlite import LayoutError
 
 __version__ = "0.2.0"
 
-__all__ = ["STANDARD_RANKS", "LayoutError", "Taxon", "Taxonomy", "__version__", "connect", "load", "loaders", "open", "taxonomies"]
+__all__ = ["GTDB_RANKS", "LayoutError", "Taxon", "Taxonomy", "__version__", "connect", "load", "loaders", "open", "taxonomies"]

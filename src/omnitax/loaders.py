@@ -31,7 +31,7 @@ from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from .core import Taxonomy
-from .store import STANDARD_RANKS, GenomeRow, Rec, Rows
+from .store import GTDB_RANKS, GenomeRow, Rec, Rows
 
 ROOT = Rec("root", None, "root", "root")  # taxonomies with several top nodes get this one on top
 
@@ -304,7 +304,7 @@ def _ncbi(files: Files, assemblies: Iterable[tuple] = ()) -> Rows:
 
 # -- GTDB, Greengenes -------------------------------------------------------
 
-_PREFIXES = {f"{rank[0]}__": rank for rank in STANDARD_RANKS}  # d__ domain ... s__ species, as Taxon.lineage_string writes them
+_PREFIXES = {f"{rank[0]}__": rank for rank in GTDB_RANKS}  # d__ domain ... s__ species, as Taxon.lineage_string writes them
 _GTDB_SITE = "https://data.gtdb.ecogenomic.org/releases/"
 # version: (release directory, file tag, archaea file, bacteria file, taxonomy extension, metadata extension)
 _GTDB: dict[str, tuple[str, str, str, str, str, str]] = {

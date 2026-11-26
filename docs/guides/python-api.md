@@ -53,7 +53,7 @@ memory, or serve it with `omnitax serve` to share it between processes and machi
 t = ncbi["562"]                      # KeyError if unknown; ncbi.get("562") gives None; ints work too
 t.name, t.rank, t.parent, t.children, t.attrs   # attrs: specified_species, genetic_code, division, ...
 t.lineage()                          # root ... t
-t.lineage(ranks=omnitax.STANDARD_RANKS)   # one slot per rank, None where missing
+t.lineage(ranks=omnitax.GTDB_RANKS)   # one slot per rank, None where missing (GTDB's seven ranks: see below)
 t.lineage(root="2")                  # from that ancestor down (empty if it is not an ancestor)
 t.at("genus")                        # this node or its ancestor of that rank, or None
 t.closest(ranks=["species", "genus"], formal=True)   # nearest one; formal skips "Escherichia sp. X"
@@ -103,11 +103,17 @@ ncbi.lca(["562", "564"])                                       # strict LCA
 ncbi.consensus({"562": 60, "564": 40}, threshold=0.5)             # deepest node holding > 50% of the weight (default 0.9)
 ncbi.consensus(ids, threshold=0.7, exclude=ncbi.uninformative)  # unclassified/environmental ids do not vote
 ncbi.consensus(ids, top=0.95)                                   # multitax's top_perc, then the LCA
-ncbi.consensus(ids, ranks=omnitax.STANDARD_RANKS, formal=True)  # lifted to a standard rank
+ncbi.consensus(ids, ranks=omnitax.GTDB_RANKS, formal=True)  # lifted to a standard rank
 ```
 
-`translate` goes through genomes shared by two taxonomies, in either direction (and between
-releases of one taxonomy):
+**`omnitax.GTDB_RANKS`** is GTDB's seven ranks (`domain` ... `species`), which also define the `d__...;s__` format of `lineage_string()`.
+It is *not* a universal ladder: it has no kingdom (eukaryotes have one, and so do NCBI's prokaryotes since 2024). Every function that needs ranks takes
+`ranks=` (`lineage`, `consensus`, `translate`, `lineage_string`, `write`), so pass your own ladder there; the only places that fall back to `GTDB_RANKS` are `cap=True`
+and `lineage_string`, and `cap=` takes a ladder too (below).
+
+`translate` goes through **keys that both taxonomies share**: today genome accessions (NCBI's assembly summaries, GTDB's metadata), so it converts between
+NCBI and GTDB and between GTDB releases, and **cannot yet translate SILVA, Greengenes or OTT**, which have no genomes linked.
+The consensus rule has [defaults per conversion](#defaults-per-conversion), in either direction (and between releases of one taxonomy):
 
 ```python
 links = omnitax.loaders.gtdb_links("232")          # (accession, NCBI taxid, organism) from GTDB's metadata
@@ -127,8 +133,8 @@ Two orthogonal options of `translate` (not of `consensus`, which has no source n
   GTDB's *Pseudomonas* of release 214.1 becomes NCBI *P. aeruginosa* by genome weight and the genus
   *Pseudomonas* by leaf weight; *Escherichia* becomes the family *Enterobacteriaceae* by genome weight and
   the genus *Escherichia* by leaf weight.
-- **`cap=False`** (default) or **`True`**: never return something finer than the source node. Both are
-  placed on `omnitax.STANDARD_RANKS` (a node of another rank, such as a `clade`, by its nearest ancestor with
+- **`cap=False`** (default), **`True`** or **a ladder of ranks, coarse to fine** (`cap=("domain", "phylum", "class", "family")`): never return something finer than the source node. Both are
+  placed on `omnitax.GTDB_RANKS` for `True`, or on your ladder (a node of another rank, such as a `clade`, by its nearest ancestor with
   a standard one) and a finer result is lifted to its nearest ancestor of a standard rank at most the
   source's. If the source or the result has no standard rank in its lineage nothing is capped (there is
   no mapping to invent).
@@ -146,13 +152,28 @@ abstention (the default below) and leaving a whole species out, the genus is rig
 95.6 % / 65.8 % at 0.8 (family 97.5 / 68.6 against 96.7 / 75.3, order 97.8 / 76.5 against 97.2 / 82.0); 0.7 reaches 94.5 / 71.2 at the genus.
 (Precision / recall per rank in the benchmark README.)
 
+### Defaults per conversion
+
+`translate` takes its `threshold` and `min_informative` from a table by (kind of the source, kind of the target), unless you pass them
+(`omnitax.core.DEFAULTS`; `consensus` and any conversion that is not in it use `omnitax.core.FALLBACK`). `gtdb.defaults_for(ncbi)` tells what
+applies, with `measured` (whether the benchmark measured this conversion):
+
+```python
+gtdb.defaults_for(ncbi)   # Defaults(threshold=0.9, min_informative=0.2, measured=True)
+ncbi.defaults_for(gtdb)   # Defaults(threshold=0.9, min_informative=0.2, measured=False): the same values, never measured
+```
+
+The only measured conversion is **GTDB 232 → NCBI 2026-11** (bacteria and archaea, leave-one-species-out and leave-one-genome-out, 440 000 queries:
+[benchmarks/](https://github.com/Abrinca/omnitax/tree/main/benchmarks), `translate_weights.py`); NCBI → GTDB and GTDB release → release use the same values, unmeasured.
+`min_informative=False` turns abstention off, `None` means "from the table".
+
 ### Abstention: placeholders that say nothing below their rank
 
 Genomes are often filed under placeholders: NCBI's "Xanthomonadaceae bacterium" is an informal species
 (`specified_species` false) under a *family*, it says nothing about the genus. Counted as votes they count **against**
 every lower rank: a GTDB genus whose members are 3 *Arenimonas* and 7 such placeholders gets the family at `threshold=0.9`, and
 the class for GTDB's *Ruminococcoides*. So **`min_informative=f` is on by default, `0.2`** (`consensus`, `translate`; `--min-informative`
-on the command line); **`min_informative=None`** (`--min-informative off`) turns it off, every vote counting against every node it is not below.
+on the command line); **`min_informative=False`** (`--min-informative off`) turns it off, every vote counting against every node it is not below.
 It belongs to `threshold`: **`top=` has no abstention** (it is a different rule) and ignores the parameter, without an error. `lca` is plain. The rule:
 
 1. a vote on an informal species is lifted to its nearest formal ancestor (with `ranks=`, to its nearest ancestor of one of
@@ -163,8 +184,8 @@ It belongs to `threshold`: **`top=` has no abstention** (it is a different rule)
    genome among 99 placeholders cannot name the genus alone (`f=0`: no guard).
 
 ```python
-gtdb.translate("g__Arenimonas", ncbi, ranks=omnitax.STANDARD_RANKS)                           # Arenimonas (genus), the default
-gtdb.translate("g__Arenimonas", ncbi, ranks=omnitax.STANDARD_RANKS, min_informative=None)     # Gammaproteobacteria (class): plain voting
+gtdb.translate("g__Arenimonas", ncbi, ranks=omnitax.GTDB_RANKS)                           # Arenimonas (genus), the default
+gtdb.translate("g__Arenimonas", ncbi, ranks=omnitax.GTDB_RANKS, min_informative=False)     # Gammaproteobacteria (class): plain voting
 p = gtdb.translate("g__Arenimonas", ncbi, details=True)
 p.support, p.total, p.abstained        # 57.0, 58.0, 25.0: the weight at or below, that counted at the genus, that abstained
 ```
@@ -177,7 +198,7 @@ family 95.8 / 42.2 against 97.5 / 68.6). The guard matters little on average (0.
 and costs under 1 point of recall); 0.2 keeps the answers a fifth of the weight must stand behind. With `threshold=0.8` it
 resolves about as deep as the old majority rule (0.5, a vote per genome: genus 86.9 / 67.8) with 95.6 / 65.8. With a node's votes on its
 ancestors abstaining, votes for a node and for its own ancestor give the node (`consensus({"562": 1, "83333": 1})` is the strain, not the species):
-pass `min_informative=None` when ancestors should count against.
+pass `min_informative=False` when ancestors should count against.
 
 Accessions are accepted raw everywhere (`GCF_000005845.2`, `RS_GCF_000005845.2`, any case):
 `genome`, `with_genomes`, `save` and the loaders turn them into genome keys (`omnitax.store.genome_key`:
@@ -189,7 +210,7 @@ and `top` are broken the same way: the deeper node, then (for `threshold`) the h
 `consensus(..., details=True)` and `translate(..., details=True)` return a `Placement` instead of the
 taxon: `taxon` (or `None`), `support` (the weight at or below it), `total` (the voting weight; with
 `min_informative` the weight that did not abstain at the answer), `share` (`support / total`), `votes`, every vote as
-`(taxon, weight)`, heaviest first, and `abstained` (0 with `min_informative=None`).
+`(taxon, weight)`, heaviest first, and `abstained` (0 with `min_informative=False`).
 
 ```python
 p = gtdb.translate("g__Escherichia", ncbi, details=True)   # support, total and the weights are rounded to 12 significant digits
@@ -253,7 +274,7 @@ ncbi["562"].lineage_string()          # "d__Bacteria;p__Pseudomonadota;...;g__Es
 ncbi["562"].lineage_string(ranks=["genus", "species"], sep="|", prefixes=False)   # "Escherichia|Escherichia coli"
 ```
 
-GTDB's format: one name per rank of `ranks` (default `STANDARD_RANKS`), root first, a missing rank empty
+GTDB's format: one name per rank of `ranks` (default `GTDB_RANKS`), root first, a missing rank empty
 (`g__`), the prefix the first letter of the rank (not doubled for names that carry it). The loaders parse
 such strings, so GTDB lineage strings round-trip. `write(path, ["id", "lineage_string"])` writes the column.
 
@@ -287,7 +308,7 @@ That is the signal to try a larger clade:
 def place(gtdb_taxon, ncbi, gtdb):
     """The NCBI taxon, at a standard rank, of the smallest GTDB clade that agrees on one."""
     for clade in reversed(gtdb_taxon.lineage()):            # species, genus, family, ...
-        hit = gtdb.translate(clade, ncbi, ranks=omnitax.STANDARD_RANKS, formal=True)
+        hit = gtdb.translate(clade, ncbi, ranks=omnitax.GTDB_RANKS, formal=True)
         if hit is not None:
             return hit
     return None
@@ -320,7 +341,7 @@ ncbi.add("my_strain", parent="562", name="Mine", rank="strain", color="red")
 ncbi.remove("562")                                  # children and genomes move to the parent
 ncbi.with_genomes(pairs)                            # more (accession, node) pairs
 ncbi.stats()                                        # nodes, leaves, ranks, leaf_ranks, aliases, genomes
-small.write("tax.tsv", columns=["id", "rank", "name_lineage"], ranks=omnitax.STANDARD_RANKS)
+small.write("tax.tsv", columns=["id", "rank", "name_lineage"], ranks=omnitax.GTDB_RANKS)
 ```
 
 `write` columns: `id`, `parent`, `rank`, `name`, `lineage`, `name_lineage`, `rank_lineage`, `leaves`,

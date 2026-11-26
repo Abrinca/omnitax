@@ -220,7 +220,7 @@ The guard, leaving a species out, leaf weights, threshold 0.9:
 * The species rank stays poor whatever the setting (precision 44 to 52 %, recall under 5 % for a species that is new by construction).
 
 **Recommendation.**  Use abstention with `min_informative=0.2`.  For *naming* (precision first) keep `threshold=0.9`; for *placing* novel
-genomes at the deepest defensible rank (resolution first, the use of a nearest-taxon walk) use `threshold=0.8`.  `min_informative=0.2` is the library default (`None` turns it off), `threshold` stays 0.9.
+genomes at the deepest defensible rank (resolution first, the use of a nearest-taxon walk) use `threshold=0.8`.  `min_informative=0.2` is the library default (`False` turns it off), `threshold` stays 0.9.
 The per-rank trade-off (leaving a species out, leaf weights, guard 0.2):
 
 | threshold | genus | family | order | class |
@@ -234,7 +234,7 @@ The per-rank trade-off (leaving a species out, leaf weights, guard 0.2):
 ### GlobDB: the nearest NCBI taxon of 146 310 genomes without an NCBI record
 
 sylphd walks the GTDB lineage of each GlobDB genome that GTDB does not have, from the species upwards, and takes the first clade with a
-placement (`translate` gtdb:232 to ncbi 2026-11, `exclude=uninformative`, `ranks=STANDARD_RANKS`, a cache per clade).  The keys are those of
+placement (`translate` gtdb:232 to ncbi 2026-11, `exclude=uninformative`, `ranks=GTDB_RANKS`, a cache per clade).  The keys are those of
 sylphd's `taxonomy_nearest` (146 310); the old rule reproduces sylphd's recorded distribution within 0.2 % (species 43 999 against 44 027,
 genus 21 962 against 21 958, order 22 718 both, domain with kingdom 8 435 both).  Rank of the answer:
 

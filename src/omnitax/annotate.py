@@ -8,7 +8,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from itertools import batched
 
 from .core import Genome, Taxon, Taxonomy, _lineage_string
-from .store import STANDARD_RANKS, Rec
+from .store import GTDB_RANKS, Rec
 
 log = logging.getLogger("omnitax")
 
@@ -24,7 +24,7 @@ def _cell(column: str, taxon: Taxon, chain: Sequence[Rec]) -> str:
         case "lineage":
             return "|".join(r.id for r in chain)
         case "lineage_string":
-            return _lineage_string(chain, STANDARD_RANKS, ";", True)
+            return _lineage_string(chain, GTDB_RANKS, ";", True)
         case _:  # a rank: the nearest ancestor-or-self of that rank
             return next((r.name for r in reversed(chain) if r.rank == column), "")
 

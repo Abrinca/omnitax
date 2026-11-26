@@ -1,7 +1,7 @@
 """The nearest-NCBI-taxon walk of sylphd, with any setting of ``translate``: the rank distribution of the answers.
 
 For each lineage of a table (``key<TAB>d__...;p__...;s__...``), walk the GTDB clades from the species upwards and take the first
-clade with a placement: ``gtdb.translate(clade, ncbi, details=True, exclude=ncbi.uninformative, ranks=STANDARD_RANKS, **options)``
+clade with a placement: ``gtdb.translate(clade, ncbi, details=True, exclude=ncbi.uninformative, ranks=GTDB_RANKS, **options)``
 (one translation per clade).  Prints the rank distribution as JSON.  Read only.  See benchmarks/README.md ("GlobDB").
 
     uv run python benchmarks/nearest_walk.py lineages.tsv taxonomies.sqlite --threshold 0.8   # abstention is the default; --min-informative off for plain voting
@@ -14,7 +14,7 @@ import json
 from collections import Counter
 
 import omnitax
-from omnitax import STANDARD_RANKS
+from omnitax import GTDB_RANKS
 
 
 def main() -> None:
@@ -30,13 +30,13 @@ def main() -> None:
     gtdb, ncbi = omnitax.open(args.db, args.gtdb), omnitax.open(args.db, args.ncbi)
     options = {} if args.threshold is None else {"threshold": args.threshold}
     if args.min_informative is not None:
-        options["min_informative"] = None if args.min_informative == "off" else float(args.min_informative)
+        options["min_informative"] = False if args.min_informative == "off" else float(args.min_informative)
     cache: dict = {}
 
     def place(clade: str):
         if clade not in cache:
             node = gtdb.get(clade)
-            p = gtdb.translate(node, ncbi, details=True, exclude=ncbi.uninformative, ranks=STANDARD_RANKS, weight=args.weight, **options) if node else None
+            p = gtdb.translate(node, ncbi, details=True, exclude=ncbi.uninformative, ranks=GTDB_RANKS, weight=args.weight, **options) if node else None
             cache[clade] = (p.taxon.rank, p.taxon.rank == "species" and p.taxon._rec.attrs.get("specified_species") == 0) if p and p.taxon else None
         return cache[clade]
 

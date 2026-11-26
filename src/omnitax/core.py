@@ -16,15 +16,39 @@ from itertools import batched, chain
 from typing import Any, Literal, NamedTuple, overload
 
 from .memory import MemoryStore
-from .store import EMPTY, MATCHES, MAX_QUERY, STANDARD_RANKS, GenomeRow, GenomeSource, Rec, Rows, Store, genome_bases, match_genome
+from .store import EMPTY, GTDB_RANKS, MATCHES, MAX_QUERY, GenomeRow, GenomeSource, Rec, Rows, Store, genome_bases, match_genome
 
 #: Ids that carry no taxonomic information and should not vote in a consensus.
 UNINFORMATIVE = {"ncbi": ("12908", "28384", "48479")}  # unclassified, other, environmental samples
 
-#: Share of the weight a consensus node must exceed unless told otherwise: the elbow of precision
-#: against resolution in benchmarks/README.md.
-DEFAULT_THRESHOLD = 0.9
-DEFAULT_MIN_INFORMATIVE = 0.2  # abstention on; None is off
+DEFAULT_THRESHOLD = 0.9  # the share of the weight a node must exceed when nothing else is known
+
+
+class Defaults(NamedTuple):
+    """The consensus rule of a conversion: the ``threshold`` and the abstention guard ``min_informative`` (``False``: no abstention)."""
+
+    threshold: float
+    min_informative: float | Literal[False]
+    measured: bool = False  # whether the benchmark measured this conversion
+
+
+#: What ``consensus`` and the conversions nobody measured use: the values of the measured one, for now.
+FALLBACK = Defaults(DEFAULT_THRESHOLD, 0.2)
+#: The defaults of ``translate`` by ``(kind of the source, kind of the target)``.  Only measured conversions are entered, each with its source.
+DEFAULTS: dict[tuple[str, str], Defaults] = {
+    # GTDB 232 -> NCBI 2026-11, bacteria and archaea, leave-one-species-out and leave-one-genome-out: benchmarks/translate_weights.py
+    # (results/translate_weights.md; 0.9 for naming, 0.8 is better for placing novel genomes, see benchmarks/README.md).  ncbi -> gtdb and
+    # release -> release were not measured and use FALLBACK.
+    ("gtdb", "ncbi"): Defaults(0.9, 0.2, measured=True),
+}
+
+
+def _rule(defaults: Defaults, threshold: float | None, top: float | None, min_informative: float | Literal[False] | None) -> tuple[float | None, float | None]:
+    """``(threshold, min_informative)`` to use: what was asked, else the defaults; ``top=`` has no abstention; no abstention is ``None``."""
+    if top is not None:
+        return threshold, None
+    guard = defaults.min_informative if min_informative is None else min_informative
+    return (defaults.threshold if threshold is None else threshold), (None if guard is False else guard)
 
 #: Relative slack of weight comparisons, so that sums of fractional weights (1/3 + 1/3 + 1/3) do not
 #: turn an exact tie into a coin toss.
@@ -174,7 +198,7 @@ class Taxon:
         recs = chain if ranks is None else _slots(chain, ranks)
         return [self.taxonomy._taxon(r) if r else None for r in recs]  # type: ignore[return-value]
 
-    def lineage_string(self, ranks: Sequence[str] = STANDARD_RANKS, sep: str = ";", prefixes: bool = True) -> str:
+    def lineage_string(self, ranks: Sequence[str] = GTDB_RANKS, sep: str = ";", prefixes: bool = True) -> str:
         """The names of the lineage on ``ranks``, root first: ``d__Bacteria;p__Pseudomonadota;...;s__Escherichia coli``,
         GTDB's format (a missing rank stays empty: ``g__``).  ``prefixes=False``: the bare names.
         The prefix is the first letter of the rank, and a name that has it already (GTDB's) does not get it twice."""
@@ -398,7 +422,7 @@ class Taxonomy:
 
         Within a kind of match the order is: the node's own name, then its synonyms and common names, then
         ``includes`` and the like, then a
-        standard rank (:data:`STANDARD_RANKS`) before any other, then the shorter name, then alphabetically, then by node id.
+        standard rank (:data:`GTDB_RANKS`) before any other, then the shorter name, then alphabetically, then by node id.
         A node is listed once, by its best name.  Prefixes with very many names (a letter, ``esc``) are
         ranked on the best of them; an extremely common word start (``coli``) on the best 5000.
         """
@@ -516,14 +540,19 @@ class Taxonomy:
 
     # -- consensus ----------------------------------------------------------
 
+    def defaults_for(self, other: Taxonomy) -> Defaults:
+        """The ``threshold`` and ``min_informative`` that :meth:`translate` to ``other`` uses unless told otherwise (and whether the
+        conversion was ``measured``; ``consensus`` and unmeasured conversions use :data:`FALLBACK`)."""
+        return DEFAULTS.get((self.kind, other.kind), FALLBACK)
+
     def lca(self, nodes: Ids) -> Taxon | None:
-        return self.consensus(nodes, threshold=1.0, min_informative=None)
+        return self.consensus(nodes, threshold=1.0, min_informative=False)
 
     @overload
-    def consensus(self, nodes: Mapping[Id, float] | Ids, threshold: float | None = None, *, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | None = DEFAULT_MIN_INFORMATIVE, details: Literal[False] = False) -> Taxon | None: ...
+    def consensus(self, nodes: Mapping[Id, float] | Ids, threshold: float | None = None, *, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | Literal[False] | None = None, details: Literal[False] = False) -> Taxon | None: ...
     @overload
-    def consensus(self, nodes: Mapping[Id, float] | Ids, threshold: float | None = None, *, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | None = DEFAULT_MIN_INFORMATIVE, details: Literal[True]) -> Placement: ...
-    def consensus(self, nodes, threshold=None, *, top=None, exclude=(), ranks=None, formal=False, min_informative=DEFAULT_MIN_INFORMATIVE, details=False):
+    def consensus(self, nodes: Mapping[Id, float] | Ids, threshold: float | None = None, *, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | Literal[False] | None = None, details: Literal[True]) -> Placement: ...
+    def consensus(self, nodes, threshold=None, *, top=None, exclude=(), ranks=None, formal=False, min_informative=None, details=False):
         """The node that best summarizes ``nodes`` (ids, or ``{id: weight}``).
 
         ``threshold=t`` (default 0.9): the deepest node that strictly more than ``t`` of the
@@ -535,7 +564,7 @@ class Taxonomy:
         one of the ``ranks``: the signal to try a larger clade.  ``details=True`` returns a
         :class:`Placement` (the taxon, its support, the weight that counted, the weight that abstained and the votes) instead of the taxon.
 
-        ``min_informative=f`` (default 0.2; ``None``: off; ``top=`` has no abstention) lets votes **abstain**.  A vote on an informal
+        ``min_informative=f`` (default :data:`FALLBACK`, 0.2; ``False``: off; ``top=`` has no abstention) lets votes **abstain**.  A vote on an informal
         species (``specified_species`` false: "Xanthomonadaceae bacterium") is first lifted to its nearest formal ancestor (and with ``ranks``
         to its nearest ancestor of one of them: NCBI files such species under "unclassified X" nodes, which are no taxa); then, when a
         node is judged, the votes on its proper ancestors abstain: they say nothing against it, since they say nothing below
@@ -544,8 +573,7 @@ class Taxonomy:
         the weight, so that the one genome cannot decide alone (``f=0`` has no guard; the 99 and 1 above need ``f`` of at most
         0.01 to give the genus).  A :class:`Placement` has the ``support`` and the informative ``total`` of the answer and the ``abstained`` weight.
         """
-        if top is not None:  # a different rule: a share of the heaviest votes, no abstention
-            min_informative = None
+        threshold, min_informative = _rule(FALLBACK, threshold, top, min_informative)
         weights = {_id(k): w for k, w in nodes.items()} if isinstance(nodes, Mapping) else Counter(_ids(nodes))
         lineages = self.store.ancestors(list(weights), attrs=formal or details or min_informative is not None)  # only ids vote; attrs tell the informal species (and fill the taxa of a Placement)
         skip = {r.id for r in self.store.nodes(_ids(exclude)).values()}
@@ -575,10 +603,10 @@ class Taxonomy:
         return Placement(taxon, _tidy(support), _tidy(sum(w for _, w in votes) - abstained), ordered, _tidy(abstained))
 
     @overload
-    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool = False, gca_gcf: bool = False, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | None = DEFAULT_MIN_INFORMATIVE, details: Literal[False] = False) -> Taxon | None: ...
+    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool | Sequence[str] = False, gca_gcf: bool = False, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | Literal[False] | None = None, details: Literal[False] = False) -> Taxon | None: ...
     @overload
-    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool = False, gca_gcf: bool = False, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | None = DEFAULT_MIN_INFORMATIVE, details: Literal[True]) -> Placement: ...
-    def translate(self, node, other, *, weight="leaf", cap=False, gca_gcf=False, sources=None, other_sources=None, threshold=None, top=None, exclude=(), ranks=None, formal=False, min_informative=DEFAULT_MIN_INFORMATIVE, details=False):
+    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool = False, gca_gcf: bool = False, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | Literal[False] | None = None, details: Literal[True]) -> Placement: ...
+    def translate(self, node, other, *, weight="leaf", cap=False, gca_gcf=False, sources=None, other_sources=None, threshold=None, top=None, exclude=(), ranks=None, formal=False, min_informative=None, details=False):
         """``node`` as a node of ``other``: the consensus (see :meth:`consensus`) of the nodes of
         ``other`` that hold the genomes below ``node``.  Needs genomes in both taxonomies, joined
         by accession as in :meth:`genomes` (``gca_gcf`` as there; an ambiguous accession does not vote).
@@ -590,19 +618,18 @@ class Taxonomy:
         practice) votes with total weight 1, split equally among its genomes in ``other``, so a
         heavily sequenced species does not outvote its genus (genomes under ``exclude`` do not vote and
         do not share a leaf's weight).  ``"genome"``: every genome votes 1.
-        ``cap=True``: never return something finer than ``node``: both are placed on
-        :data:`STANDARD_RANKS` (a node of another rank by its nearest ancestor with a standard
-        one) and a finer result is lifted to its nearest ancestor of a standard rank at most
-        ``node``'s.  Without a standard rank in either lineage nothing is capped.  multitax's
+        ``cap=True``: never return something finer than ``node``: both are placed on a ladder of ranks,
+        :data:`GTDB_RANKS` or the ranks (coarse to fine) of a sequence given as ``cap`` (a node of another rank by its nearest ancestor on
+        the ladder) and a finer result is lifted to its nearest ancestor on the ladder at most
+        ``node``'s.  Without a ladder rank in either lineage nothing is capped.  multitax's
         translation is ``weight="genome", cap=True`` with ``top=``.  The rest is as in
-        :meth:`consensus` (``threshold`` defaults to 0.9); ``details=True`` returns a
+        :meth:`consensus` (``threshold`` and ``min_informative`` default to :meth:`defaults_for` the conversion); ``details=True`` returns a
         :class:`Placement` whose ``votes`` are the distribution of the genomes over ``other``
         (multitax's ``translate(counts=True)``).
         """
         if weight not in WEIGHTS:
             raise ValueError(f"weight is one of {', '.join(WEIGHTS)}")
-        if top is not None:  # a different rule: a share of the heaviest votes, no abstention
-            min_informative = None
+        threshold, min_informative = _rule(self.defaults_for(other), threshold, top, min_informative)
         source = self[node]
         under = self._genomes_under(source.id, self._precedence(sources))  # accession -> the source node holding it
         mapped = {a: m[0].node for a, m in other._matches(under, gca_gcf, other._precedence(other_sources), first=True) if len(m) == 1}
@@ -621,13 +648,13 @@ class Taxonomy:
         votes = _votes(lineages, counts, skip, min_informative is not None, ranks)
         taxon = other._answer(_decide(votes, threshold, top, min_informative), votes, ranks, formal)
         if taxon and cap:
-            taxon = self._capped(source, taxon)
+            taxon = self._capped(source, taxon, GTDB_RANKS if cap is True else tuple(cap))
         return other._placement(taxon, votes, min_informative is not None) if details else taxon
 
     @staticmethod
-    def _capped(source: Taxon, result: Taxon) -> Taxon:
-        """``result``, or its nearest ancestor of a standard rank no finer than ``source``'s."""
-        ranks = {rank: i for i, rank in enumerate(STANDARD_RANKS)}
+    def _capped(source: Taxon, result: Taxon, ladder: Sequence[str]) -> Taxon:
+        """``result``, or its nearest ancestor on the ``ladder`` of ranks (coarse to fine) no finer than ``source``'s."""
+        ranks = {rank: i for i, rank in enumerate(ladder)}
         wanted = next((ranks[r.rank] for r in reversed(source._lineage()) if r.rank in ranks), None)
         lineage = result._lineage()
         have = next((ranks[r.rank] for r in reversed(lineage) if r.rank in ranks), None)
@@ -754,7 +781,7 @@ class Taxonomy:
             "lineage": lambda r, lineage, line: join(x.id if x else "" for x in line),
             "name_lineage": lambda r, lineage, line: join(x.name if x else "" for x in line),
             "rank_lineage": lambda r, lineage, line: join(x.rank if x else "" for x in line),
-            "lineage_string": lambda r, lineage, line: _lineage_string(lineage, ranks or STANDARD_RANKS, ";", True),
+            "lineage_string": lambda r, lineage, line: _lineage_string(lineage, ranks or GTDB_RANKS, ";", True),
             "children": lambda r, lineage, line: join(kids.get(r.id, ())),
             "leaves": lambda r, lineage, line: join(leaves(r.id)),
         }

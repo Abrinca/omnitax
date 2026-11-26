@@ -32,7 +32,7 @@ from pathlib import Path
 
 import consensus as base  # prepare(), the scoring; imports omnitax
 import numpy as np
-from consensus import LEVELS, STANDARD_RANKS, Judge, Stats, log, prepare, summary, table
+from consensus import LEVELS, GTDB_RANKS, Judge, Stats, log, prepare, summary, table
 
 THRESHOLDS = (0.5, 0.7, 0.8, 0.9)
 GUARDS = (0.0, 0.05, 0.1, 0.2, 0.3, 0.5)  # min_informative values; "off" is the plain rule
@@ -298,12 +298,12 @@ def report(res: Results, judge: Judge, info: dict, runtime: float, rss: float, o
         md.append(f"### {title}\n\nn = {sum(res.truths[scenario].values()):.0f}; precision = not wrong (correct + deeper) / predicted.\n\n" + table(rows, header))
     for scenario, title in titles[:2]:
         rows = [base.rank_row(label(c), stats(res, judge, scenario, c)) for c in configs()]
-        md.append(f"### {title}: precision / recall (%) at each rank\n\nprecision = right / (predictions that reach the rank, truth has it); recall = right / (truths that have the rank).\n\n" + table(rows, ["config"] + list(STANDARD_RANKS)))
+        md.append(f"### {title}: precision / recall (%) at each rank\n\nprecision = right / (predictions that reach the rank, truth has it); recall = right / (truths that have the rank).\n\n" + table(rows, ["config"] + list(GTDB_RANKS)))
     md.append(f"Runtime {runtime:.0f} s, peak RSS {rss / 1024:.0f} MB.  Queries: {info}")
     text = "\n\n".join(md) + "\n"
     (outdir / "translate_weights.md").write_text(text)
     with open(outdir / "translate_weights.csv", "w") as out:
-        out.write("scenario,weight,threshold,min_informative,n,correct,deeper,wrong,none," + ",".join(f"{f}_{r}" for f in ("pred", "elig", "judged", "right") for r in STANDARD_RANKS) + "\n")
+        out.write("scenario,weight,threshold,min_informative,n,correct,deeper,wrong,none," + ",".join(f"{f}_{r}" for f in ("pred", "elig", "judged", "right") for r in GTDB_RANKS) + "\n")
         for scenario, _ in titles:
             for config in configs():
                 c = stats(res, judge, scenario, config)
@@ -331,9 +331,9 @@ def verify(tables: dict, args, n: int, seed: int) -> None:
                     for g in guards:
                         t = tables[abstain]
                         mine = int(t.clade(mode, (lvl, cid)).place(t, {}, {}, 0.0, [thr], [g if g is not None else -1.0], abstain)[0, 0])
-                        ref = gtdb.translate(cid, target, weight=mode, threshold=thr, min_informative=g, ranks=STANDARD_RANKS, exclude=ncbi.uninformative)
+                        ref = gtdb.translate(cid, target, weight=mode, threshold=thr, min_informative=False if g is None else g, ranks=GTDB_RANKS, exclude=ncbi.uninformative)
                         if abstain and g == 0.2:  # the library default is this configuration
-                            default = gtdb.translate(cid, target, weight=mode, threshold=thr, ranks=STANDARD_RANKS, exclude=ncbi.uninformative)
+                            default = gtdb.translate(cid, target, weight=mode, threshold=thr, ranks=GTDB_RANKS, exclude=ncbi.uninformative)
                             checked += 1
                             if (default.id if default else None) != (ref.id if ref else None):
                                 bad += 1

@@ -23,15 +23,15 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 # omnitax imports live here only; phase B may re-export them from the top level.
-from omnitax.core import STANDARD_RANKS
+from omnitax.core import GTDB_RANKS
 from omnitax.loaders import gtdb_links, load
 from omnitax.store import genome_key
 
 THRESHOLDS = (0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99, 1.0)  # 0.95, 0.99 beyond the requested grid: fill the gap before strict LCA
 TOPS = (0.8, 0.9, 0.95, 0.99)
 RULES = [("thr", t) for t in THRESHOLDS] + [("top", p) for p in TOPS]
-LEVELS = STANDARD_RANKS  # GTDB clade levels, domain .. species
-RIDX = {r: i for i, r in enumerate(STANDARD_RANKS)}
+LEVELS = GTDB_RANKS  # GTDB clade levels, domain .. species
+RIDX = {r: i for i, r in enumerate(GTDB_RANKS)}
 SMALL_SPECIES = 3  # species with at most this many genomes are used completely in leave-one-genome-out
 
 
@@ -547,7 +547,7 @@ def report(score: Score, outdir: Path, runtime: float, rss: float, info: dict) -
         for rule in RULES:
             s = summary(combine(cells, lambda k: k[:2] == (scenario, "excl") and k[2] == rule and not k[3]))
             rows.append([rule_name(rule)] + [f"{100 * h:.1f}" for h in s["hist"]])
-        md.append(f"### {title}: predicted rank distribution (% of predictions)\n\n" + table(rows, ["rule"] + list(STANDARD_RANKS)))
+        md.append(f"### {title}: predicted rank distribution (% of predictions)\n\n" + table(rows, ["rule"] + list(GTDB_RANKS)))
     # exclusion ablation for every rule (the README picks the best)
     rows = []
     for scenario in ("logo", "lso"):
@@ -558,12 +558,12 @@ def report(score: Score, outdir: Path, runtime: float, rss: float, info: dict) -
     md.append("### Without excluding uninformative members (`all`) vs excluding (`excl`)\n\n" + table(rows, ["scenario", "rule", "excl precision %", "excl mean rank", "all precision %", "all mean rank"]))
     for scenario, title in (("logo", "Leave-one-genome-out"), ("lso", "Leave-one-species-out")):
         rows = [rank_row(rule_name(rule), combine(cells, lambda k: k[:2] == (scenario, "excl") and k[2] == rule and not k[3])) for rule in RULES]
-        md.append(f"### {title}: precision / recall (%) at each rank\n\nprecision = right / (predictions that reach the rank, truth has it); recall = right / (truths that have the rank).\n\n" + table(rows, ["rule"] + list(STANDARD_RANKS)))
+        md.append(f"### {title}: precision / recall (%) at each rank\n\nprecision = right / (predictions that reach the rank, truth has it); recall = right / (truths that have the rank).\n\n" + table(rows, ["rule"] + list(GTDB_RANKS)))
     md.append(f"Runtime {runtime:.0f} s, peak RSS {rss / 1024:.0f} MB.  Sample: {info}")
     text = "\n\n".join(md) + "\n"
     (outdir / "consensus.md").write_text(text)
     with open(outdir / "consensus.csv", "w") as out:
-        out.write("scenario,variant,rule,param,formal,level,n,correct,deeper,wrong,none,dist_sum," + ",".join(f"{f}_{r}" for f in ("pred", "ok", "elig", "judged", "right") for r in STANDARD_RANKS) + "\n")
+        out.write("scenario,variant,rule,param,formal,level,n,correct,deeper,wrong,none,dist_sum," + ",".join(f"{f}_{r}" for f in ("pred", "ok", "elig", "judged", "right") for r in GTDB_RANKS) + "\n")
         for (scenario, variant, rule, formal, lvl), c in sorted(cells.items(), key=str):
             out.write(f"{scenario},{variant},{rule[0]},{rule[1]},{int(formal)},{lvl},{c.n:.4f},{c.ok:.4f},{c.deeper:.4f},{c.wrong:.4f},{c.none:.4f},{c.dist:.4f}," + ",".join(f"{x:.4f}" for f in (c.ph, c.okhist, c.elig, c.judged, c.right) for x in f) + "\n")
     plot(best, outdir)
@@ -621,7 +621,7 @@ def verify(bench: Bench, ncbi, rng: random.Random, n: int) -> None:
         for i, rule in enumerate(RULES):
             for formal in (False, True):
                 kw = {"threshold": rule[1]} if rule[0] == "thr" else {"top": rule[1]}
-                ref = ncbi.consensus(weights, exclude=ncbi.uninformative, ranks=STANDARD_RANKS, formal=formal, **kw)
+                ref = ncbi.consensus(weights, exclude=ncbi.uninformative, ranks=GTDB_RANKS, formal=formal, **kw)
                 mine = res[i][int(formal)] if res[i] else None
                 checked += 1
                 if (ref.id if ref else None) != (str(mine) if mine else None):

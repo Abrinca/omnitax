@@ -80,9 +80,12 @@ schema 1 file) is replaced and files must be rebuilt.
 - `omnitax.LayoutError` (a `ValueError`, with `path`, `layout`, `expected`) for a file of another layout, from `open`, `taxonomies` and `save`.
 - **Abstention** in the consensus core: `min_informative=f` on `consensus` and `translate` (`--min-informative`): votes on informal species ("Xanthomonadaceae bacterium") are lifted to
   their nearest formal ancestor, the votes on the proper ancestors of a node abstain there, and the weight left must be at least `f` of all the weight (a guard against thin evidence).
-  `Placement` has `abstained`, and its `total` is the weight that did not abstain at the answer. **On by default (`min_informative=0.2`; `None` turns it off; `top=` has none and ignores it)**: the benchmark picked 0.2 (at the same threshold it raises precision and recall at every rank).
+  `Placement` has `abstained`, and its `total` is the weight that did not abstain at the answer. **On by default (`min_informative=0.2`; `False` turns it off; `top=` has none and ignores it)**: the benchmark picked 0.2 (at the same threshold it raises precision and recall at every rank).
 - The benchmarks score a prediction against the truth lifted to its nearest formal ancestor (correct, consistent-but-deeper, wrong), and report precision and recall per rank; `translate_weights.py` evaluates
   thresholds, weights and abstention in numpy (2.5 minutes for 48 configurations on 440 000 queries).
+- `STANDARD_RANKS` is now `GTDB_RANKS` (GTDB's seven ranks, which also define `lineage_string()`'s format; not a universal ladder, every function takes `ranks=`), and `cap=` takes a ladder of ranks.
+- `translate` takes `threshold` and `min_informative` from a table by (source kind, target kind) (`omnitax.core.DEFAULTS`, with `FALLBACK` for the rest; `Taxonomy.defaults_for(other)`): the signature defaults are `None`
+  and `min_informative=False` is the off value. Only GTDB 232 → NCBI was measured (0.9 / 0.2); the other conversions use the same values, documented as unmeasured.
 - `omnitax annotate`: appends id, name, rank, lineage, `lineage_string` or a rank (`genus`) of the taxa a column of a table names (by
   id, exact name or genome accession), a batch of rows at a time; `omnitax.annotate.annotate`; `Taxonomy.lookup` and the store
   primitive `by_name` (`POST /{taxonomy}/by_name`): exact names for many texts at once.

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import __version__
 from .sqlite import SCHEMA_VERSION, LayoutError, list_taxonomies
-from .store import MAX_ALIAS_HOPS, NONSTANDARD, NOT_INDEXED, STANDARD_RANKS, GenomeRow, Rows, genome_key, name_pref, name_pref_of, normalize, number_tree, split_accession
+from .store import GTDB_RANKS, MAX_ALIAS_HOPS, NONSTANDARD, NOT_INDEXED, GenomeRow, Rows, genome_key, name_pref, name_pref_of, normalize, number_tree, split_accession
 
 log = logging.getLogger("omnitax")  # the library adds no handler; the command line does
 
@@ -78,7 +78,7 @@ CREATE INDEX IF NOT EXISTS genome_by_base ON genome (taxonomy, base);
 # store.node_key in SQL: ids of digits (up to 18) by number, then the others as text
 _DIGITS = "(s.node != '' AND s.node NOT GLOB '*[^0-9]*' AND length(s.node) <= 18)"
 _NODE_ORDER = f"NOT {_DIGITS}, CASE WHEN {_DIGITS} THEN CAST(s.node AS INTEGER) END, s.node"
-_STANDARD = ",".join(f"'{r}'" for r in STANDARD_RANKS)
+_STANDARD = ",".join(f"'{r}'" for r in GTDB_RANKS)
 BATCH = 50_000
 
 
