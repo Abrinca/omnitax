@@ -5,7 +5,7 @@ omnitax serve [FILE] [--socket PATH] [--tcp HOST:PORT] [--no-export] [--log-leve
 ```
 
 Serves **every taxonomy** of a file built by [`build`](build.md) with the batched
-[HTTP API](../reference/http-api.md). Needs the `server` extra (`pip install 'omnitax[server]'`).
+[HTTP API](../reference/http-api.md). Needs the `server` extra (see [Install](../install.md)).
 Clients ([`omnitax.connect`](../guides/python-api.md#connecting), the [query commands](query.md))
 run all algorithms themselves; the server only answers lookups, so it stays small and cheap.
 
@@ -47,7 +47,7 @@ omnitax has **no authentication and no rate limit**: anyone who can reach the so
 every taxonomy and use as much CPU as they like. On a Unix socket or a trusted network that is
 fine. For a public server, listen on `127.0.0.1` (or a Unix socket) and put a reverse proxy in front
 that does what a proxy does well: TLS, authentication, rate limiting. The client retries the `429`
-and `503` a proxy sends (`omnitax --retries N`, `omnitax.connect(retries=N)`), after `Retry-After`. If the proxy wants credentials, clients send them with `omnitax --header 'Authorization: Bearer ...'` or `omnitax.connect(headers={...})`.
+and `503` a proxy sends (`--retries N` on the query commands, `omnitax.connect(retries=N)`), after `Retry-After`. If the proxy wants credentials, clients send them with `--header 'Authorization: Bearer ...'` or `omnitax.connect(headers={...})`.
 
 nginx, 10 requests a second per client address with a burst of 20:
 

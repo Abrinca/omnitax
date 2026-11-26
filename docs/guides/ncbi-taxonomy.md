@@ -72,10 +72,10 @@ swell the species counts, are answers that are not names, and vote against the r
 ncbi["1343180"].attrs["specified_species"]                          # False: "Escherichia sp. 4"
 ncbi["1343180"].closest(["species", "genus"], formal=True)          # skips it: the genus Escherichia
 ncbi.consensus(ids, ranks=omnitax.GTDB_RANKS, formal=True)          # an answer that is never a placeholder
-gtdb.translate("g__Arenimonas", ncbi)                               # placeholders abstain below their rank (min_informative, on by default)
+gtdb.translate("g__Arenimonas", ncbi, ranks=omnitax.GTDB_RANKS)     # placeholders abstain below their rank (min_informative, on by default)
 ```
 
-See [abstention](python-api.md#abstention-placeholders-that-say-nothing-below-their-rank) for the rule and its benchmark.
+See [Translation](translation.md#the-method) for the rule and its benchmark.
 
 ## 4. Unclassified and environmental subtrees
 
@@ -101,7 +101,7 @@ gtdb.translate("g__Escherichia", ncbi, exclude=ncbi.uninformative)
 omnitax reads `superkingdom` as `domain` in every dump, so lineages of old and new dumps have the same ranks (the nodes of the roots keep theirs):
 
 ```python
-ncbi.store.ranks                    # {"domain": 3, "kingdom": 22, "realm": 10, "acellular root": 1, "cellular root": 1, ...}
+ncbi.ranks                          # {"domain": 3, "kingdom": 22, "realm": 10, "acellular root": 1, "cellular root": 1, ...}
 ncbi["562"].lineage(ranks=omnitax.GTDB_RANKS)                # one slot per rank, None where there is none: no kingdom
 ncbi["562"].lineage(ranks=["domain", "kingdom", "phylum"])   # your own ladder: every function that needs ranks takes ranks=
 ```
@@ -166,7 +166,7 @@ Genome-set selection and the historical summaries are not part of omnitax yet.
 
 GTDB re-classifies the same genomes on a genome tree: different species (average nucleotide identity), ranks normalised by relative evolutionary divergence, names with letter
 suffixes (`Bacillota_A`), *Shigella* inside *Escherichia*, no kingdom, no placeholders (an unnamed species is `s__Genus spNNNNNN`). The two are not one to one: translate through the genomes
-they share, with a vote ([translation](python-api.md#lca-consensus-translation)); the defaults were measured on GTDB 232 to NCBI 2026-11.
+they share, with a vote ([translation](translation.md)); the defaults were measured on GTDB 232 to NCBI 2026-11, and on nothing else.
 
 ```python
 gtdb = omnitax.open("taxonomies.sqlite", "gtdb:232")

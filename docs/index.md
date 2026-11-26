@@ -1,36 +1,51 @@
 # omnitax
 
-**Biological taxonomies as Python objects**: NCBI, GTDB, SILVA, Greengenes, the Open Tree of Life and
-your own, with the same questions answered the same way whether the taxonomy was just parsed into
-memory, sits in a SQLite file, or lives on a server.
+Biological taxonomies (NCBI, GTDB and a few more) as Python objects, in one SQLite file or behind a small server, with a benchmarked way to translate between NCBI and GTDB.
+
+!!! warning "Please read first"
+    omnitax was written with LLM coding agents and reviewed by a human. It is largely untested in practice: it has one real user so far ([sylphd](https://github.com/Abrinca/sylphd)), and it has not been released. APIs may change before 1.0. It runs on Linux only for now. Check results on your own data before you rely on them.
 
 ```python
 import omnitax
 
-tax = omnitax.open("taxonomies.sqlite", "ncbi")
-tax["562"].lineage(ranks=omnitax.GTDB_RANKS)       # domain ... species, None where missing
-tax.consensus({"562": 6, "564": 4}, threshold=0.5, exclude=tax.uninformative)   # majority rule over taxids
-tax.translate("562", omnitax.open("taxonomies.sqlite", "gtdb:232"))   # NCBI -> GTDB, through shared genomes (any shared keys)
+ncbi = omnitax.open("taxonomies.sqlite", "ncbi")
+gtdb = omnitax.open("taxonomies.sqlite", "gtdb:232")
+
+ncbi["562"].lineage_string()               # d__Bacteria;p__Pseudomonadota;...;s__Escherichia coli
+gtdb.translate("g__Escherichia", ncbi)     # the NCBI node that holds the same genomes
 ```
 
-- **One algorithm layer, two storages.** Lineages, ranks, LCA, consensus, translation, subsets and
-  export are written once against a small batched store protocol: a SQLite file (also the temporary one a loaded
-  taxonomy lives in) and a client of `omnitax serve` give the same answers.
-- **One file, many taxonomies.** `omnitax build -o taxonomies.sqlite ncbi gtdb:232 silva` fills one
-  file; a reader opens it in milliseconds, read-only and thread safe.
-- **Consensus and translation built in.** Majority-rule (`threshold`) or `top` consensus with
-  exclusion of uninformative subtrees; translation between taxonomies and between releases through
-  shared keys (genome accessions, sequence accessions, ids of another taxonomy).
-- **Light.** Importing `omnitax` needs only the standard library; `httpx` is loaded when something is
-  downloaded or a server is used, `starlette` only by the server module.
-- **A small server.** `omnitax serve` answers [batched requests](reference/http-api.md) on a Unix
-  socket or TCP; its routes can be mounted into your own Starlette app, or put behind a reverse proxy that does authentication and rate limiting.
+## Goals
 
-Start with [Install](install.md) and the [Quick start](quickstart.md); the [design](project/design.md)
-explains the layers.
+1. **Many taxonomies, handled the same way**: download, parse, one set of Python objects, conversion, export to standard formats. "All taxonomies" is not the aim; the common ones for microbiome work, and a pattern to add more, is.
+2. **One API, several backends**: a SQLite file, or a server on a Unix socket or HTTP, with the same answers.
+3. **Benchmarked translation between taxonomies**, with the method and results published. NCBI ↔ GTDB first.
+4. **Taxonomies you can change**: your own taxa as a small set of files that is applied again to every new release.
+5. **Reproducibility**: dated, checksummed snapshots of several taxonomies and versions in one file.
+
+## What works today
+
+- **Taxonomies.** NCBI (the current dump, or any monthly archive since 2018-12), GTDB releases 80 to 232, SILVA, Greengenes2, Open Tree, custom tables, and taxdump files (gtdb-taxdump, ictv-taxdump, TaxonKit output). SILVA, Greengenes2 and Open Tree load the real files but have had little more checking than that.
+- **Questions.** Lineages with rank slots, LCA, consensus, exact and fuzzy name search, subsets, edits, export as a taxdump or a table.
+- **Translation.** NCBI ↔ GTDB through shared genome accessions. Only GTDB 232 → NCBI has been measured. See [Translation between taxonomies](guides/translation.md).
+- **Edits that survive updates.** Your own taxa as an [overlay](guides/overlays.md).
+- **Backends.** A file, a [server](commands/serve.md) with a [documented HTTP API](reference/http-api.md), and a [command line](commands/build.md).
+
+## What does not work yet
+
+SILVA, Greengenes2 and Open Tree cannot be translated to anything, because no loader makes links for them. Not supported: native ICTV, GBIF, Catalogue of Life, UNITE, PR2, LTP, RDP, BOLD. Export is a taxdump or a table; there is no Newick or QIIME-style output. Linux only. No PyPI release. The [roadmap](https://github.com/Abrinca/omnitax/blob/main/ROADMAP.md) lists what is planned.
+
+## Where to go next
+
+- [Install](install.md) and the [Quick start](quickstart.md).
+- [How omnitax differs](project/comparison.md) from TaxonKit, ETE, taxopy, multitax, gtdb-taxdump, gtdb_to_taxdump and get-tax-info. Some of them are the better choice for some jobs.
+- [Design](project/design.md): how the layers fit together.
 
 ## Where it comes from
 
-omnitax started as the NCBI taxonomy code of [sylphd](https://github.com/Abrinca/sylphd) and grew
-into a general library. It is inspired by [multitax](https://github.com/pirovc/multitax) (MIT), whose
-source URLs and file formats it follows.
+omnitax began as the NCBI taxonomy code of [sylphd](https://github.com/Abrinca/sylphd) and grew into a library. It owes a lot to others:
+
+- [multitax](https://github.com/pirovc/multitax) (MIT): the source URLs and file formats, and the inspiration.
+- [get-tax-info](https://github.com/MrTomRod/get-tax-info): an earlier tool that loads NCBI's taxdump into SQLite.
+- [TaxonKit](https://github.com/shenwei356/taxonkit) (MIT): the recipe for taxids of taxonomies that have none.
+- [gtdb-taxdump](https://github.com/shenwei356/gtdb-taxdump): the published taxdumps that omnitax's output is checked against.

@@ -3,10 +3,10 @@
 ## 1. Build a file
 
 ```bash
-omnitax build -o taxonomies.sqlite ncbi gtdb:232
+omnitax build -o taxonomies.sqlite ncbi gtdb:232 ncbi+gtdb:232
 ```
 
-This downloads the taxonomies and adds them to one SQLite file. See [`build`](commands/build.md).
+This downloads the taxonomies (about 500 MB) and adds them to one SQLite file. The third spec gives NCBI the genomes of GTDB 232, so the two can be translated. See [`build`](commands/build.md).
 
 ## 2. Ask it things
 
@@ -14,7 +14,7 @@ This downloads the taxonomies and adds them to one SQLite file. See [`build`](co
 export OMNITAX_DB=taxonomies.sqlite OMNITAX_TAXONOMY=ncbi
 omnitax lookup 562 "Homo sapiens"
 omnitax lineage --standard 9606
-omnitax search --fuzzy "bacilus subtilis"
+omnitax search --match fuzzy "bacilus subtilis"
 omnitax list
 ```
 
@@ -32,8 +32,7 @@ t.at("genus")                                    # Taxon('561', 'Escherichia', '
 tax.consensus(["562", "564", "999"])             # the node most of them share
 ```
 
-Small taxonomies need no file: `omnitax.load("gtdb", "232")` parses one into memory. The whole API is
-in the [Python guide](guides/python-api.md).
+`omnitax.load("gtdb", "232")` parses a taxonomy without a file of your own, into a temporary one. The API is in the [Python guide](guides/python-api.md). To translate between taxonomies, see [Translation](guides/translation.md).
 
 ## 4. Serve it (optional)
 

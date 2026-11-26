@@ -26,7 +26,7 @@ curl --unix-socket "$XDG_RUNTIME_DIR/omnitax.sock" http://localhost/ncbi/nodes -
 | `POST /{taxonomy}/by_name` | the nodes that many names name exactly |
 | `POST /{taxonomy}/search` | exact, prefix and fuzzy name search |
 | `POST /{taxonomy}/links` | the links of one kind for many bases (genome accessions without version, sequence accessions without region, ids), every version and source |
-| `GET /{taxonomy}/links_under?id=` | the links at and below a node, of every kind, streamed as NDJSON (not capped; `--no-export` does not refuse it) |
+| `GET /{taxonomy}/links_under?id=` | the links at and below a node, of every kind, streamed as NDJSON, one `[key, node id, source]` per line (not capped; `--no-export` does not refuse it) |
 | `GET /{taxonomy}/meta` | the taxonomy's metadata tables |
 | `GET /{taxonomy}/rank/{rank}` | the nodes of a rank, as NDJSON |
 | `GET /{taxonomy}/subtree?id=ID` | a node and everything below it in pre-order, as NDJSON |
@@ -40,8 +40,8 @@ string); lists hold at most `max_batch` (1000) entries.
 `GET /taxonomies` answers `{"api_version": 1, "max_batch": 1000, "taxonomies": [entry, ...]}`. The API
 version is an integer that changes with the wire format; `RemoteStore` refuses a server whose version is
 not its own (strict equality). An entry has `id`,
-`label` (`kind:version`), `kind`, `version`, `sources`, `built`, `fuzzy`, `nodes`, `names`,
-`aliases`, `links`, `provenance` (`{"omnitax": version that built it, "files": [{"source", "size", "sha256", "verified"}]}`: the files of the tree), `link_sources` (`{label: {"kind": "genome", "links": n, "provenance": {"files": [...]}}}`, in the order they were built: each source of links with the kind of its keys and the files its links came from), `ranks` and `name_classes` (`{rank: nodes}`, `{class: names}`, most first).
+`label` (`kind:version`), `kind`, `version`, `built`, `fuzzy`, `nodes`, `names`,
+`aliases`, `links`, `provenance` (`{"omnitax": version that built it, "files": [{"source", "size", "sha256", "verified"}]}`: the files of the tree), `link_sources` (`{label: {"kind": "genome", "links": n, "provenance": {"files": [...]}}}`, in the order they were built: each source of links with the kind of its keys and the files its links came from; `provenance` is empty for a source whose files are not recorded), `ranks` and `name_classes` (`{rank: nodes}`, `{class: names}`, most first). `name_from` and `name_to` are the ids of the taxonomy's names in the file, an internal detail.
 
 ## Records
 
@@ -68,7 +68,7 @@ node, under the id you asked for.
 records, `[node, name, class]`, `[old id, new id or null]` and `[key, node, name or null, source, kind, attrs or null]`;
 `GET /{taxonomy}/rank/{rank}` the node records of one rank (URL-encode a rank with a space) and
 `GET /{taxonomy}/subtree?id=ID` a node and everything below it, in pre-order: node records with a last element, whether the node is a leaf.
-They are what `Taxon.descendants` and `leaves`, `Taxonomy.subset`, `prune`, `add`, `stats`, `write` and `save` need when the taxonomy is remote.
+They are what `Taxon.descendants` and `leaves`, `Taxonomy.subset`, `prune`, `apply`, `stats`, `write` and `save` need when the taxonomy is remote.
 `--no-export` answers `403`.
 
 ## Errors

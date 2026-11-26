@@ -1,10 +1,10 @@
 # Design
 
-omnitax reads biological taxonomies (NCBI, GTDB, SILVA, Greengenes, Open Tree,
+omnitax reads biological taxonomies (NCBI, GTDB, SILVA, Greengenes2, Open Tree,
 custom) and answers the same questions about all of them, whether the taxonomy
-was just parsed into memory, sits in a SQLite file, or lives on a server.
-The aim is lean code: one algorithm layer on top of three small storage
-backends.
+was just parsed into a temporary SQLite file, sits in a file of its own, or lives
+on a server. The aim is lean code: one algorithm layer on top of two small
+storage backends (a SQLite file and a client of the server).
 
 ## Layers
 
@@ -44,7 +44,7 @@ backends.
 ```python
 import omnitax
 
-tax = omnitax.load("gtdb", version="232")          # parse into memory
+tax = omnitax.load("gtdb", version="232")          # parse into a temporary SQLite file
 tax = omnitax.open("taxonomy.sqlite", "ncbi")      # a file
 tax = omnitax.connect(url="https://…", taxonomy="ncbi")  # a server (or socket=)
 tax = omnitax.connect()   # $OMNITAX_DB, $OMNITAX_URL, $OMNITAX_SOCKET, default socket
@@ -75,8 +75,8 @@ tax.translate("562", other, top=0.95)        # multitax's top_perc heuristic
 tax.translate("562", other, weight="genome", cap=True, top=0.95)   # all of multitax's translate
 
 small = tax.subset(["g__Escherichia"], descendants=True)  # → a new Taxonomy, in a temporary file
-small = tax.prune(["d__Archaea"]).add("my_node", parent="g__Escherichia", rank="strain")
-tax.remove("g__Escherichia")   # one node; its children and genomes move to its parent
+small = tax.prune(["d__Archaea"])
+mine = tax.apply(nodes=[{"id": "my_node", "parent": "g__Escherichia", "rank": "strain"}], remove=["g__Bacillus"])   # edits: one rebuild
 small.save("taxonomy.sqlite")      # into a SQLite file (next to other taxonomies)
 small.write("tax.tsv", columns=["id", "rank", "name_lineage"])
 ```
@@ -120,7 +120,7 @@ A **link** attaches a *key* to a node of a taxonomy: `Link(key, node, name, sour
 keys they share, so everything that can name the same thing in two taxonomies is a link: a genome accession (GTDB and NCBI), a sequence accession (SILVA,
 NCBI, Greengenes), the id of a node of another taxonomy (OTT nodes list `ncbi:562`).  A link table is just `key → node` of that taxonomy.
 
-**Kinds.**  Each key has a *kind*, which says what it is and so how it is written and matched; all of it lives in one place, `omnitax.store` (`link_key`,
+**Kinds.**  Each key has a *kind*, which says what it is and so how it is written and matched; all of it lives in one place, `omnitax.links` (`link_key`,
 `split_key`, `match_link`), and the stores only ever see normalised keys and *bases*:
 
 | kind | key | normalised | base (what lookups ask for) | matching (`match_link`) |
@@ -145,7 +145,7 @@ their own ids (GTDB 214.1 to 232 goes through genomes, not through names).  `via
 `cap` unchanged; with ids as keys every node of the source subtree holds one, so a single-child chain can answer finer than the source node, which `cap` is for.
 
 **Genomes.**  A genome is stored under its full accession (`genome_key`): `GCF_000005845.1` and `GCF_000005845.2` are two genomes (assemblies are versioned), so are
-`GCA_000005845.1` and `GCF_000005845.1`.  Looking one up (`Taxonomy.genome`, `genomes`, i.e. `link(s)` of kind `genome`, and the join of `translate`) follows the rule above on
+`GCA_000005845.1` and `GCF_000005845.1`.  Looking one up (`link(s)` of kind `genome`, and the join of `translate`) follows the rule above on
 top of the stores' `links(kind, bases)`.  A versionless query finds the genome if one version is stored, a query for a version that is not stored falls back to the only stored one.  GTDB's
 metadata files carry the NCBI taxid of each genome; rather than a second kind of link, these are *genome links of the NCBI taxonomy*: `gtdb_links(version)`
 yields `Link(accession, ncbi taxid, organism, "gtdb:232")`, and `load("ncbi", assemblies=links)` (or `ncbi.with_links(links)`) adds them.  Real links carry old taxids (assembly summaries and GTDB metadata
@@ -158,7 +158,7 @@ which NCBI keeps current, and `gtdb:232`, a snapshot of release time) and may di
 `source` label (`Link.source`; the default is `taxonomy`, a loader's own links; `with_links(links, source=)`
 labels added ones), the file keeps the labels in the order they were built (`store.link_sources`, label to `LinkSource(kind, links, provenance)`: the `link_source` table, which `link.source`
 refers to, with the kind, the number of links and the files the links came from), and **nothing is dropped at build time**: a source that lists a key twice is an error, different
-sources may list it, on different nodes.  `link(key, kind, sources=)`, `links`, `genome(s)` and `translate(sources=, other_sources=)`
+sources may list it, on different nodes.  `link(key, kind, sources=)`, `links` and `translate(sources=, other_sources=)`
 take `sources`: a label, a list of labels in order of precedence, or `None` for all of the kind.  A lookup in *all*
 sources (`None`) finds the key when they agree on the node and is *ambiguous* when they disagree: the
 candidates (`Link`, with their sources) are listed exactly as the versions of an ambiguous accession, one
@@ -198,7 +198,7 @@ links to missing nodes; changes to the base's own nodes are one summary warning 
 keep the order they were given in (`link.seq`), which makes the taxdump export of a file the same as that of the files it came from.  In a taxdump, nodes with ids that are not numbers of an otherwise numeric
 taxonomy get the recipe's ids, avoiding every id of the export.
 
-**How SILVA, Greengenes2 and OTT plug in** (nothing of this is implemented; the research is in the mapping report): each is a *loader that emits links*, a pure addition.
+**How SILVA, Greengenes2 and OTT could plug in** (planned, nothing of this is implemented: see the [roadmap](https://github.com/Abrinca/omnitax/blob/main/ROADMAP.md)): each would be a *loader that emits links*, a pure addition.
 
 * **SILVA to NCBI:** `silva_ena_links(version)` reads `taxmap_slv_*` and `ncbi/taxmap_embl-ebi_ena_*` together and emits `Link(acc.start.stop, silva id, source="silva-ena:138.2", kind="seq")` for the SILVA taxonomy and
   `Link(acc.start.stop, ncbi taxid, ...)` for NCBI.  Sequences are many-to-one (510 000 for 11 000 SILVA nodes): the vote does the rest, merged taxids (1.7 %) follow the aliases.
@@ -211,7 +211,7 @@ taxonomy get the recipe's ids, avoiding every id of the export.
 
 ### The tree as nested intervals
 
-One depth-first pass numbers the nodes (`store.number_tree`): a node's `lft` is its position in pre-order (children in the
+One depth-first pass numbers the nodes (`dbwrite.number_tree`): a node's `lft` is its position in pre-order (children in the
 order of their ids), its `rgt` the last position in its subtree, so **the subtree of a node is the nodes whose `lft` is between
 its `lft` and `rgt`**, a range of one index (`node_by_lft`).  A parent that is no node makes a root; nodes in a cycle no root reaches
 have no numbers and no subtree.  `write_taxonomy` numbers the nodes after inserting them (3 million NCBI nodes: a few
@@ -260,18 +260,19 @@ The assembly summaries have no archive: links from `ncbi-assemblies` can be told
 ### Read-only views, copying edits
 
 `prune(ids)` removes the nodes and everything below (`keep=True` keeps the
-nodes themselves as leaves, which is what multitax's `prune` does); `remove`
-takes out one node and re-parents its children, so a tree is never broken.
-Subsets and edits keep nodes, extra names, aliases and genomes of what is left.
+nodes themselves as leaves, which is what multitax's `prune` does). `apply(remove=)`
+takes out single nodes, and refuses a node that has children unless the same call
+removes them or gives them another parent, so a tree is never broken.
+Subsets and edits keep nodes, extra names, aliases and links of what is left.
 
-Every `Taxonomy` is read-only.  `subset`, `prune`, `apply`, `add` and `remove` return a
+Every `Taxonomy` is read-only.  `subset`, `prune` and `apply` return a
 new taxonomy (built into a temporary file of its own) and never change the store they came from, so the same
 calls work on a file or a server (subset a remote NCBI into a local tree) and
 nothing is ever half-edited.  `save()` writes a taxonomy into a SQLite file.
 
 ### Temporary files
 
-There is one local store, `SqliteStore`; a taxonomy that is not in a file you gave (`load`, `subset`, `prune`, `apply`, `add`, `remove`, `with_links`) is built by
+There is one local store, `SqliteStore`; a taxonomy that is not in a file you gave (`load`, `subset`, `prune`, `apply`, `with_links`) is built by
 `Taxonomy.build(rows, kind, version, provenance, path=None, fuzzy=None)`: `write_taxonomy` into a file in a private `tempfile.mkdtemp` directory (of `$OMNITAX_TMPDIR`, else the
 system's: on this Fedora `/tmp` is a RAM disk, so NCBI's ~1.2 GB sit in memory, as the dicts of the first design did), opened as a `SqliteStore`.  The `Taxonomy` owns it:
 `close()` removes the directory, and a `weakref.finalize` on the *store* does it when the store is garbage collected (a taxon, a lazy `rows()` stream or a `with_links` result keeps
@@ -280,7 +281,7 @@ and on for `path`.  `Taxonomy(store)` reads kind, version and provenance from th
 
 Why a file and not `sqlite3.connect(":memory:")`: `connect()` gives every thread its own read-only connection by path and notices a replaced file by its inode; a plain in-memory database
 exists for one connection, which would need a second, locked single-connection code path, and a shared-cache one is discouraged by SQLite, cannot be `mode=ro` and vanishes with its last
-connection.  A temporary file has the one code path of a persistent file, works with threads, can be passed to `serve` as it is, and is copied to a new path by `VACUUM INTO` in `save()`, with the trigram index added to the copy when the caller asks for `fuzzy` and the file has none (NCBI: 6 s against 65 s for a rebuild).  What it costs: an edit is a rebuild (GTDB seconds, NCBI about 90 s), so edits are batched (`apply(nodes=, links=, remove=)`; `add` and `remove` are `apply` of one row), and a read of a
+connection.  A temporary file has the one code path of a persistent file, works with threads, can be passed to `serve` as it is, and is copied to a new path by `VACUUM INTO` in `save()`, with the trigram index added to the copy when the caller asks for `fuzzy` and the file has none (NCBI: 6 s against 65 s for a rebuild).  What it costs: an edit is a rebuild (GTDB seconds, NCBI about 90 s), so edits are batched in one `apply(nodes=, links=, remove=)`, and a read of a
 local taxonomy is a SQL query where it was a dict lookup (the record cache of `SqliteStore` and the nested intervals keep that small).  The word index stays (prefix search needs it);
 the secondary indexes are created after the bulk insert for a new file (`schema.INDEXES`), which is cheaper than keeping them up to date and also smaller.  Measured on the real NCBI new_taxdump: see the changelog.
 
@@ -332,9 +333,10 @@ Which rule works best is measured, not argued.  The leave-out benchmark
 GTDB r232 genomes with known NCBI taxid, placed into NCBI, standard ranks) shows
 that `threshold` beats `top` at equal precision (it never answers "none", and
 resolves deeper), and that 0.5 is too eager: leaving out a whole species,
-precision is 68 % at 0.5, 81 % at 0.7, **91 % at 0.9** (mean rank still
-2.6 of 6, 17 % of answers at genus or below), 93 % at 0.95 and 0.99, where
-resolution collapses.  0.9 is the elbow, hence the default.
+85.3 % of the answers are not wrong at 0.5, 91.6 % at 0.7, **95.6 % at 0.9** (20 % of
+the answers correct at genus or finer), 96.3 % at 0.95 and 96.8 % at 0.99, where
+resolution collapses (10 % at genus or finer).  0.9 is the elbow, hence the default.
+Method and tables: the [translation page](../guides/translation.md).
 
 `translate` adds two orthogonal options, measured by `benchmarks/translate_weights.py`:
 
@@ -353,12 +355,12 @@ resolution collapses.  0.9 is the elbow, hence the default.
   and everything that needs ranks takes `ranks=`; the abstention lift uses the `ranks` it is given, not `GTDB_RANKS`.  multitax's translation is `weight="genome", cap=True` with `top=`.
 
 `consensus` has neither (its weights are the caller's, and it has no source node).  In the benchmark leaf
-weighting is a small gain (leave-one-species-out at 0.9: precision 90.8 → 91.6 %, yield 2.13 → 2.09) and
-the cap trades resolution for precision (93.1 %, yield 2.01; leaf+cap 93.8 %, yield 1.97); the table is in the
-benchmark README.  The default is `leaf`, no cap.
+weighting is a small gain (0.3 to 1.6 points of precision over genome weights); the cap was measured earlier,
+before the truth was lifted to its formal ancestor: at 0.9 it bought 2.3 points of precision for 0.12 of yield, and is not in the current
+grid (benchmark README).  The default is `leaf`, no cap.
 
 **Details.** `consensus` and `translate` take `details=True` and then return a `Placement(taxon, support,
-total, votes)` (one mechanism: both compose three steps, `votes_of` (who votes, with their lineages),
+total, votes, abstained)` (one mechanism: both compose three steps, `votes_of` (who votes, with their lineages),
 `decide` (the id of the answer, by `threshold` or `top`; these are in `omnitax.consensus`, pure functions over lineages) and `_answer` (the rank lift), and `_placement`
 turns the votes into the object): `support` is the weight at or below the *final* taxon
 (after the rank lift and the cap), `total` the voting weight, `votes` the whole input distribution as
@@ -453,8 +455,8 @@ taxonomy for `children`.
 
 Writes: one transaction per taxonomy, replacing an existing `kind:version` inside it.  A new file is
 written as `FILE.part` without a journal and renamed; an existing file keeps its rollback journal
-and takes the lock only for the commit, and is `VACUUM`ed afterwards when a taxonomy was replaced.  Indexes exist before the insert (random inserts, still fast:
-NCBI in about 35 s).
+and takes the lock only for the commit, and is `VACUUM`ed afterwards when a taxonomy was replaced.  The secondary indexes are created after the
+bulk insert of a new file.
 
 ## Server
 
@@ -486,7 +488,7 @@ The server has no authentication and no rate limit: those belong to the host app
   `kind:version`); modifiers `+assemblies` and `+gtdb:232` add genomes to `ncbi`; `--file KIND=PATH`
   uses local files; `custom:NAME` loads a table.  The spec grammar is `loaders.parse_spec`.  Files are parsed as streams straight into the file.
 * `omnitax export-taxdump DIR`: a taxonomy as NCBI-style taxdump files (see Taxdumps below).
-* `omnitax list`, `lookup`, `lineage`, `search`, `genome`, `link` (`--kind seq`, ...), `translate` (`--via KIND`): queries against a file, a server or
+* `omnitax list`, `lookup`, `lineage`, `search`, `link` (`--kind seq`, ...), `translate` (`--via KIND`): queries against a file, a server or
   the environment default (`-t kind:version` picks the taxonomy), TSV with a header.
 * Names that tie in rank are ordered by the node id: numerically when it is digits (`9` before `10`), else as text (`write_taxonomy` sorts the names so in SQL), so every store, `search`, `by_name` and `annotate` agree.
 * `omnitax annotate [FILE]`: adds columns of taxa (id, name, rank, lineage, a rank such as genus) to a table, one batch of rows at a time:
@@ -499,8 +501,8 @@ The server has no authentication and no rate limit: those belong to the host app
 
 * No search across several taxonomies (owner's decision): the ids of different taxonomies mean different things and so
   would the ranks, and a ranking across them would be a guess.  Search one taxonomy, or ask each.
-* No mutable shared trees, no lazily built caches to manage (`build_lca`, `build_lineages`):
-  lookups are fast enough per backend, and memory keeps parent/child dicts from the start.
+* No mutable trees (so no `add` and `remove` on a taxonomy: edits are `apply`, which makes a copy) and no lazily built caches to manage
+  (multitax's `build_lca`, `build_lineages`): lookups are fast enough per backend.
 * No compatibility layer for multitax or for the previous (NCBI-only) schema or wire format.
 * No taxid autocomplete (digits completing ids), no genetic code tables: `search` is about names.
   Genetic codes survive as node attributes.
@@ -518,9 +520,8 @@ The server has no authentication and no rate limit: those belong to the host app
   `cache_dir` (an existing file is reused; delete it to refresh).  There is no
   separate `output` option.  Assembly summaries are streamed and never stored
   unless `cache_dir` is given.
-* Memory: parsing NCBI (3.0M nodes) peaks at 1.5 GB, OTT (4.5M) at about 3 GB.
-  Nodes are tuples sharing interned ids and one attribute dict per distinct
-  attribute set.
+* Memory: `omnitax build` streams into the file; NCBI peaks at about 1.1 GB, since the nodes of the taxdump are read once for
+  their scientific names.  `load` writes the same temporary file (see *Temporary files*).
 * SILVA's `current/` URL moved to another release; the release-specific
   `release_138_2/` path is used.
 * `omnitax.Taxonomy` and `omnitax.Taxon` are the core classes (the NCBI-only ones are gone).

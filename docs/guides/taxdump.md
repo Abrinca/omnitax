@@ -47,7 +47,7 @@ gtdb-taxdump and ictv-taxdump releases:
   (a genome that moves from GenBank to RefSeq keeps its taxid), `GCF_013185635.1` is `013185635`, with the constants of TaxonKit in the other columns of `nodes.dmp`.
   `taxid.map` then has the genome's taxid; without genome nodes, its species'.
 
-The xxHash64 comes from the [`xxhash`](https://pypi.org/project/xxhash/) package when it is installed (`pip install omnitax[taxdump]`), else from a small pure-Python
+The xxHash64 comes from the [`xxhash`](https://pypi.org/project/xxhash/) package when it is installed (the `taxdump` extra, see [Install](../install.md)), else from a small pure-Python
 implementation of omnitax (tested against the package and published digests): the same ids, three times slower (GTDB 232: 34 s against 12 s).
 
 ### What is reproduced, and what is not

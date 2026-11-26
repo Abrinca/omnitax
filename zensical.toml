@@ -1,7 +1,7 @@
 [project]
 site_name = "omnitax"
 site_url = "https://abrinca.github.io/omnitax/"
-site_description = "Taxonomy as Python objects, from a file, a socket or a server: the NCBI taxonomy as one SQLite file, a small server and a library."
+site_description = "Biological taxonomies (NCBI, GTDB and a few more) as Python objects, in a SQLite file or behind a small server, with benchmarked translation between NCBI and GTDB."
 site_author = "Abrinca"
 copyright = "MIT &middot; Abrinca"
 docs_dir = "docs"
@@ -16,6 +16,7 @@ nav = [
   { "Quick start" = "quickstart.md" },
   { "Guides" = [
     { "Python API" = "guides/python-api.md" },
+    { "Translation between taxonomies" = "guides/translation.md" },
     { "NCBI taxonomy without pitfalls" = "guides/ncbi-taxonomy.md" },
     { "Adding your own taxa" = "guides/overlays.md" },
     { "Taxdumps" = "guides/taxdump.md" },
@@ -34,6 +35,7 @@ nav = [
     { "Changelog" = "project/changelog.md" },
     { "License" = "project/license.md" },
     { "Development" = "project/development.md" },
+    { "How omnitax differs" = "project/comparison.md" },
     { "Design" = "project/design.md" },
   ] },
 ]

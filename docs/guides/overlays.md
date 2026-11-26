@@ -120,8 +120,7 @@ mine = ncbi.apply(
 )
 ```
 
-Errors name the row (`nodes[1]: the parent nope is unknown`). In data, `"parent": None` makes a root (a blank cell of a file leaves the parent as it is). `ncbi.add(...)` and `ncbi.remove(...)` are
-`apply` of one row each (`remove` moves the children and the links to the parent, as it always did) and cost a rebuild each.
+Errors name the row (`nodes[1]: the parent nope is unknown`). In data, `"parent": None` makes a root (a blank cell of a file leaves the parent as it is). `apply` is the only way to edit a taxonomy: to add a node, give a new id; to change one, give its id with the new values; to remove one, list it in `remove`. A node with children needs them removed too, or given another parent in the same call (`{"id": child, "parent": up}`; `None` makes a root). The links of a removed node are dropped unless the same call links their keys to another node. Removing an id that is no node logs a warning. Applying the same rows twice gives the same taxonomy.
 
 ## Limits
 

@@ -1,8 +1,8 @@
 # build
 
 ```text
-omnitax build -o FILE SPEC... [--file KIND=PATH]... [--cache-dir DIR] [--no-fuzzy]
-              [--columns COLS] [--sep SEP] [--custom-header] [-q] [--log-level LEVEL]
+omnitax build -o FILE SPEC... [--file KIND=PATH]... [--source-url KIND=URL]... [--cache-dir DIR] [--overlay DIR|FILE]...
+              [--no-fuzzy] [--columns COLS] [--sep SEP] [--custom-header] [-q] [--log-level LEVEL]
 ```
 
 Adds taxonomies to a SQLite file (created if it does not exist). One file holds any number; the
@@ -26,12 +26,14 @@ Add `--overlay DIR` (repeatable, applied in order to each SPEC) to change the ta
 
 Modifiers: `ncbi+assemblies` and `ncbi+gtdb:VERSION` add genomes (below), and `gtdb:VERSION+representatives`
 keeps only the species-representative genomes of that release (it also reads the release's metadata
-files; with `--file`, pass them too). `--source-url KIND=URL` downloads from your own URL instead of the default.
+files; with `--file`, pass them too).
 
 | Option | Default | Meaning |
 |---|---|---|
 | `-o`, `--output FILE` | required | the SQLite file |
-| `--file KIND=PATH` | download | a local file instead of a download; repeatable (`--file gtdb=bac120.tsv.gz --file gtdb=ar53.tsv.gz`). Plain, `.gz`, tarballs and directories work |
+| `--file KIND=PATH` | download | a local file instead of a download; repeatable (`--file gtdb=bac120.tsv.gz --file gtdb=ar53.tsv.gz`). Plain, `.gz`, tarballs and directories work. `KIND` is the kind of the SPEC (`ncbi`, `gtdb`, `custom`, `taxdump`, ...), or `gtdb-links` for the GTDB metadata of `ncbi+gtdb:VERSION` |
+| `--source-url KIND=URL` | the default | download from this URL instead of the default; repeatable |
+| `--overlay DIR\|FILE` | none | apply an overlay to every SPEC, in the order given; repeatable ([Adding your own taxa](../guides/overlays.md)) |
 | `--cache-dir DIR` | temporary | keep downloads there and reuse them (delete a file to refresh it) |
 | `--no-fuzzy` | off | skip the trigram index, which fuzzy and substring search need (about 5 % of an NCBI file); the word index (word starts, abbreviations) stays |
 | `--columns`, `--sep`, `--custom-header` | `id,parent,rank,name`, tab, no | `custom`: the columns of the table (`id` and `parent` are required; name any others `-`), its separator, whether it has a header |
@@ -53,7 +55,7 @@ omnitax build -o taxonomies.sqlite --file gtdb=bac120.tsv.gz --file gtdb=ar53.ts
 Genomes link taxonomies (they are *links* of kind `genome`; sequence accessions and the ids of other taxonomies are links too, see the [Python guide](../guides/python-api.md#links-genomes-sequences-other-taxonomies-ids)): GTDB's own files name the genome (`RS_GCF_000005845.2`) of each species;
 NCBI's assembly summaries name its taxid. Two modifiers of `ncbi` add them as genomes of NCBI:
 
-- `ncbi+assemblies`: NCBI's RefSeq and GenBank assembly summaries (about 2.5 million genomes, with their
+- `ncbi+assemblies`: NCBI's RefSeq and GenBank assembly summaries (about 4.6 million genome links, with their
   organism names; streamed, not stored unless `--cache-dir` is given).
 - `ncbi+gtdb:232`: the NCBI taxid of every genome of GTDB 232, from GTDB's metadata files (two
   downloads of about 100 MB; `--file gtdb-links=PATH` for local copies). It is much smaller than the
@@ -66,7 +68,7 @@ others (and a few it deleted). The build moves such a link to the node the id wa
 Both can be combined (`ncbi+assemblies+gtdb:232`). The two *sources* overlap and may disagree (GTDB's taxids
 are a snapshot of the release): every link is kept with its source (`ncbi-assemblies`, `gtdb:232`), nothing is dropped,
 and the build reports how many accessions the sources put on different nodes. Which source decides is a choice at query
-time (`--source`, [`genome`](query.md)). A genome listed twice within one source is an error: the build fails and the
+time (`--source`, [`link`](query.md)). A genome listed twice within one source is an error: the build fails and the
 file stays as it was. With genomes in both, `omnitax translate`
 and `Taxonomy.translate` go from GTDB to NCBI and back, and between GTDB releases:
 
@@ -127,7 +129,7 @@ build, since the nodes of the taxdump are read once into memory for their scient
 |---|---|---|
 | `ncbi` (3.0 M nodes, 4.2 M names, with fuzzy index) | 59 s | 1.15 GB |
 | `ncbi --no-fuzzy` | 44 s | 1.00 GB |
-| `ncbi+assemblies` (2.5 M genomes, incl. download) | 3 min | 1.34 GB |
+| `ncbi+assemblies` (4.6 M genome links, incl. download) | 3 min | 1.34 GB |
 | `gtdb:232 ncbi+gtdb:232` (0.9 M genome links, incl. downloads) | 2 min 43 s | 1.40 GB |
 
 Times include downloads from a fast connection.

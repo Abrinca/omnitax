@@ -9,7 +9,7 @@ uv run pytest
 
 Check Python 3.12 too (the minimum), for example with
 `uv run --python 3.12 --isolated --with-editable . --with pytest --with starlette --with uvicorn --with anyio pytest`.
-CI runs the suite on 3.12 and 3.14.
+The repository has two GitHub Actions workflows in `.github/workflows/` (the tests on Python 3.12 and 3.14, and the documentation build); they are not active yet, and CI, PyPI and tags wait for the owner (see the [roadmap](https://github.com/Abrinca/omnitax/blob/main/ROADMAP.md)). Linux is the only platform that is tested.
 
 ## Documentation
 
@@ -22,14 +22,14 @@ uvx zensical build --clean --strict   # what CI runs: broken links fail the buil
 
 ## Tests
 
-The tests use tiny hand-written files in the real formats (`tests/data/`: a NCBI taxdump, GTDB
-taxonomy and metadata, SILVA, Greengenes, Open Tree, a custom table). Nothing is downloaded by default.
+The tests use small files in the real formats (`tests/data/`): a hand-written NCBI taxdump and GTDB taxonomy and metadata, a custom table, trees taken from multitax's tests (MIT; `tests/data/multitax/README.md`), and **real subsets** of NCBI, GTDB, SILVA, Greengenes2, Open Tree and ictv-taxdump in `tests/data/real/` (cut by `scripts/make_test_data.py`; sources, checksums and licences are in the README there). Nothing is downloaded by default.
 
 | File | Covers |
 |---|---|
-| `test_core.py` | `Taxonomy` and `Taxon`: lineage, ranks, consensus, translation, copies, export, search. **Every test runs on the SQLite store and the remote store** (`conftest.backend`), which must answer identically |
+| `test_core.py` | `Taxonomy` and `Taxon`: lineage, ranks, consensus, translation, copies, export, search. The tests that take the `backend` fixture (`conftest.backend`) run on the SQLite store and the remote store, which must answer identically |
 | `test_stores.py` | the conformance test: one adversarial `Rows` (alias chains and cycles, `parent == id`, names and genomes of unknown nodes, versioned accessions, repeats) into a `SqliteStore` and a `RemoteStore` over it; every primitive must answer alike |
 | `test_loaders.py` | every file format |
+| `test_overlay.py`, `test_taxdump.py` | overlays (the rules, the errors with file and line, applying twice) and taxdump export and import (ids, collisions, round trips) |
 | `test_sqlite.py` | several taxonomies in one file, replacing, failed writes, other layouts, threads |
 | `test_server.py` | the endpoints and the standalone app in process: errors, mounting, the API version; `RemoteStore` batching |
 | `test_client.py` | the transport: base URLs, path prefixes, retries, connection errors |

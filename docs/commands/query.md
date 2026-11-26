@@ -24,7 +24,7 @@ reported on stderr and makes the exit status 1.
   one line per standard rank (domain to species), empty where the lineage has none.
 - **`search`**: autocomplete: names that equal `TEXT` and, by `--match`, that start with it or have a word that does (`prefix`,
   the default: `sapiens` finds *Homo sapiens*, `e. coli` *Escherichia coli*), contain it (`substring`) or resemble it
-  (`fuzzy`, tolerating typos such as `escherichia colli`), best first (the [ranking](../guides/python-api.md#taxa)).
+  (`fuzzy`, tolerating typos such as `escherichia colli`), best first (the [ranking](../guides/python-api.md#search)).
   The output has the `matched` name and its `class` besides the taxon; `--rank species` keeps one rank and `--class name`
   (repeatable) only names of that class; `--within ID` only the node and its descendants (`name` is the scientific name; the available ones are in the error of an unknown one).
   Without `--class`, authorities (`Name Author, 1870`) only match exactly. A trailing space ends the last word.
@@ -39,17 +39,20 @@ reported on stderr and makes the exit status 1.
   output names the `source` of the link. `omnitax list` shows the sources and their link counts.
   Other kinds with `--kind` ([links](../guides/python-api.md#links-genomes-sequences-other-taxonomies-ids)): `seq` (sequence accessions, with or without a region
   `ACC.start.stop`), or the kind of a taxonomy (`--kind ncbi 562`: the taxonomy's own ids, merged ones reaching their current node, source `identity`; no `--source`, no `--gca-gcf`).
-- **`translate`**: the node of another taxonomy of the same file or server that holds the same
-  genomes: `--to gtdb:232`, with the consensus rule of the [Python API](../guides/python-api.md#lca-consensus-translation)
-  (`--threshold`, default 0.9, or `--top`; not both; `--min-informative F` (default 0.2; `off` for plain voting; `--top` has none) lets votes above a node abstain there and lifts informal species; `--threshold 0.8` is the value for placing novel genomes, 0.9 for naming; the defaults (0.9 and 0.2) are those of the conversion, measured for GTDB 232 → NCBI 2026-11 only ([benchmarks](https://github.com/Abrinca/omnitax/tree/main/benchmarks)); translation needs genome accessions in both taxonomies, so SILVA, Greengenes and OTT are out; see [abstention](../guides/python-api.md#abstention-placeholders-that-say-nothing-below-their-rank)). `--details` adds `support` (the weight at or below the answer) and `total` (the weight that voted). `--weight leaf` (default) lets every leaf of the source
-  vote once, `--weight genome` every genome; `--cap` never answers finer than the source node (see the
-  [Python guide](../guides/python-api.md#lca-consensus-translation)); the taxonomies are joined through the keys they share (genome accessions as for `link`, `--gca-gcf` too; sequence accessions; the ids of one taxonomy that the other has links to); `--via KIND` (repeatable) uses only those kinds; `--source` and `--to-source` choose the link sources of the taxonomy translated from and into: a genome that several sources link votes once, with the node of the first source). Needs genomes in both taxonomies (see
-  [`build`](build.md#genomes-and-translation)).
+- **`translate`**: the node of another taxonomy of the same file or server that holds the same genomes: `--to ncbi`. The method, the defaults and the benchmark are on the [translation page](../guides/translation.md). Options:
+  - `--threshold T` (default 0.9) or `--top SHARE` (multitax's rule; not both).
+  - `--min-informative F|off` (default 0.2): abstention of votes above a node. `--top` has none.
+  - `--weight leaf|genome` (default `leaf`): every source leaf votes once, or every genome.
+  - `--cap`: never answer finer than the source node.
+  - `--details`: adds `support` (the weight at or below the answer) and `total` (the weight that counted).
+  - `--gca-gcf`, `--via KIND`, `--source`, `--to-source`: which keys join the two taxonomies, and which link sources count.
+
+  The defaults are those of the conversion, measured for GTDB 232 → NCBI only. Both taxonomies need genome links (see [`build`](build.md#genomes-and-translation)); SILVA, Greengenes2 and Open Tree have none. **The command has no `--ranks` and no `--exclude`**, which the benchmark used: without them informal NCBI species abstain less well, and a clade such as GTDB's *Arenimonas* comes out as *Gammaproteobacteria* where Python with `ranks=omnitax.GTDB_RANKS` gives *Arenimonas* ([details](../guides/translation.md#the-command-line-differs-from-the-benchmark)).
 
 ```bash
 omnitax lookup --db taxonomies.sqlite -t ncbi 562 "Homo sapiens"
 omnitax lineage --db taxonomies.sqlite -t gtdb:232 --standard g__Escherichia
-omnitax search --url https://omnitax.example.org -t ncbi --fuzzy --rank species "bacilus subtilis"
+omnitax search --url https://omnitax.example.org -t ncbi --match fuzzy --rank species "bacilus subtilis"
 omnitax translate --db taxonomies.sqlite -t gtdb:232 --to ncbi "s__Escherichia coli"
 ```
 
