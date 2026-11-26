@@ -116,21 +116,21 @@ def test_apply_a_directory_and_data_together(tmp_path) -> None:
     assert [t.id for t in ncbi["x:b"].lineage()][-3:] == ["2", "x:a", "x:b"]
 
 
-def test_add_and_remove_are_applies(backend) -> None:
+def test_reparenting_and_roots_are_rows_of_the_apply(backend) -> None:
     ncbi = backend("ncbi:current")
-    added = ncbi.add("mine", 562, "Mine", "strain", color="red")
+    added = ncbi.apply(nodes=[{"id": "mine", "parent": 562, "name": "Mine", "rank": "strain", "color": "red"}])
     assert added["mine"].parent.id == "562" and added["mine"].attrs == {"color": "red"} and ncbi.get("mine") is None
-    root = added.add("top", None)
-    assert root["top"].parent is None
-    removed = ncbi.remove(562)
-    assert removed["83333"].parent.id == "561" and removed.get("562") is None and removed.get("12") is None  # its merged ids are deleted with it
+    assert added.apply(nodes=[{"id": "top", "parent": None}])["top"].parent is None  # None: a root
+    removed = ncbi.apply(nodes=[{"id": "83333", "parent": 561}], remove=[562])  # the child moves up by a row of its own
+    assert removed["83333"].parent.id == "561" and removed.get("562") is None and removed.get("12") is None  # the merged ids of a removed node are deleted with it
 
 
 def test_removing_a_node_with_many_children_is_one_warning(backend, caplog) -> None:
     import logging
 
     caplog.set_level(logging.WARNING, logger="omnitax")
-    backend("ncbi:current").remove(561)  # its three children move up
+    ncbi = backend("ncbi:current")
+    ncbi.apply(nodes=[{"id": t.id, "parent": "2"} for t in ncbi["561"].children], remove=[561])  # its three children move up
     assert [r.getMessage()[:40] for r in caplog.records if r.levelno == logging.WARNING] == ["the overlay changes 3 of the taxonomy's "]
 
 

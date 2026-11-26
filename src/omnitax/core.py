@@ -2,7 +2,7 @@
 
 Nothing here knows whether the nodes sit in a SQLite file or behind a
 server; it only calls the batched primitives of :class:`~omnitax.store.Store`.
-Taxonomies are read-only: ``subset``, ``prune``, ``apply``, ``add``, ``remove`` and
+Taxonomies are read-only: ``subset``, ``prune``, ``apply`` and
 ``with_links`` return new taxonomies, each in a temporary SQLite file of its own (see :meth:`Taxonomy.build`).
 """
 
@@ -649,23 +649,6 @@ class Taxonomy:
             ((old, new) for old, new in rows.aliases if new is None or ok(new)),
             (g for g in rows.links if ok(g.node)),
             rows.meta,
-        )
-
-    def add(self, id: str | int, parent: Id | None, name: str | None = None, rank: str = "no rank", **attrs: object) -> Taxonomy:
-        """With one more node (``parent=None``: a root): a rebuild, so to add many use :meth:`apply`."""
-        if self.get(id) is not None:
-            raise ValueError(f"{id} exists already")
-        return self.apply(nodes=[{**attrs, "id": str(id), "parent": None if parent is None else self[parent].id, "rank": rank, **({} if name is None else {"name": name})}])
-
-    def remove(self, id: Id) -> Taxonomy:
-        """Without one node; its children and links move to its parent (a rebuild, see :meth:`apply`)."""
-        gone = self[id]._rec
-        children = self.store.children([gone.id]).get(gone.id, [])
-        moved = [g for g in self.store.rows().links if g.node == gone.id and gone.parent]
-        return self.apply(
-            nodes=[{"id": r.id, "parent": gone.parent} for r in children],
-            links=[{**(g.attrs or {}), "key": g.key, "node": gone.parent, "kind": g.kind, "name": g.name or "", "source": g.source} for g in moved],
-            remove=[gone.id],
         )
 
     def with_links(self, links: Iterable[tuple], source: str | None = None, kind: str | None = None) -> Taxonomy:

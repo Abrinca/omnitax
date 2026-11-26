@@ -10,6 +10,7 @@ import pytest
 
 import omnitax
 from omnitax import GTDB_RANKS, Taxonomy
+from omnitax.overlay import OverlayError
 
 DATA = Path(__file__).parent / "data"
 
@@ -346,7 +347,7 @@ def test_cap_falls_back_to_no_cap_without_standard_ranks(src, dst, plain) -> Non
 
 def test_excluded_genomes_do_not_share_a_leafs_weight(src, dst) -> None:
     # S1's eight genomes: seven now in T5, one in T1; S2, S3, S4 have one each (T2, T3, T4)
-    rows = dst.add("T5", "G2", rank="species").store.rows()
+    rows = dst.apply(nodes=[{"id": "T5", "parent": "G2", "rank": "species"}]).store.rows()
     moved = Taxonomy.build(rows._replace(links=[g._replace(node="T5") if g.node == "T1" and g.key != "GCF_100000001.1" else g for g in rows.links]), "dst", "t")
     assert src.translate("G", moved, threshold=0.3).id == "G2"
     # excluding T5: S1 keeps its whole vote for the genome that still votes, so four leaves weigh 1/4 each
@@ -365,7 +366,7 @@ def test_translate_options_still_reach_consensus(src, dst) -> None:
 
 
 def test_translate_between_versions_of_one_taxonomy(gtdb) -> None:
-    other = gtdb.add("g__Esch", "f__Enterobacteriaceae", rank="genus")  # the same genomes, grouped elsewhere
+    other = gtdb.apply(nodes=[{"id": "g__Esch", "parent": "f__Enterobacteriaceae", "rank": "genus"}])  # the same genomes, grouped elsewhere
     assert gtdb.translate("g__Escherichia", other).id == "g__Escherichia"
 
 
@@ -502,29 +503,35 @@ def test_subset(ncbi) -> None:
     assert "9606" not in with_below and ncbi.get("9606") is not None  # the source is untouched
 
 
-def test_prune_add_remove_return_new_taxonomies(ncbi_linked, gtdb) -> None:
+def test_prune_and_apply_return_new_taxonomies(ncbi_linked, gtdb) -> None:
     ncbi = ncbi_linked
     pruned = ncbi.prune(562)
     assert "562" not in pruned and "83333" not in pruned and "561" in pruned
     assert pruned.link("GCF_000005845") is None and pruned.link("GCF_000000002").taxon.id == "564"
     kept = ncbi.prune(562, keep=True)
     assert "562" in kept and kept[562].leaves() == [kept[562]]
-    added = ncbi.add("my_strain", parent=562, name="Mine", rank="strain", color="red")
+    added = ncbi.apply(nodes=[{"id": "my_strain", "parent": 562, "name": "Mine", "rank": "strain", "color": "red"}])
     assert added["my_strain"].parent.id == "562" and added["my_strain"].attrs["color"] == "red"
-    assert "my_strain" not in ncbi and added.add("x", None)["x"].parent is None
-    with pytest.raises(ValueError):
-        ncbi.add(562, parent=561)
-    with pytest.raises(KeyError):
-        ncbi.add("y", parent="nope")
-    removed = ncbi.remove(562)
+    assert "my_strain" not in ncbi and added.apply(nodes=[{"id": "x", "parent": None}])["x"].parent is None  # None: a root
+    assert ncbi.apply(nodes=[{"id": 562, "parent": 561}]).stats() == ncbi.stats()  # an existing id is changed (here: to what it is): applying is idempotent
+    with pytest.raises(OverlayError, match="is unknown"):
+        ncbi.apply(nodes=[{"id": "y", "parent": "nope"}])
+    with pytest.raises(OverlayError, match="is a number"):
+        ncbi.apply(nodes=[{"id": "99999", "parent": "561"}])  # numbers are NCBI's
+    with pytest.raises(OverlayError, match="children without a parent"):
+        ncbi.apply(remove=[562])  # unlike the old remove(), a node with children is not removed silently
+    genome = ncbi.link("GCA_000000001")
+    moved = {"key": genome.key, "node": "561", "name": genome.name or "", "source": genome.source}
+    removed = ncbi.apply(nodes=[{"id": "83333", "parent": "561"}], remove=[562])  # what remove() did, said in full: the children to the parent ...
     assert removed[83333].parent.id == "561" and "562" not in removed
-    assert removed.link("GCA_000000001").taxon.id == "561"  # genomes move up
+    assert removed.link("GCA_000000001") is None  # ... and the links of the node are dropped, unless they are given a node
+    assert ncbi.apply(nodes=[{"id": "83333", "parent": "561"}], links=[moved], remove=[562]).link("GCA_000000001").taxon.id == "561"
     assert "562" in ncbi and ncbi[562].parent.id == "561"
     assert ncbi.stats()["nodes"] == 13 and pruned.stats()["nodes"] == 11
 
 
 def test_edits_keep_names_aliases_and_kind(ncbi) -> None:
-    copy = ncbi.add("z", parent=1)
+    copy = ncbi.apply(nodes=[{"id": "z", "parent": 1}])
     assert copy.kind == "ncbi" and copy["12"].id == "562" and copy.search("bacterium coli")[0].id == "562"
 
 
@@ -652,7 +659,7 @@ def test_meta_tables(ncbi, gtdb) -> None:
     assert ncbi.meta["genetic_codes"]["11"]["name"].startswith("Bacterial")
     assert ncbi[562].attrs["genetic_code"] == 11 and str(ncbi[562].attrs["genetic_code"]) in ncbi.meta["genetic_codes"]
     assert dict(gtdb.meta) == {}
-    assert ncbi.subset(["562"]).meta == ncbi.meta and ncbi.add("x", 1).meta == ncbi.meta  # copies keep them
+    assert ncbi.subset(["562"]).meta == ncbi.meta and ncbi.apply(nodes=[{"id": "x", "parent": 1}]).meta == ncbi.meta  # copies keep them
 
 
 # -- ported from multitax: mixed-depth tree, skipped ranks, copies on odd input, real-file translation ---------------
@@ -759,18 +766,16 @@ def test_prune_keep_with_nested_ids_keeps_only_the_outer_one(unit) -> None:
     assert pruned["2.1"].leaves() == [pruned["2.1"]] and "3.2" not in pruned
 
 
-def test_add_defaults_and_remove_edge_cases(unit) -> None:
-    grown = unit.add("5.3", "4.4").add("6.1", "5.3", name="Node6.1", rank="rank-6")
+def test_apply_defaults_and_removal_edge_cases(unit) -> None:
+    grown = unit.apply(nodes=[{"id": "6.1", "parent": "5.3", "name": "Node6.1", "rank": "rank-6"}, {"id": "5.3", "parent": "4.4"}])  # a child before its parent
     assert (grown["5.3"].name, grown["5.3"].rank) == ("5.3", "no rank")  # the id names a node, no rank: "no rank"
     assert ids(grown["6.1"].lineage()) == ["1", "2.2", "3.4", "4.4", "5.3", "6.1"] and grown["6.1"].rank == "rank-6"
-    with pytest.raises(ValueError):
-        grown.add("5.1", "4.4")
-    with pytest.raises(KeyError):
-        unit.remove("XXX")
-    headless = unit.remove("1")  # its children become roots: no tree-wide LCA, but every subtree is intact
+    assert grown.apply(nodes=[{"id": "5.1", "parent": "4.4"}]).stats() == grown.stats()  # an existing id: changed, here to what it is
+    assert unit.apply(remove=["XXX"]).stats() == unit.stats()  # no such node: a warning, nothing to remove
+    headless = unit.apply(nodes=[{"id": t.id, "parent": None} for t in unit["1"].children], remove=["1"])  # its children become roots: no tree-wide LCA, but every subtree is intact
     assert headless.stats()["nodes"] == 13 and headless["2.1"].parent is None and headless["4.6"].parent is None
     assert headless.lca(["4.1", "4.6"]) is None and headless.lca(["4.1", "4.2"]).id == "2.1"
-    assert unit.remove("5.2").stats()["nodes"] == 13 and "5.2" not in unit.remove("5.2")
+    assert unit.apply(remove=["5.2"]).stats()["nodes"] == 13 and "5.2" not in unit.apply(remove=["5.2"])
 
 
 def test_write_separators(unit, tmp_path: Path) -> None:

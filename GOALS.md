@@ -85,9 +85,9 @@ maintenance of many loaders.
 - No docs page yet that presents method and results.
 
 ### 4. Changing taxonomies
-- add/remove/prune/subset, taxdump export and import done; overlays in
-  progress. Missing: release-to-release history in exported merged.dmp /
-  delnodes.dmp, GTDB release-to-release aliases.
+- Done: `apply` (overlay files or Python data), `subset`/`prune`, taxdump
+  export and import. Missing: release-to-release history in exported
+  merged.dmp / delnodes.dmp, GTDB release-to-release aliases.
 
 ### 5. Reproducibility
 - Done: dated NCBI versions, monthly archive rebuilds, per-file sha256 and

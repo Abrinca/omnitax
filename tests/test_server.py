@@ -157,7 +157,7 @@ def test_a_file_that_changes_is_followed(tmp_path) -> None:
     tax.save(path)
     with TestClient(create_app(path)) as client:
         assert client.post("/custom:t/nodes", json={"ids": ["new"]}).json()["nodes"] == {}
-        tax.add("new", "A").save(path)  # replaced while the server runs: a new taxonomy row
+        tax.apply(nodes=[{"id": "new", "parent": "A"}]).save(path)  # replaced while the server runs: a new taxonomy row
         assert "new" in client.post("/custom:t/nodes", json={"ids": ["new"]}).json()["nodes"]
 
 

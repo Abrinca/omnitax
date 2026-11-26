@@ -42,7 +42,7 @@ def test_saving_again_replaces_that_taxonomy_only(tmp_path: Path) -> None:
     custom = omnitax.load("custom", "t", files=[DATA / "custom.tsv"])
     custom.save(path)
     load_gtdb().save(path)
-    custom.add("new", "A").save(path)
+    custom.apply(nodes=[{"id": "new", "parent": "A"}]).save(path)
     assert [e["label"] for e in omnitax.taxonomies(path)] == ["custom:t", "gtdb:232"]
     assert "new" in omnitax.open(path, "custom:t") and "s__Escherichia coli" in omnitax.open(path, "gtdb:232")
     with sqlite3.connect(path) as db:  # nothing of the old copy is left behind
@@ -160,7 +160,7 @@ def test_reads_are_thread_safe_and_see_a_replaced_file(tmp_path: Path) -> None:
         t.join()
     assert answers == ["Escherichia coli"] * 8
     assert tax.get("my") is None
-    tax.add("my", 1).save(tmp_path / "other.sqlite")  # replace the file by renaming another over it
+    tax.apply(nodes=[{"id": "my", "parent": 1}]).save(tmp_path / "other.sqlite")  # replace the file by renaming another over it
     (tmp_path / "other.sqlite").replace(path)
     assert omnitax.open(path).get("my") is not None
 
