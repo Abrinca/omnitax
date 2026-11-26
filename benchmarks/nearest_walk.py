@@ -4,7 +4,7 @@ For each lineage of a table (``key<TAB>d__...;p__...;s__...``), walk the GTDB cl
 clade with a placement: ``gtdb.translate(clade, ncbi, details=True, exclude=ncbi.uninformative, ranks=STANDARD_RANKS, **options)``
 (one translation per clade).  Prints the rank distribution as JSON.  Read only.  See benchmarks/README.md ("GlobDB").
 
-    uv run python benchmarks/nearest_walk.py lineages.tsv taxonomies.sqlite --threshold 0.8 --min-informative 0.2
+    uv run python benchmarks/nearest_walk.py lineages.tsv taxonomies.sqlite --threshold 0.8   # abstention is the default; --min-informative off for plain voting
 """
 
 from __future__ import annotations
@@ -25,15 +25,18 @@ def main() -> None:
     ap.add_argument("--ncbi", default="ncbi")
     ap.add_argument("--threshold", type=float)
     ap.add_argument("--weight", default="leaf", choices=("leaf", "genome"))
-    ap.add_argument("--min-informative", type=float)
+    ap.add_argument("--min-informative", help="a share, or off [the library default]")
     args = ap.parse_args()
     gtdb, ncbi = omnitax.open(args.db, args.gtdb), omnitax.open(args.db, args.ncbi)
+    options = {} if args.threshold is None else {"threshold": args.threshold}
+    if args.min_informative is not None:
+        options["min_informative"] = None if args.min_informative == "off" else float(args.min_informative)
     cache: dict = {}
 
     def place(clade: str):
         if clade not in cache:
             node = gtdb.get(clade)
-            p = gtdb.translate(node, ncbi, details=True, exclude=ncbi.uninformative, ranks=STANDARD_RANKS, threshold=args.threshold, weight=args.weight, min_informative=args.min_informative) if node else None
+            p = gtdb.translate(node, ncbi, details=True, exclude=ncbi.uninformative, ranks=STANDARD_RANKS, weight=args.weight, **options) if node else None
             cache[clade] = (p.taxon.rank, p.taxon.rank == "species" and p.taxon._rec.attrs.get("specified_species") == 0) if p and p.taxon else None
         return cache[clade]
 

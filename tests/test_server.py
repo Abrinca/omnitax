@@ -206,7 +206,7 @@ class TestRemoteStore:
 
         client._client.send = spy
         tax = api._wrap(RemoteStore(client, "ncbi:current"))
-        tax.consensus(["562", "564"])
+        tax.consensus(["562", "564"], min_informative=None)
         assert bodies[-1]["attrs"] is False
         assert tax["562"].lineage()[-1].attrs["genetic_code"] == 11 and bodies[-1]["attrs"] is True
         assert tax.consensus(["999"], formal=True).id == "561"  # the lift reads attrs

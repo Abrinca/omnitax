@@ -131,8 +131,9 @@ class TestQueries:
 
     def test_translate_min_informative(self, capsys) -> None:
         base = ["translate", "-t", "absrc:t", "--to", "abdst:t"]
-        assert _main(capsys, *base, "Sg1")[1][1][2] == "XF" and _main(capsys, *base, "--min-informative", "0.2", "Sg1")[1][1][2] == "AG"
-        assert _main(capsys, *base, "--top", "0.9", "--min-informative", "0.2", "Sg1")[0] == 1  # abstention is for threshold
+        assert _main(capsys, *base, "Sg1")[1][1][2] == "AG" and _main(capsys, *base, "--min-informative", "off", "Sg1")[1][1][2] == "XF"
+        assert _main(capsys, *base, "--min-informative", "0.31", "Sg1")[1][1][2] == "XF"  # 3 of 10 are informative at the genus
+        assert _main(capsys, *base, "--top", "0.9", "Sg1")[0] == 0  # top= has no abstention, and no error
 
     def test_search_matches(self, capsys) -> None:
         assert [r[0] for r in _main(capsys, "search", "coli", "--match", "substring")[1][1:]] == ["562", "83333"]

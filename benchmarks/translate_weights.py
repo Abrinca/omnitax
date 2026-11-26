@@ -332,6 +332,12 @@ def verify(tables: dict, args, n: int, seed: int) -> None:
                         t = tables[abstain]
                         mine = int(t.clade(mode, (lvl, cid)).place(t, {}, {}, 0.0, [thr], [g if g is not None else -1.0], abstain)[0, 0])
                         ref = gtdb.translate(cid, target, weight=mode, threshold=thr, min_informative=g, ranks=STANDARD_RANKS, exclude=ncbi.uninformative)
+                        if abstain and g == 0.2:  # the library default is this configuration
+                            default = gtdb.translate(cid, target, weight=mode, threshold=thr, ranks=STANDARD_RANKS, exclude=ncbi.uninformative)
+                            checked += 1
+                            if (default.id if default else None) != (ref.id if ref else None):
+                                bad += 1
+                                log("MISMATCH default", cid, mode, thr, "omnitax default", default, "min_informative=0.2", ref)
                         checked += 1
                         if (str(mine) if mine else None) != (ref.id if ref else None):
                             bad += 1

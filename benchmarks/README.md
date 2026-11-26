@@ -131,7 +131,7 @@ uv run --with numpy python benchmarks/translate_weights.py --taxdump scratch/cac
 Output: `results/translate_weights.md` (every configuration, four scenarios, per-rank tables) and `.csv`.  Every clade is a set of numpy
 arrays (the weight at or below each node, and at its proper ancestors), hiding a genome or a species adjusts them, and all thresholds and
 guards of a query are judged in one vectorised step.  `--verify N` checks N random whole clades (weights, thresholds 0.5 and 0.9,
-off and guards 0 and 0.2: 2 400 comparisons) against `Taxonomy.translate`: 0 mismatches.  Runtime 3 min, 6 GB.
+off and guards 0 and 0.2, and the library default against guard 0.2: 3 200 comparisons) against `Taxonomy.translate`: 0 mismatches.  Runtime 3 min, 6 GB.
 
 ### Results
 
@@ -220,8 +220,16 @@ The guard, leaving a species out, leaf weights, threshold 0.9:
 * The species rank stays poor whatever the setting (precision 44 to 52 %, recall under 5 % for a species that is new by construction).
 
 **Recommendation.**  Use abstention with `min_informative=0.2`.  For *naming* (precision first) keep `threshold=0.9`; for *placing* novel
-genomes at the deepest defensible rank (resolution first, the use of a nearest-taxon walk) use `threshold=0.8`.  The library default stays off,
-so existing results do not change; switching it on is one default.
+genomes at the deepest defensible rank (resolution first, the use of a nearest-taxon walk) use `threshold=0.8`.  `min_informative=0.2` is the library default (`None` turns it off), `threshold` stays 0.9.
+The per-rank trade-off (leaving a species out, leaf weights, guard 0.2):
+
+| threshold | genus | family | order | class |
+|---|---|---|---|---|
+| 0.9 (naming) | 97.0 / 56.8 | 97.5 / 68.6 | 97.8 / 76.5 | 98.1 / 82.2 |
+| 0.8 (placing) | 95.6 / 65.8 | 96.7 / 75.3 | 97.2 / 82.0 | 97.6 / 86.0 |
+| 0.7 | 94.5 / 71.2 | 95.7 / 79.2 | 96.4 / 85.3 | 96.9 / 88.4 |
+
+(precision / recall, %).  Naming favours the first row, placing a novel genome the second: it gives up 1.4 points of genus precision for 9 points of genus recall.
 
 ### GlobDB: the nearest NCBI taxon of 146 310 genomes without an NCBI record
 

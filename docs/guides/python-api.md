@@ -139,17 +139,21 @@ combinations.
 
 `threshold` (default **0.9**) is the share of the weight a node must strictly exceed; `top` is the
 alternative rule, and giving both is a `ValueError`. 0.9 is the elbow of precision against resolution
-in the [benchmark](https://github.com/Abrinca/omnitax/blob/main/benchmarks/README.md): leaving a whole
-species out, 0.5 places 68 % of genomes correctly, 0.9 places 91 % (mostly at family or above, 17 % at
-genus or below). Use a lower threshold to resolve deeper at the cost of precision.
+in the [benchmark](https://github.com/Abrinca/omnitax/blob/main/benchmarks/README.md), and the default.
+**Which value: naming or placing.** For *naming* (an answer you will print, where a wrong one is worse than a coarse one) keep **0.9**.
+For *placing* novel genomes at the deepest defensible rank (nearest-taxon walks, where resolution is the point) use **0.8**: with
+abstention (the default below) and leaving a whole species out, the genus is right 97.0 % of the time and found for 56.8 % of the species at 0.9, and
+95.6 % / 65.8 % at 0.8 (family 97.5 / 68.6 against 96.7 / 75.3, order 97.8 / 76.5 against 97.2 / 82.0); 0.7 reaches 94.5 / 71.2 at the genus.
+(Precision / recall per rank in the benchmark README.)
 
 ### Abstention: placeholders that say nothing below their rank
 
 Genomes are often filed under placeholders: NCBI's "Xanthomonadaceae bacterium" is an informal species
 (`specified_species` false) under a *family*, it says nothing about the genus. Counted as votes they count **against**
 every lower rank: a GTDB genus whose members are 3 *Arenimonas* and 7 such placeholders gets the family at `threshold=0.9`, and
-the class for GTDB's *Ruminococcoides*. With **`min_informative=f`** (`consensus`, `translate`; `--min-informative` on the command line; default
-off; goes with `threshold`, not `top`):
+the class for GTDB's *Ruminococcoides*. So **`min_informative=f` is on by default, `0.2`** (`consensus`, `translate`; `--min-informative`
+on the command line); **`min_informative=None`** (`--min-informative off`) turns it off, every vote counting against every node it is not below.
+It belongs to `threshold`: **`top=` has no abstention** (it is a different rule) and ignores the parameter, without an error. `lca` is plain. The rule:
 
 1. a vote on an informal species is lifted to its nearest formal ancestor (with `ranks=`, to its nearest ancestor of one of
    them: NCBI files these species under "unclassified X" nodes, which are no taxa);
@@ -159,9 +163,9 @@ off; goes with `threshold`, not `top`):
    genome among 99 placeholders cannot name the genus alone (`f=0`: no guard).
 
 ```python
-gtdb.translate("g__Arenimonas", ncbi, ranks=omnitax.STANDARD_RANKS)                         # Gammaproteobacteria (class)
-gtdb.translate("g__Arenimonas", ncbi, ranks=omnitax.STANDARD_RANKS, min_informative=0.2)    # Arenimonas (genus)
-p = gtdb.translate("g__Arenimonas", ncbi, min_informative=0.2, details=True)
+gtdb.translate("g__Arenimonas", ncbi, ranks=omnitax.STANDARD_RANKS)                           # Arenimonas (genus), the default
+gtdb.translate("g__Arenimonas", ncbi, ranks=omnitax.STANDARD_RANKS, min_informative=None)     # Gammaproteobacteria (class): plain voting
+p = gtdb.translate("g__Arenimonas", ncbi, details=True)
 p.support, p.total, p.abstained        # 57.0, 58.0, 25.0: the weight at or below, that counted at the genus, that abstained
 ```
 
@@ -170,8 +174,10 @@ p.support, p.total, p.abstained        # 57.0, 58.0, 25.0: the weight at or belo
 scores it against NCBI taxids with the truth lifted to its formal ancestor: at the same threshold abstention raises precision **and**
 recall at every rank (leaving a species out, `threshold=0.9`: genus 95.0 % precision / 32.7 % recall without, 97.0 / 56.8 with `min_informative=0.2`;
 family 95.8 / 42.2 against 97.5 / 68.6). The guard matters little on average (0.0 to 0.2 changes precision by under 0.1 point
-and costs under 1 point of recall); 0.2 keeps the answers a fifth of the weight must stand behind. `threshold=0.8` with abstention
-resolves about as deep as the old majority rule (0.5, a vote per genome: genus 86.9 / 67.8) with 95.6 / 65.8.
+and costs under 1 point of recall); 0.2 keeps the answers a fifth of the weight must stand behind. With `threshold=0.8` it
+resolves about as deep as the old majority rule (0.5, a vote per genome: genus 86.9 / 67.8) with 95.6 / 65.8. With a node's votes on its
+ancestors abstaining, votes for a node and for its own ancestor give the node (`consensus({"562": 1, "83333": 1})` is the strain, not the species):
+pass `min_informative=None` when ancestors should count against.
 
 Accessions are accepted raw everywhere (`GCF_000005845.2`, `RS_GCF_000005845.2`, any case):
 `genome`, `with_genomes`, `save` and the loaders turn them into genome keys (`omnitax.store.genome_key`:
@@ -183,7 +189,7 @@ and `top` are broken the same way: the deeper node, then (for `threshold`) the h
 `consensus(..., details=True)` and `translate(..., details=True)` return a `Placement` instead of the
 taxon: `taxon` (or `None`), `support` (the weight at or below it), `total` (the voting weight; with
 `min_informative` the weight that did not abstain at the answer), `share` (`support / total`), `votes`, every vote as
-`(taxon, weight)`, heaviest first, and `abstained` (0 unless `min_informative`).
+`(taxon, weight)`, heaviest first, and `abstained` (0 with `min_informative=None`).
 
 ```python
 p = gtdb.translate("g__Escherichia", ncbi, details=True)   # support, total and the weights are rounded to 12 significant digits

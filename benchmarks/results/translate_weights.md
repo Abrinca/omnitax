@@ -376,4 +376,4 @@ precision = right / (predictions that reach the rank, truth has it); recall = ri
 | genome t=0.9 f=0.5 | 99.9 / 99.9 | 97.5 / 89.4 | 97.7 / 84.4 | 97.3 / 79.3 | 96.4 / 73.0 | 95.7 / 65.9 | 91.6 / 44.1 |
 | leaf t=0.9 f=0.5 | 99.9 / 99.9 | 97.5 / 89.2 | 97.8 / 84.6 | 97.4 / 79.4 | 96.5 / 73.3 | 96.0 / 67.1 | 92.0 / 44.2 |
 
-Runtime 175 s, peak RSS 5844 MB.  Queries: {'species': 197907}
+Runtime 166 s, peak RSS 5844 MB.  Queries: {'species': 197907}

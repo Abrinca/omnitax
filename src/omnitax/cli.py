@@ -17,7 +17,7 @@ from itertools import chain
 from . import STANDARD_RANKS, Taxon, Taxonomy, __version__, api
 from .annotate import BY, COLUMNS, column_names
 from .client import ClientError
-from .core import WEIGHTS
+from .core import DEFAULT_MIN_INFORMATIVE, WEIGHTS
 from .paths import check_socket_path, default_socket_path, parse_tcp
 from .store import MATCHES
 
@@ -30,6 +30,11 @@ def _header(text: str) -> tuple[str, str]:
     if not colon or not name.strip() or not name.strip().isascii() or not all(c.isalnum() or c in "!#$%&'*+-.^_`|~" for c in name.strip()):
         raise argparse.ArgumentTypeError("a header is given as 'Name: value'")  # the text is not echoed: it may hold a secret
     return name.strip(), value.strip()
+
+
+def _share(text: str) -> float | None:
+    """A share, or ``off`` (``None``)."""
+    return None if text.lower() in ("off", "none") else float(text)
 
 
 def _address_options(parser: argparse.ArgumentParser) -> None:
@@ -87,7 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--cap", action="store_true", help="never answer finer than the source node (compared on standard ranks)")
             command.add_argument("--threshold", type=float, default=None, help="the deepest node holding more than this share of the genomes [0.9]")
             command.add_argument("--top", type=float, metavar="SHARE", help="instead: the LCA of the most common nodes covering this share")
-            command.add_argument("--min-informative", type=float, metavar="SHARE", help="votes above a node abstain there (informal species count as their family, ...), if at least this share of the weight does not abstain [off]")
+            command.add_argument("--min-informative", type=_share, default=DEFAULT_MIN_INFORMATIVE, metavar="SHARE|off", help="votes above a node abstain there (informal species count as their family, ...) if at least this share of the weight does not abstain; off: every vote counts [0.2]")
         if name in ("translate", "genome"):
             command.add_argument("--gca-gcf", action="store_true", help="GCA_ and GCF_ accessions of one number are one genome [two]")
             command.add_argument("--source", action="append", metavar="LABEL", help="use only the genome links of this source; repeat for several, best first [all; they must agree]")

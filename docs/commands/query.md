@@ -6,7 +6,7 @@ omnitax lookup    ID_OR_NAME...                   [WHERE]
 omnitax lineage   ID... [--standard]              [WHERE]
 omnitax search    TEXT [--match exact|prefix|substring|fuzzy] [--rank RANK] [--class CLASS]... [--within ID] [--limit N]   [WHERE]
 omnitax genome    ACCESSION... [--gca-gcf] [--source LABEL]...   [WHERE]
-omnitax translate ID... --to NAME [--weight leaf|genome] [--cap] [--gca-gcf] [--source LABEL]... [--to-source LABEL]... [--details] [--threshold T | --top P] [--min-informative F]  [WHERE]
+omnitax translate ID... --to NAME [--weight leaf|genome] [--cap] [--gca-gcf] [--source LABEL]... [--to-source LABEL]... [--details] [--threshold T | --top P] [--min-informative F|off]  [WHERE]
 ```
 
 Questions about taxonomies in a file made by [`build`](build.md) (no server needed) or on a running
@@ -39,7 +39,7 @@ reported on stderr and makes the exit status 1.
   output names the `source` of the link. `omnitax list` shows the sources and their link counts.
 - **`translate`**: the node of another taxonomy of the same file or server that holds the same
   genomes: `--to gtdb:232`, with the consensus rule of the [Python API](../guides/python-api.md#lca-consensus-translation)
-  (`--threshold`, default 0.9, or `--top`; not both; `--min-informative F` lets votes above a node abstain there and lifts informal species, see [abstention](../guides/python-api.md#abstention-placeholders-that-say-nothing-below-their-rank)). `--details` adds `support` (the weight at or below the answer) and `total` (the weight that voted). `--weight leaf` (default) lets every leaf of the source
+  (`--threshold`, default 0.9, or `--top`; not both; `--min-informative F` (default 0.2; `off` for plain voting; `--top` has none) lets votes above a node abstain there and lifts informal species; `--threshold 0.8` is the value for placing novel genomes, 0.9 for naming, see [abstention](../guides/python-api.md#abstention-placeholders-that-say-nothing-below-their-rank)). `--details` adds `support` (the weight at or below the answer) and `total` (the weight that voted). `--weight leaf` (default) lets every leaf of the source
   vote once, `--weight genome` every genome; `--cap` never answers finer than the source node (see the
   [Python guide](../guides/python-api.md#lca-consensus-translation)); genomes are joined by accession as for `genome` (`--gca-gcf` too; `--source` and `--to-source` choose the genome sources of the taxonomy translated from and into: a genome that several sources link votes once, with the node of the first source). Needs genomes in both taxonomies (see
   [`build`](build.md#genomes-and-translation)).

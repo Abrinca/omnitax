@@ -24,6 +24,7 @@ UNINFORMATIVE = {"ncbi": ("12908", "28384", "48479")}  # unclassified, other, en
 #: Share of the weight a consensus node must exceed unless told otherwise: the elbow of precision
 #: against resolution in benchmarks/README.md.
 DEFAULT_THRESHOLD = 0.9
+DEFAULT_MIN_INFORMATIVE = 0.2  # abstention on; None is off
 
 #: Relative slack of weight comparisons, so that sums of fractional weights (1/3 + 1/3 + 1/3) do not
 #: turn an exact tie into a coin toss.
@@ -233,8 +234,6 @@ def _decide(votes: Sequence[tuple[list[Rec], float]], threshold: float | None, t
     """The id of the consensus node of ``votes`` (see :meth:`Taxonomy.consensus`)."""
     if threshold is not None and top is not None:
         raise ValueError("give threshold or top, not both")
-    if min_informative is not None and top is not None:
-        raise ValueError("min_informative goes with threshold, not top")
     paths = [([r.id for r in chain], weight) for chain, weight in votes]
     total = sum(weight for _, weight in paths)
     if not paths:
@@ -518,13 +517,13 @@ class Taxonomy:
     # -- consensus ----------------------------------------------------------
 
     def lca(self, nodes: Ids) -> Taxon | None:
-        return self.consensus(nodes, threshold=1.0)
+        return self.consensus(nodes, threshold=1.0, min_informative=None)
 
     @overload
-    def consensus(self, nodes: Mapping[Id, float] | Ids, threshold: float | None = None, *, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | None = None, details: Literal[False] = False) -> Taxon | None: ...
+    def consensus(self, nodes: Mapping[Id, float] | Ids, threshold: float | None = None, *, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | None = DEFAULT_MIN_INFORMATIVE, details: Literal[False] = False) -> Taxon | None: ...
     @overload
-    def consensus(self, nodes: Mapping[Id, float] | Ids, threshold: float | None = None, *, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | None = None, details: Literal[True]) -> Placement: ...
-    def consensus(self, nodes, threshold=None, *, top=None, exclude=(), ranks=None, formal=False, min_informative=None, details=False):
+    def consensus(self, nodes: Mapping[Id, float] | Ids, threshold: float | None = None, *, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | None = DEFAULT_MIN_INFORMATIVE, details: Literal[True]) -> Placement: ...
+    def consensus(self, nodes, threshold=None, *, top=None, exclude=(), ranks=None, formal=False, min_informative=DEFAULT_MIN_INFORMATIVE, details=False):
         """The node that best summarizes ``nodes`` (ids, or ``{id: weight}``).
 
         ``threshold=t`` (default 0.9): the deepest node that strictly more than ``t`` of the
@@ -536,7 +535,7 @@ class Taxonomy:
         one of the ``ranks``: the signal to try a larger clade.  ``details=True`` returns a
         :class:`Placement` (the taxon, its support, the weight that counted, the weight that abstained and the votes) instead of the taxon.
 
-        ``min_informative=f`` (``None``: off; goes with ``threshold``, not ``top``) lets votes **abstain**.  A vote on an informal
+        ``min_informative=f`` (default 0.2; ``None``: off; ``top=`` has no abstention) lets votes **abstain**.  A vote on an informal
         species (``specified_species`` false: "Xanthomonadaceae bacterium") is first lifted to its nearest formal ancestor (and with ``ranks``
         to its nearest ancestor of one of them: NCBI files such species under "unclassified X" nodes, which are no taxa); then, when a
         node is judged, the votes on its proper ancestors abstain: they say nothing against it, since they say nothing below
@@ -545,6 +544,8 @@ class Taxonomy:
         the weight, so that the one genome cannot decide alone (``f=0`` has no guard; the 99 and 1 above need ``f`` of at most
         0.01 to give the genus).  A :class:`Placement` has the ``support`` and the informative ``total`` of the answer and the ``abstained`` weight.
         """
+        if top is not None:  # a different rule: a share of the heaviest votes, no abstention
+            min_informative = None
         weights = {_id(k): w for k, w in nodes.items()} if isinstance(nodes, Mapping) else Counter(_ids(nodes))
         lineages = self.store.ancestors(list(weights), attrs=formal or details or min_informative is not None)  # only ids vote; attrs tell the informal species (and fill the taxa of a Placement)
         skip = {r.id for r in self.store.nodes(_ids(exclude)).values()}
@@ -574,10 +575,10 @@ class Taxonomy:
         return Placement(taxon, _tidy(support), _tidy(sum(w for _, w in votes) - abstained), ordered, _tidy(abstained))
 
     @overload
-    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool = False, gca_gcf: bool = False, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | None = None, details: Literal[False] = False) -> Taxon | None: ...
+    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool = False, gca_gcf: bool = False, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | None = DEFAULT_MIN_INFORMATIVE, details: Literal[False] = False) -> Taxon | None: ...
     @overload
-    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool = False, gca_gcf: bool = False, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | None = None, details: Literal[True]) -> Placement: ...
-    def translate(self, node, other, *, weight="leaf", cap=False, gca_gcf=False, sources=None, other_sources=None, threshold=None, top=None, exclude=(), ranks=None, formal=False, min_informative=None, details=False):
+    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool = False, gca_gcf: bool = False, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | None = DEFAULT_MIN_INFORMATIVE, details: Literal[True]) -> Placement: ...
+    def translate(self, node, other, *, weight="leaf", cap=False, gca_gcf=False, sources=None, other_sources=None, threshold=None, top=None, exclude=(), ranks=None, formal=False, min_informative=DEFAULT_MIN_INFORMATIVE, details=False):
         """``node`` as a node of ``other``: the consensus (see :meth:`consensus`) of the nodes of
         ``other`` that hold the genomes below ``node``.  Needs genomes in both taxonomies, joined
         by accession as in :meth:`genomes` (``gca_gcf`` as there; an ambiguous accession does not vote).
@@ -600,6 +601,8 @@ class Taxonomy:
         """
         if weight not in WEIGHTS:
             raise ValueError(f"weight is one of {', '.join(WEIGHTS)}")
+        if top is not None:  # a different rule: a share of the heaviest votes, no abstention
+            min_informative = None
         source = self[node]
         under = self._genomes_under(source.id, self._precedence(sources))  # accession -> the source node holding it
         mapped = {a: m[0].node for a, m in other._matches(under, gca_gcf, other._precedence(other_sources), first=True) if len(m) == 1}

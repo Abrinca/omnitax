@@ -267,19 +267,20 @@ def test_consensus_lifts_to_ranks_and_formal(ncbi) -> None:
 def test_translate_both_directions(ncbi_linked, gtdb) -> None:
     ncbi = ncbi_linked
     # GTDB -> NCBI: the genomes of the GTDB node sit at NCBI nodes 83333 (strain), 562, 564, 561
-    assert gtdb.translate("s__Escherichia coli", ncbi).id == "562"
-    assert gtdb.translate("g__Escherichia", ncbi).id == "561"  # 562 holds 2 of 4: not more than half
-    assert gtdb.translate("g__Escherichia", ncbi, weight="genome", threshold=0.4).id == "562"
+    assert gtdb.translate("s__Escherichia coli", ncbi, min_informative=None).id == "562"  # plain voting: 562 holds 3 of 4 genomes below it
+    assert gtdb.translate("s__Escherichia coli", ncbi).id == "83333"  # abstention (the default): the votes on 562 say nothing below it
+    assert gtdb.translate("g__Escherichia", ncbi, min_informative=None).id == "561"  # 562 holds 2 of 4: not more than half
+    assert gtdb.translate("g__Escherichia", ncbi, weight="genome", threshold=0.4, min_informative=None).id == "562"
     # NCBI -> GTDB: the genomes below the NCBI node, at GTDB species coli (2), fergusonii, and the genus
-    assert ncbi.translate(562, gtdb).id == "s__Escherichia coli"
-    assert ncbi.translate(83333, gtdb).id == "s__Escherichia coli"
-    assert ncbi.translate(561, gtdb).id == "g__Escherichia"
-    assert ncbi.translate(561, gtdb, threshold=0.4).id == "s__Escherichia coli"
-    assert ncbi.translate(561, gtdb, top=0.5).id == "s__Escherichia coli"
-    assert ncbi.translate(561, gtdb, top=0.99).id == "g__Escherichia"
-    assert ncbi.translate(2242, gtdb).id == "s__Halobacterium salinarum"
-    assert ncbi.translate(9606, gtdb) is None  # no genomes
-    assert ncbi.translate(564, gtdb, ranks=["genus"]).id == "g__Escherichia"  # options go to consensus
+    assert ncbi.translate(562, gtdb, min_informative=None).id == "s__Escherichia coli"
+    assert ncbi.translate(83333, gtdb, min_informative=None).id == "s__Escherichia coli"
+    assert ncbi.translate(561, gtdb, min_informative=None).id == "g__Escherichia"
+    assert ncbi.translate(561, gtdb, threshold=0.4, min_informative=None).id == "s__Escherichia coli"
+    assert ncbi.translate(561, gtdb, top=0.5, min_informative=None).id == "s__Escherichia coli"
+    assert ncbi.translate(561, gtdb, top=0.99, min_informative=None).id == "g__Escherichia"
+    assert ncbi.translate(2242, gtdb, min_informative=None).id == "s__Halobacterium salinarum"
+    assert ncbi.translate(9606, gtdb, min_informative=None) is None  # no genomes
+    assert ncbi.translate(564, gtdb, ranks=["genus"], min_informative=None).id == "g__Escherichia"  # options go to consensus
     with pytest.raises(KeyError):
         ncbi.translate("nope", gtdb)
 
@@ -826,10 +827,17 @@ def abdst(backend):
 
 
 def test_without_abstention_placeholders_vote_against_the_lower_ranks(absrc, abdst) -> None:
-    kw = {"ranks": STANDARD_RANKS}
+    kw = {"ranks": STANDARD_RANKS, "min_informative": None}  # None: plain voting
     assert absrc.translate("Sg1", abdst, **kw).id == "XF"  # 3 of 10 are in the genus
     assert absrc.translate("Sg2", abdst, **kw).id == "CC"  # the family has 6 of 8, the class all
     assert absrc.translate("So", abdst, **kw).id == "D2"  # 6 of 10 under the phylum
+
+
+def test_abstention_is_the_default_and_top_has_none(absrc, abdst) -> None:
+    kw = {"ranks": STANDARD_RANKS}
+    assert absrc.translate("Sg1", abdst, **kw).id == "AG" and absrc.translate("Sg1", abdst, **kw).id == absrc.translate("Sg1", abdst, min_informative=0.2, **kw).id
+    assert absrc.translate("Sg1", abdst, top=0.9, **kw).id == absrc.translate("Sg1", abdst, top=0.9, min_informative=None, **kw).id  # top= has no abstention, and no error either
+    assert abdst.lca(["A1", "PX1"]).id == "XF"  # the LCA is plain
 
 
 def test_votes_above_a_node_abstain_there_and_the_guard_keeps_thin_evidence_out(absrc, abdst) -> None:
@@ -848,17 +856,17 @@ def test_a_vote_in_another_branch_still_counts_against(abdst) -> None:
     assert abdst.consensus(votes, 0.9, min_informative=0.0).id == "XF"  # 8 of 10 is not 0.9
     thin = {"A1": 1, "A2": 1, "PX1": 98}
     assert abdst.consensus(thin, 0.9, min_informative=0.0).id == "AG" and abdst.consensus(thin, 0.9, min_informative=0.05).id == "XF"
-    assert abdst.consensus(thin, 0.9, formal=True).id == "XF"  # off by default: the placeholder (98 of 100) is the answer, lifted by formal
+    assert abdst.consensus(thin, 0.9, formal=True, min_informative=None).id == "XF"  # plain voting: the placeholder (98 of 100) is the answer, lifted by formal
+    assert abdst.consensus(thin, 0.9).id == "XF"  # abstention is the default (0.2): 2 of 100 are informative at the genus
 
 
 def test_abstention_details_and_options(absrc, abdst) -> None:
     placement = absrc.translate("Sg1", abdst, min_informative=0.2, details=True)
     assert placement.taxon.id == "AG" and (placement.support, placement.total, placement.abstained) == (3, 3, 7) and placement.share == 1
     assert sum(w for _, w in placement.votes) == 10 and {t.id for t, _ in placement.votes} == {"A1", "A2", "A3", "XF"}  # informal votes are lifted to the family
-    plain = absrc.translate("Sg1", abdst, details=True)
+    plain = absrc.translate("Sg1", abdst, min_informative=None, details=True)
     assert plain.taxon.id == "XF" and plain.abstained == 0 and plain.total == 10 and {t.id for t, _ in plain.votes} >= {"PX1", "PX2"}
     assert abdst.consensus({"A1": 1, "PX1": 1}, min_informative=0.5, details=True).abstained == 1  # at the genus the family vote abstains
-    with pytest.raises(ValueError, match="min_informative goes with threshold"):
-        abdst.consensus({"A1": 1}, top=0.9, min_informative=0.1)
+    assert abdst.consensus({"A1": 1, "PX1": 1}, top=0.9, min_informative=0.1, ranks=STANDARD_RANKS).id == abdst.consensus({"A1": 1, "PX1": 1}, top=0.9, min_informative=None, ranks=STANDARD_RANKS).id  # top= has no abstention
     assert abdst.consensus({"A1": 1, "r1": 1}, 1.0, min_informative=0.0).id == "D1"  # strict: the votes agree on the domain only
     assert abdst.consensus({"A1": 1, "PX1": 1}, 1.0, min_informative=0.0).id == "A1"  # strict, and the family vote abstains
