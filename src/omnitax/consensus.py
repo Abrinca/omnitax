@@ -80,11 +80,13 @@ def votes_of(lineages: Mapping[str, list[Rec]], weights: Mapping[str, float], sk
     merged: dict[str, tuple[list[Rec], float]] = {}
     for key, weight in weights.items():
         chain = lineages.get(key)
+        if chain and any(r.id in skip for r in chain):  # judged on the whole lineage: lifting must not take an excluded node out of it
+            continue
         if chain and lift:
             chain = chain[: next((i for i, r in enumerate(chain) if not is_formal(r)), len(chain))]
             if ranks is not None:
                 chain = chain[: next((i + 1 for i in range(len(chain) - 1, -1, -1) if chain[i].rank in ranks), 0)]
-        if chain and not any(r.id in skip for r in chain):
+        if chain:
             merged[chain[-1].id] = (chain, merged.get(chain[-1].id, (chain, 0.0))[1] + weight)
     return list(merged.values())
 

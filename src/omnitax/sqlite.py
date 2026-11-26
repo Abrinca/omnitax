@@ -155,8 +155,10 @@ class SqliteStore:
         """Close the calling thread's connection (other threads keep theirs)."""
         disconnect(self.path)
 
-    def copy_to(self, path: str | os.PathLike[str]) -> None:
-        """The file of a taxonomy that is alone in it, copied to a new ``path`` page by page (``VACUUM INTO``), aside and then renamed."""
+    def copy_to(self, path: str | os.PathLike[str], fuzzy: bool = False) -> None:
+        """The file of a taxonomy that is alone in it, copied to a new ``path`` page by page (``VACUUM INTO``), aside and then renamed.  ``fuzzy``
+        adds the trigram index to the copy when the taxonomy has none: it is made of the word index's vocabulary, which every file has."""
+        from .dbwrite import trigram_index
         target = Path(path)
         part = target.with_name(target.name + ".part")
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -166,6 +168,15 @@ class SqliteStore:
             db.execute("VACUUM INTO ?", (str(part),))
         finally:
             db.close()
+        if fuzzy and not self.fuzzy:
+            db = sqlite3.connect(part, isolation_level=None)
+            try:
+                db.execute("BEGIN")
+                trigram_index(db, self.id)
+                db.execute("UPDATE taxonomy SET fuzzy = 1 WHERE id = ?", (self.id,))
+                db.execute("COMMIT")
+            finally:
+                db.close()
         os.replace(part, target)
 
     @cached_property

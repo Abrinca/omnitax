@@ -48,7 +48,7 @@ and an opened one behave alike. The file is in a private directory of the system
 
 For anything you open often: `omnitax.load(kind, version, path="taxonomies.sqlite")` (or `omnitax build`) writes the file where you say, with the fuzzy-search
 index unless you pass `fuzzy=False`, and `omnitax.open` opens it; `tax.save(path)` of a loaded taxonomy copies the temporary file to a new `path` in seconds
-when it has the same `fuzzy` (`load(..., fuzzy=True)`), else it rebuilds. Serve it with `omnitax serve` to share it between processes and machines.
+(NCBI: 6 s, against about 65 s for a rebuild), adding the fuzzy index to the copy when it has none (it is made of the word index's vocabulary). Serve it with `omnitax serve` to share it between processes and machines.
 Small taxonomies: load them, they are milliseconds.
 
 ## Taxa
@@ -105,7 +105,7 @@ Merged and deleted ids are aliases: `ncbi["12"].id == "562"`.
 ```python
 ncbi.lca(["562", "564"])                                       # strict LCA
 ncbi.consensus({"562": 60, "564": 40}, threshold=0.5)             # deepest node holding > 50% of the weight (default 0.9)
-ncbi.consensus(ids, threshold=0.7, exclude=ncbi.uninformative)  # unclassified/environmental ids do not vote
+ncbi.consensus(ids, threshold=0.7, exclude=ncbi.uninformative)  # unclassified/environmental ids do not vote (the taxonomy's own list, see below)
 ncbi.consensus(ids, top=0.95)                                   # multitax's top_perc, then the LCA
 ncbi.consensus(ids, ranks=omnitax.GTDB_RANKS, formal=True)  # lifted to a standard rank
 ```

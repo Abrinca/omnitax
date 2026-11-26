@@ -21,6 +21,9 @@ The format is the one of the `custom` loader: tab-separated files with a header 
 `remove.tsv` (optional)
 : one node id per line (an optional header `id`).
 
+`uninformative.tsv` (optional)
+: one node id per line: nodes whose members say nothing (NCBI's *unclassified* and *environmental samples*): they are added to the taxonomy's `uninformative` list (`tax.uninformative`, the `exclude=` of `consensus` and `translate`; NCBI's loader writes its three). A taxonomy that has none gets yours; a removed node leaves the list.
+
 `parent_name` is a guard: the name the parent had **when you wrote the row**. If it is not the parent's name any more (NCBI reuses taxids: see
 [NCBI taxonomy without pitfalls](ncbi-taxonomy.md#2-taxids-change-merged-and-deleted)), the overlay is rejected.
 
@@ -96,7 +99,8 @@ Everything is checked **before anything is written**; all the problems are repor
 | the same id (or link, or removal) twice in the overlay | error |
 | a link to a removed, deleted or unknown node (a merged one is followed) | error |
 | the links of one source are of two kinds | error |
-| the overlay changes a node of the taxonomy itself (parent, rank, name, attributes) | allowed, **one warning per node** saying what changed |
+| the overlay changes nodes of the taxonomy itself (parent, rank, name, attributes) | allowed, **one warning** for all of them (how many, and three examples); every node at `DEBUG` |
+| an `uninformative.tsv` id that is no node (merged ids are followed) | error |
 | removing an id that is no node (removed already) | warning |
 
 The overlay's files are recorded in the provenance of the taxonomy (`tax.provenance["files"]`) with their sha256 and `"role": "overlay"`, next to the files of the source (the entries of the source have no `role`).

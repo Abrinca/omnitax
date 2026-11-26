@@ -102,7 +102,7 @@ def _word_index(db: sqlite3.Connection, tid: int) -> None:
     _run(db, WORD_INDEX.format(t=tid, skip=",".join(f"'{c}'" for c in NOT_INDEXED)))
 
 
-def _trigram_index(db: sqlite3.Connection, tid: int) -> None:
+def trigram_index(db: sqlite3.Connection, tid: int) -> None:
     _run(db, TRIGRAM_INDEX.format(t=tid))
 
 
@@ -295,7 +295,7 @@ def write_taxonomy(
         _word_index(db, tid)
         if fuzzy:
             log.info("trigram index")
-            _trigram_index(db, tid)
+            trigram_index(db, tid)
         counts = [db.execute(f"SELECT count(*) FROM {t} WHERE taxonomy = ?", (tid,)).fetchone()[0] for t in ("node", "name", "alias", "link")]
         ranks = dict(db.execute("SELECT rank, count(*) FROM node WHERE taxonomy = ? GROUP BY rank ORDER BY count(*) DESC", (tid,)).fetchall())
         first, last = db.execute("SELECT min(id), max(id) FROM name WHERE taxonomy = ?", (tid,)).fetchone()

@@ -1,0 +1,232 @@
+"""Every loader on real data: the subsets of ``tests/data/real`` (cut by ``scripts/make_test_data.py``, see the README there), offline.
+
+The hand-written fixtures say what the code should do; these say what it does on the sources as they are: NCBI's merged and deleted ids, informal species,
+homonyms, the assembly summaries' columns, GTDB's placeholder names, SILVA's, Greengenes2's and Open Tree's formats, an ICTV dump.  A translation computed on a
+subset can differ from one on the full data (fewer genomes of the big species): each expectation below was checked against a full build of NCBI 2026-11-26
+and GTDB 232 and says where the subset differs.
+"""
+
+from __future__ import annotations
+
+import gzip
+import shutil
+from pathlib import Path
+
+import pytest
+
+import omnitax
+from omnitax import GTDB_RANKS, loaders
+from omnitax.taxdump import taxid_hash
+
+REAL = Path(__file__).parent / "data" / "real"
+
+
+def gtdb_files(release: int, kind: str = "taxonomy") -> list[Path]:
+    return [REAL / "gtdb" / f"r{release}" / f"{prefix}_{kind}_r{release}.tsv.gz" for prefix in ("ar53", "bac120")]  # the order of the release: archaea first
+
+
+@pytest.fixture(scope="module")
+def ncbi(tmp_path_factory):
+    """NCBI 2026-11-26 as a dump (read from its tarball) with the assembly summaries of the genomes (RefSeq and GenBank, unzipped into a cache directory as the loader finds them)."""
+    cache = tmp_path_factory.mktemp("summaries")
+    for name in ("refseq", "genbank"):
+        with gzip.open(REAL / "ncbi" / f"assembly_summary_{name}.txt.gz", "rb") as source, open(cache / f"assembly_summary_{name}.txt", "wb") as out:
+            shutil.copyfileobj(source, out)
+    return omnitax.load("ncbi", files=[REAL / "ncbi" / "new_taxdump.tar.gz"], assemblies=True, cache_dir=cache)
+
+
+@pytest.fixture(scope="module")
+def ncbi_linked(ncbi):
+    """NCBI with the NCBI taxids of GTDB 232's genomes as links of a second source."""
+    return ncbi.with_links(loaders.gtdb_links("232", files=gtdb_files(232, "metadata")), source="gtdb:232")
+
+
+@pytest.fixture(scope="module")
+def gtdb():
+    return omnitax.load("gtdb", "232", files=gtdb_files(232))
+
+
+@pytest.fixture(scope="module")
+def gtdb226():
+    return omnitax.load("gtdb", "226", files=gtdb_files(226))
+
+
+# -- every loader -------------------------------------------------------------------
+
+
+def test_every_loader_builds_from_its_real_files(ncbi, gtdb, gtdb226) -> None:
+    silva = omnitax.load("silva", "ssu_138.2", files=[REAL / "silva" / "tax_slv_ssu_138.2.txt.gz"])
+    greengenes = omnitax.load("greengenes", "2024.09", files=[REAL / "greengenes" / "2024.09.taxonomy.id.tsv.gz"])
+    ott = omnitax.load("ott", "3.7.3", files=[REAL / "ott" / "ott3.7.3.tgz"])
+    ictv = omnitax.load("taxdump", files=[REAL / "ictv" / "ictv-taxdump.tar.gz"])
+    assert ncbi.version == "2026-11-26" and ncbi.stats()["nodes"] > 400 and ncbi.stats()["links"] > 1000  # the dump's date is its version
+    assert gtdb.stats()["nodes"] > 900 and gtdb226.stats()["nodes"] > 500 and gtdb.stats()["links"] == 922 and gtdb226.stats()["links"] == 610
+    assert silva.stats()["nodes"] > 300 and greengenes.stats()["nodes"] > 20 and ott.stats()["nodes"] > 150 and ictv.stats()["nodes"] > 20
+    assert [t.name for t in silva.search("Pseudomonas", rank="genus")[0].lineage()] == ["root", "Bacteria", "Proteobacteria", "Gammaproteobacteria", "Pseudomonadales", "Pseudomonadaceae", "Pseudomonas"]
+    assert silva.ranks["major_clade"] == 4 and "superkingdom" in silva.ranks and "domain" in silva.ranks  # SILVA's own ranks
+    assert greengenes["g__Escherichia"].rank == "genus"
+    assert next(greengenes.of_rank("species")).lineage_string().startswith("d__Archaea;p__Nanoarchaeota;c__Nanoarchaeia;o__Woesearchaeales_590;")  # Greengenes2 keeps GTDB's suffixes of names that are not monophyletic
+    assert [t.name for t in ott.lookup(["Escherichia coli"])["Escherichia coli"][0].lineage()][-3:] == ["Enterobacteriaceae", "Escherichia-Shigella", "Escherichia coli"]
+    assert [(t.name, t.rank) for t in ictv.lookup(["Betacoronavirus pandemicum"])["Betacoronavirus pandemicum"][0].lineage()][1:4] == [("Riboviria", "realm"), ("Orthornavirae", "kingdom"), ("Pisuviricota", "phylum")]
+    for tax in (silva, greengenes, ott, ictv):
+        tax.close()
+
+
+def test_open_tree_forwards_and_homonyms(tmp_path) -> None:
+    ott = omnitax.load("ott", "3.7.3", files=[REAL / "ott" / "ott3.7.3.tgz"])
+    assert [t.id for t in ott.lookup(["Morus"])["Morus"]] == ["658501", "752683"]  # two genera of one name: the mulberries and the gannets
+    assert ott.get("10213").name == ott.get("10210").name and ott.get("10213") == ott.get("10210")  # a forwarded id is the one it was replaced by
+    assert [t.id for t in ott.search("Bacterium coli", match="exact")] == ["474506"]  # a synonym finds the species
+
+
+# -- NCBI -----------------------------------------------------------------------------
+
+
+def test_ncbi_ranks_names_and_tables(ncbi) -> None:
+    coli = ncbi["562"]
+    assert [t.name for t in coli.lineage()][-4:] == ["Enterobacterales", "Enterobacteriaceae", "Escherichia", "Escherichia coli"]
+    assert [t.name for t in coli.lineage(["domain", "kingdom", "phylum"])] == ["Bacteria", "Pseudomonadati", "Pseudomonadota"]  # the 2024 kingdom
+    assert {"domain", "kingdom", "realm"} <= set(ncbi.ranks) and "superkingdom" not in ncbi.ranks and ncbi["2"].rank == "domain"
+    assert "acellular root" in ncbi.ranks and "cellular root" in ncbi.ranks  # the 2025 roots
+    classes = {c for _, c in coli.names}
+    assert {"name", "common name", "synonym", "equivalent name", "includes", "authority"} <= classes and ("E. coli", "common name") in coli.names
+    assert ncbi.meta["divisions"]["0"] == {"code": "BCT", "name": "Bacteria"} and ncbi.meta["genetic_codes"]["11"]["name"] == "Bacterial, Archaeal and Plant Plastid"
+    assert ncbi.uninformative == ("12908", "28384", "48479")
+
+
+def test_ncbi_merged_and_deleted_ids(ncbi) -> None:
+    assert ncbi.get("13137").id == "28248" and ncbi.get("135995").id == ncbi.get("135996").id == "77133"  # several old ids, one node
+    assert ncbi.get("1028655") is None and ncbi.get("115") is None  # deleted
+    aliases = dict(ncbi.store.rows().aliases)
+    assert aliases["13137"] == "28248" and aliases["1028655"] is None
+    assert ncbi.get("28248") is not None and "13137" in ncbi  # a merged id answers as the node it was merged into
+
+
+def test_ncbi_homonyms_and_unique_names(ncbi) -> None:
+    assert [t.id for t in ncbi.lookup(["Morus"])["Morus"]] == ["3497", "37577"]  # a plant genus and a bird genus
+    assert [t.id for t in ncbi.search("Morus <birds>", match="exact", classes=["unique name"])] == ["37577"]
+    assert [t.id for t in ncbi.search("Morus <eudicots>", match="exact")] == ["3497"]
+    assert ("Morus <birds>", "unique name") in ncbi["37577"].names
+
+
+def test_informal_species_are_placeholders(ncbi) -> None:
+    informal = [t for t in ncbi.of_rank("species") if t.attrs.get("specified_species") == 0]
+    assert len(informal) > 100 and "uncultured archaeon" in {t.name for t in informal}
+    uncultured = ncbi.lookup(["uncultured archaeon"])["uncultured archaeon"][0]
+    assert uncultured.closest(["species"], formal=True) is None and uncultured.closest(["domain"], formal=True).name == "Archaea"  # it says nothing below its domain
+    assert "environmental samples" in [t.name for t in uncultured.lineage()]  # under an uninformative node
+
+
+def test_link_attributes_of_the_assembly_summaries(ncbi) -> None:
+    k12 = ncbi.link("GCF_000005845.2")
+    assert (k12.taxon.id, k12.taxon.name, k12.name) == ("511145", "Escherichia coli str. K-12 substr. MG1655", "Escherichia coli str. K-12 substr. MG1655")
+    assert k12.attrs == {"assembly_level": "Complete Genome", "assembly_type": "haploid", "genome_rep": "Full", "group": "bacteria", "refseq_category": "reference genome", "release_type": "Major",
+                         "seq_rel_date": "2013-09-26", "species_taxid": 562, "version_status": "latest"}
+    twin = ncbi.link("GCA_000005845.2")  # the GenBank twin is a genome of its own
+    assert twin.key == "GCA_000005845.2" and twin.taxon == k12.taxon and ncbi.link("GCF_000005845", gca_gcf=True) is None  # (two versions of one number: ambiguous across the databases)
+    assert ncbi.link("GCF_000001405.40").attrs["group"] == "vertebrate_mammalian" and ncbi.link("GCF_000001405.40").taxon.name == "Homo sapiens"
+    assert ncbi.link("GCF_000146045.2").attrs["species_taxid"] == 4932 and ncbi.link("GCF_000146045.2").taxon.name == "Saccharomyces cerevisiae S288C"
+    assert ncbi.link("GCF_009858895.2").taxon.name == "Severe acute respiratory syndrome coronavirus 2" and ncbi.link("GCF_009858895.2").attrs["group"] == "viral"
+    chosen = [g.key for g in ncbi.store.rows().links if (a := g.attrs) and a.get("refseq_category") == "reference genome" and a.get("assembly_level") == "Complete Genome" and g.key.startswith("GCF_")]
+    assert "GCF_000005845.2" in chosen and "GCF_000001405.40" not in chosen  # the human one is not a complete genome of a bacterium
+
+
+def test_a_genome_whose_taxid_was_merged_is_at_the_current_node(ncbi_linked) -> None:
+    merged = dict(ncbi_linked.store.rows().aliases)
+    rows = [g for g in loaders.gtdb_links("232", files=gtdb_files(232, "metadata")) if merged.get(g.node)]
+    assert rows, "the subset keeps the genomes whose taxids were merged"
+    assert all(ncbi_linked.link(g.key, sources="gtdb:232").taxon.id == merged[g.node] for g in rows[:10])
+
+
+# -- GTDB ---------------------------------------------------------------------------------
+
+
+def test_gtdb_lineage_strings_and_placeholders(gtdb) -> None:
+    k12 = gtdb.link("GCF_000005845.2")  # GTDB 232 puts K-12 in a species of its own: a placeholder name
+    assert k12.taxon.lineage_string() == "d__Bacteria;p__Pseudomonadota;c__Gammaproteobacteria;o__Enterobacterales;f__Enterobacteriaceae;g__G047199095;s__G047199095 sp047199095"
+    assert gtdb["g__Escherichia"].lineage_string() == "d__Bacteria;p__Pseudomonadota;c__Gammaproteobacteria;o__Enterobacterales;f__Enterobacteriaceae;g__Escherichia;s__"
+    assert gtdb["o__Woesearchaeales"].lineage_string() == "d__Archaea;p__Nanobdellota;c__Nanobdellia;o__Woesearchaeales;f__;g__;s__"  # GTDB 232 renamed the phylum Nanoarchaeota (Greengenes2 has the old name); ranks below are empty slots
+
+
+# the answers of `gtdb.translate(clade, ncbi, threshold=..., ranks=GTDB_RANKS, exclude=ncbi.uninformative)` with the defaults of the conversion and, off, without abstention
+# (the full data answers the same except where noted): clade, threshold -> (default abstention, abstention off)
+TRANSLATIONS = [
+    ("g__Arenimonas", 0.9, "Arenimonas", "Gammaproteobacteria"),  # 7 of 10 genomes of a species are informal species under the family: abstention says "the genus"
+    ("g__Arenimonas", 0.8, "Arenimonas", "Gammaproteobacteria"),
+    ("g__Ruminococcoides", 0.9, "Ruminococcus", "Clostridia"),
+    ("g__Ruminococcoides", 0.8, "Ruminococcus", "Eubacteriales"),
+    ("g__Thiolapillus", 0.9, "Sedimenticolaceae", "Gammaproteobacteria"),  # Thiolapillus is in NCBI's Sedimenticola, in the family Sedimenticolaceae
+    ("g__Thiolapillus", 0.8, "Sedimenticola", "Sedimenticolaceae"),
+    ("o__Aenigmatarchaeales", 0.9, "Archaea", "Archaea"),  # most of its genomes are filed under "Archaea" or the phylum: nothing finer is 0.9 sure
+    ("o__Aenigmatarchaeales", 0.8, "Candidatus Aenigmatarchaeota", "Archaea"),  # the phylum at 0.8, with abstention
+    ("g__Micavibrio", 0.9, "Micavibrio aeruginosavorus", "Micavibrio"),
+    ("g__Pseudomonas", 0.9, "Pseudomonas", "Pseudomonas"),
+    ("o__Woesearchaeales", 0.9, "Archaea", "Archaea"),
+    ("f__Micavibrionaceae", 0.9, "Bacteria", "Bacteria"),
+    ("g__Escherichia", 0.9, "Enterobacteriaceae", "Enterobacteriaceae"),  # the subset keeps up to three genomes of each species: the full data answers Escherichia (0.96)
+    ("g__Escherichia", 0.8, "Escherichia", "Escherichia"),
+]
+
+
+@pytest.mark.parametrize(("clade", "threshold", "default", "off"), TRANSLATIONS)
+def test_gtdb_clades_into_ncbi_with_and_without_abstention(ncbi_linked, gtdb, clade, threshold, default, off) -> None:
+    options = {"threshold": threshold, "ranks": GTDB_RANKS, "exclude": ncbi_linked.uninformative}
+    assert gtdb.translate(clade, ncbi_linked, **options).name == default
+    assert gtdb.translate(clade, ncbi_linked, min_informative=False, **options).name == off
+
+
+def test_placeholder_species_do_not_decide_a_clade(ncbi_linked, gtdb) -> None:
+    placement = gtdb.translate("g__Arenimonas", ncbi_linked, details=True, ranks=GTDB_RANKS, exclude=ncbi_linked.uninformative)
+    assert placement.taxon.name == "Arenimonas" and placement.abstained > 20 and placement.support / placement.total > 0.95  # the informal species' votes abstain below their family
+    plain = gtdb.translate("g__Arenimonas", ncbi_linked, details=True, ranks=GTDB_RANKS, exclude=ncbi_linked.uninformative, min_informative=False)
+    assert plain.taxon.name == "Gammaproteobacteria" and plain.abstained == 0
+
+
+def test_a_release_into_another_release(gtdb, gtdb226) -> None:
+    assert gtdb.translate("g__Arenimonas", gtdb226, ranks=GTDB_RANKS).name == "Arenimonas"  # the shared genomes are the keys
+    assert gtdb.translate("g__Escherichia", gtdb226).name == "Escherichia"
+    assert gtdb.translate("f__Micavibrionaceae", gtdb226).name == "Micavibrionaceae"
+
+
+# -- taxdumps -------------------------------------------------------------------------------
+
+
+def lines_of(tar_path: Path, name: str) -> list[str]:
+    import tarfile
+
+    with tarfile.open(tar_path) as tar:
+        return tar.extractfile(name).read().decode().splitlines()  # type: ignore[union-attr]
+
+
+def test_taxdump_ids_of_the_gtdb_slice_are_those_of_gtdb_taxdump_r232(tmp_path) -> None:
+    slice_ = REAL / "gtdb" / "gtdb-taxdump-r232-slice.tar.gz"
+    gtdb = omnitax.load("gtdb", "232", files=gtdb_files(232))  # the genomes in the order of the release: the order matters where ids collide
+    gtdb.write_taxdump(tmp_path)
+    ours = {name: set((tmp_path / name).read_text().splitlines()) for name in ("nodes.dmp", "names.dmp", "taxid.map")}
+    names = {line.split("\t|\t")[0]: line.split("\t|\t")[1] for line in lines_of(slice_, "names.dmp")}
+    parent = {line.split("\t|\t")[0]: line.split("\t|\t")[1] for line in lines_of(slice_, "nodes.dmp")}
+    rank = {line.split("\t|\t")[0]: line.split("\t|\t")[2] for line in lines_of(slice_, "nodes.dmp")}
+    # a taxon whose id is not the hash of its rank and name was moved by a collision with a taxon of the full release that the subset does not have (and so are its children)
+    moved = {i for i in names if i != "1" and rank[i] != "no rank" and int(i) != taxid_hash(rank[i], names[i])}
+    skipped = moved | {i for i in names if parent[i] in moved}
+    assert 0 < len(moved) <= 2
+    for name in ("nodes.dmp", "names.dmp", "taxid.map"):
+        expected = {line for line in lines_of(slice_, name) if (line.split("\t|\t")[0] if name != "taxid.map" else line.split("\t")[1].split(",")[0]) not in skipped}
+        assert expected <= ours[name], f"{name}: {len(expected - ours[name])} of {len(expected)} lines of the real release are not reproduced, e.g. {sorted(expected - ours[name])[:2]}"
+        assert len(expected) > 1500 or name == "taxid.map"
+    assert len(ours["taxid.map"]) == 922 and len(skipped) <= 4  # 2 of the 922 genomes are under the moved species
+
+
+def test_the_real_gtdb_taxdump_reads_back_as_a_taxonomy(tmp_path) -> None:
+    taxdump = omnitax.load("taxdump", files=[REAL / "gtdb" / "gtdb-taxdump-r232-slice.tar.gz"])
+    genome = taxdump.link("GCF_000005845.2")
+    assert genome.taxon.rank == "no rank" and genome.taxon.name == "000005845" and genome.taxon.parent.name == "G047199095 sp047199095"  # a genome is a node named by its number
+    assert [t.rank for t in genome.taxon.lineage()][-3:] == ["genus", "species", "no rank"]
+
+
+def test_the_ncbi_subset_round_trips_through_a_taxdump(ncbi, tmp_path) -> None:
+    ncbi.write_taxdump(tmp_path, kind="genome")
+    back = omnitax.load("taxdump", files=[tmp_path])
+    nodes = lambda tax: {r.id: (r.parent, r.rank, r.name) for r in tax.store.rows().nodes}  # noqa: E731
+    assert nodes(back) == nodes(ncbi) and dict(back.store.rows().aliases) == dict(ncbi.store.rows().aliases)
+    assert back.link("GCF_000005845.2").taxon.id == "511145" and back["37577"].names == ncbi["37577"].names

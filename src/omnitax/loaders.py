@@ -284,6 +284,11 @@ def _ncbi_aliases(files: Files) -> Iterator[tuple[str, str | None]]:
         yield from ((f[0], None) for f in _dmp(files, "delnodes.dmp"))
 
 
+#: NCBI's nodes whose members say nothing about where they belong: 12908 unclassified sequences, 28384 other sequences, 48479 environmental samples.
+#: ``meta["uninformative"]`` (``Taxonomy.uninformative``): what ``exclude=`` of ``consensus`` and ``translate`` is for.
+UNINFORMATIVE = ("12908", "28384", "48479")
+
+
 def _ncbi_meta(files: Files) -> dict:
     """The division and genetic code tables of the taxdump (ids as strings, like the JSON they are kept in)."""
     meta: dict = {}
@@ -291,6 +296,8 @@ def _ncbi_meta(files: Files) -> dict:
         meta["divisions"] = {f[0]: {"code": f[1], "name": f[2]} for f in _dmp(files, "division.dmp")}
     if "gencode.dmp" in files:
         meta["genetic_codes"] = {f[0]: {"abbreviation": f[1], "name": f[2], "amino_acids": f[3], "starts": f[4]} for f in _dmp(files, "gencode.dmp")}
+    if "division.dmp" in files:  # a dump of NCBI's own (one made by TaxonKit from GTDB or ICTV has neither the table nor these nodes)
+        meta["uninformative"] = list(UNINFORMATIVE)
     return meta
 
 

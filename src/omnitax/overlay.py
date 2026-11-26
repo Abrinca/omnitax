@@ -33,7 +33,7 @@ from .store import EMPTY, GENOME, MAX_ALIAS_HOPS, Link, Rec, Rows
 
 log = logging.getLogger("omnitax")
 
-NODES, LINKS, REMOVE = "nodes.tsv", "links.tsv", "remove.tsv"
+NODES, LINKS, REMOVE, UNINFORMATIVE = "nodes.tsv", "links.tsv", "remove.tsv", "uninformative.tsv"
 _MAX_PROBLEMS = 20
 
 
@@ -65,6 +65,7 @@ class Overlay(NamedTuple):
     nodes: tuple[OverlayNode, ...]
     links: tuple[OverlayLink, ...]
     remove: tuple[tuple[str, str], ...]  # (id, where)
+    uninformative: tuple[tuple[str, str], ...]  # (id, where): nodes whose members say nothing, added to the taxonomy's own (``meta["uninformative"]``)
     files: tuple[Path, ...]
 
 
@@ -95,13 +96,13 @@ def _files(paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]]) -> 
     for given in [paths] if isinstance(paths, str | os.PathLike) else paths:
         path = Path(given)
         if path.is_dir():
-            found += [path / name for name in (NODES, LINKS, REMOVE) if (path / name).is_file()]
+            found += [path / name for name in (NODES, LINKS, REMOVE, UNINFORMATIVE) if (path / name).is_file()]
             if not any(f.parent == path for f in found):
-                raise OverlayError(f"{path} has none of {NODES}, {LINKS}, {REMOVE}")
-        elif path.is_file() and path.name.endswith((NODES, LINKS, REMOVE)):
+                raise OverlayError(f"{path} has none of {NODES}, {LINKS}, {REMOVE}, {UNINFORMATIVE}")
+        elif path.is_file() and path.name.endswith((NODES, LINKS, REMOVE, UNINFORMATIVE)):
             found.append(path)
         else:
-            raise OverlayError(f"{path} is no overlay: a directory with {NODES}, {LINKS} or {REMOVE}, or a file named so")
+            raise OverlayError(f"{path} is no overlay: a directory with {NODES}, {LINKS}, {REMOVE} or {UNINFORMATIVE}, or a file named so")
     return found
 
 
@@ -124,16 +125,16 @@ def _link(row: Mapping[str, Any], where: str, value: Callable[[Any], Any] = lamb
     return OverlayLink(str(row["key"]), str(row["node"]), kind, row.get("name", ""), row.get("source", "overlay" if kind == GENOME else f"overlay/{kind}"), {k: value(v) for k, v in row.items() if k not in _LINK_KEYS}, where)
 
 
-def _overlay(nodes: list[OverlayNode], links: list[OverlayLink], remove: list[tuple[str, str]], files: Sequence[Path]) -> Overlay:
-    for what, ids in (("a node", [n.id for n in nodes]), ("a link", [(link_key(link.kind, link.key), link.source) for link in links]), ("a removal", [i for i, _ in remove])):
+def _overlay(nodes: list[OverlayNode], links: list[OverlayLink], remove: list[tuple[str, str]], uninformative: list[tuple[str, str]], files: Sequence[Path]) -> Overlay:
+    for what, ids in (("a node", [n.id for n in nodes]), ("a link", [(link_key(link.kind, link.key), link.source) for link in links]), ("a removal", [i for i, _ in remove]), ("an uninformative node", [i for i, _ in uninformative])):
         if twice := sorted(str(i) for i, n in Counter(ids).items() if n > 1):
             raise OverlayError(f"{what} is listed twice in the overlay: {', '.join(twice[:5])}")
-    return Overlay(tuple(nodes), tuple(links), tuple(remove), tuple(files))
+    return Overlay(tuple(nodes), tuple(links), tuple(remove), tuple(uninformative), tuple(files))
 
 
-def from_data(nodes: Iterable[Mapping[str, Any]] = (), links: Iterable[Mapping[str, Any]] = (), remove: Iterable[str] = ()) -> Overlay:
+def from_data(nodes: Iterable[Mapping[str, Any]] = (), links: Iterable[Mapping[str, Any]] = (), remove: Iterable[str] = (), uninformative: Iterable[str] = ()) -> Overlay:
     """An overlay of Python data: the rows of ``nodes.tsv`` and ``links.tsv`` as mappings (attributes are the other keys, and keep their types), the ids to remove."""
-    return _overlay([_node(r, f"nodes[{i}]") for i, r in enumerate(nodes)], [_link(r, f"links[{i}]") for i, r in enumerate(links)], [(str(i), f"remove[{n}]") for n, i in enumerate(remove)], ())
+    return _overlay([_node(r, f"nodes[{i}]") for i, r in enumerate(nodes)], [_link(r, f"links[{i}]") for i, r in enumerate(links)], [(str(i), f"remove[{n}]") for n, i in enumerate(remove)], [(str(i), f"uninformative[{n}]") for n, i in enumerate(uninformative)], ())
 
 
 def read_overlay(paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]]) -> Overlay:
@@ -141,17 +142,19 @@ def read_overlay(paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]
     nodes: list[OverlayNode] = []
     links: list[OverlayLink] = []
     remove: list[tuple[str, str]] = []
+    uninformative: list[tuple[str, str]] = []
     files = _files(paths)
     for path in files:
         if path.name.endswith(NODES):
             nodes += [_node(r, where, _value) for r, where in _table(path, ("id", "parent")) if "id" in r]
         elif path.name.endswith(LINKS):
             links += [_link(r, where, _value) for r, where in _table(path, ("key", "node"))]
-        else:
-            for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                if (id := line.split("\t")[0].strip()) and not id.startswith("#") and not (n == 1 and id == "id"):
-                    remove.append((id, f"{path.name}:{n}"))
-    return _overlay(nodes, links, remove, files)
+        else:  # one id per line: the nodes to remove, or the uninformative ones
+            into = uninformative if path.name.endswith(UNINFORMATIVE) else remove
+            lines = [(n, line.split("\t")[0].strip()) for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)]
+            lines = [(n, id) for n, id in lines if id and not id.startswith("#")]
+            into += [(id, f"{path.name}:{n}") for i, (n, id) in enumerate(lines) if not (i == 0 and id == "id")]  # the first line may be the header
+    return _overlay(nodes, links, remove, uninformative, files)
 
 
 class _Check:
@@ -190,6 +193,7 @@ class _Apply:
         self.alias_of = dict(self.aliases)
         self.numbers = 2 * sum(i.isdigit() for i in self.nodes) > len(self.nodes)  # the ids of this taxonomy are numbers (NCBI): new ones are not
         self.removed: set[str] = set()
+        self.changed: list[tuple[str, str, str]] = []  # (where, id, what) of the nodes of the taxonomy the overlay changes
         for id, where in overlay.remove:
             if id in self.nodes:
                 self.removed.add(id)
@@ -229,7 +233,7 @@ class _Apply:
         changes = [f"{what} {a!r} -> {b!r}" for what, a, b in (("parent", before, parent), ("rank", old.rank, rec.rank), ("name", old.name, rec.name)) if a != b]
         changes += [f"{k} {old.attrs.get(k)!r} -> {v!r}" for k, v in row.attrs.items() if old.attrs.get(k) != v]
         if changes:
-            log.warning("%s: the overlay changes the node %s of the taxonomy: %s", row.where, row.id, "; ".join(changes))
+            self.changed.append((row.where, row.id, "; ".join(changes)))
         return rec
 
     def cycles(self, staged: Iterable[str]) -> None:
@@ -266,6 +270,27 @@ class _Apply:
                 self.check.add(link.where, f"the source {link.source} has links of two kinds ({kinds[link.source]}, {link.kind}): give them a source each")
         return found
 
+    def report_changes(self) -> None:
+        """One warning for all the nodes of the taxonomy the overlay changes (a few examples; every one at DEBUG)."""
+        if self.changed:
+            examples = "; ".join(f"{id}: {what}" for _, id, what in self.changed[:3])
+            log.warning("the overlay changes %s of the taxonomy's own nodes (%s%s)", f"{len(self.changed):,}", examples, ", ..." if len(self.changed) > 3 else "")
+            for where, id, what in self.changed:
+                log.debug("%s: the overlay changes the node %s of the taxonomy: %s", where, id, what)
+
+    def meta(self) -> Mapping[str, object]:
+        """The taxonomy's metadata with the overlay's uninformative nodes added to its own (they must be nodes, merged ids are followed)."""
+        if not self.overlay.uninformative and not self.removed:
+            return self.rows.meta
+        found = [i for i in self.rows.meta.get("uninformative", ()) if i in self.nodes]  # type: ignore[attr-defined]
+        for id, where in self.overlay.uninformative:
+            node = _followed(id, lambda i: i in self.nodes, self.alias_of)
+            if node is None:
+                self.check.add(where, f"the uninformative node {id} is {'deleted' if id in self.alias_of else 'unknown'}")
+            elif node not in found:
+                found.append(node)
+        return {**self.rows.meta, "uninformative": found} if found or "uninformative" in self.rows.meta else self.rows.meta
+
     def run(self) -> Rows:
         staged = {row.id: self.add(row) if row.id in self.new else self.change(row, self.nodes[row.id]) for row in self.overlay.nodes}
         self.nodes.update(staged)
@@ -274,12 +299,14 @@ class _Apply:
         for id in self.removed:
             del self.nodes[id]
         links = self.links()
+        meta = self.meta()
         self.check.raise_any()
+        self.report_changes()
         replaced = {link_id(link) for link in links}
         base = self.rows.links if not replaced else (row for row in self.rows.links if link_id(row) not in replaced)
         names = self.rows.names if not self.removed else (n for n in self.rows.names if n[0] not in self.removed)
         aliases = [(old, None if new in self.removed else new) for old, new in self.aliases]  # the merged ids of a removed node are deleted
-        return Rows(list(self.nodes.values()), names, aliases, chain(base, links), self.rows.meta)
+        return Rows(list(self.nodes.values()), names, aliases, chain(base, links), meta)
 
 
 def apply_overlay(rows: Rows, overlay: Overlay) -> Rows:

@@ -23,9 +23,6 @@ from .consensus import DEFAULTS, EPSILON, FALLBACK, Defaults, Placement, decide,
 from .links import link_bases, link_key, match_link
 from .store import GENOME, GTDB_RANKS, MATCHES, MAX_QUERY, Link, LinkSource, Rec, Rows, Store
 
-#: Ids that carry no taxonomic information and should not vote in a consensus.
-UNINFORMATIVE = {"ncbi": ("12908", "28384", "48479")}  # unclassified, other, environmental samples
-
 MATCH_BATCH = 20_000  # accessions whose links are fetched at a time when translating
 
 #: How ``translate`` weighs the genomes below a node.
@@ -236,6 +233,7 @@ class Taxonomy:
         nodes: Iterable[Mapping[str, Any]] = (),
         links: Iterable[Mapping[str, Any]] = (),
         remove: Ids = (),
+        uninformative: Ids = (),
     ) -> Taxonomy:
         """The taxonomy with an overlay applied (one rebuild): ``overlay`` is a directory with ``nodes.tsv``, ``links.tsv`` and ``remove.tsv`` (or
         files named so), or several in turn; ``nodes``, ``links`` and ``remove`` are the same rows as Python data (mappings with the columns of the
@@ -246,8 +244,8 @@ class Taxonomy:
         from .overlay import apply_all, apply_overlay, from_data
 
         rows, entries = apply_all(self.store.rows(), [overlay] if isinstance(overlay, str | os.PathLike) else list(overlay))
-        if nodes or links or remove:
-            rows = apply_overlay(rows, from_data(nodes, links, _ids(remove)))
+        if nodes or links or remove or uninformative:
+            rows = apply_overlay(rows, from_data(nodes, links, _ids(remove), _ids(uninformative)))
         whole = self._whole_provenance()
         return self._derive(rows, {**whole, "files": [*whole.get("files", ()), *entries]})
 
@@ -380,7 +378,9 @@ class Taxonomy:
 
     @property
     def uninformative(self) -> tuple[str, ...]:
-        return UNINFORMATIVE.get(self.kind, ())
+        """The ids of the nodes whose members say nothing (NCBI: unclassified, other, environmental samples): the loader's ``meta["uninformative"]``, which an
+        overlay can extend (``uninformative.tsv``); empty when the taxonomy declares none.  For ``exclude=`` of :meth:`consensus` and :meth:`translate`."""
+        return tuple(self.meta.get("uninformative", ()))  # type: ignore[call-overload]
 
     # -- links ----------------------------------------------------------------
 
@@ -679,12 +679,12 @@ class Taxonomy:
     def save(self, path: str, *, fuzzy: bool = True) -> None:
         """Add this taxonomy to a SQLite file as ``kind:version``, replacing that taxonomy if the
         file has it; all or nothing.  ``fuzzy`` adds the fuzzy-search index.  Progress is logged
-        by the ``omnitax`` logger.  A taxonomy that was built into a temporary file (it holds it alone) with the same ``fuzzy`` goes to a new ``path`` by copying
-        the file (seconds, not a rebuild): ``load(..., fuzzy=True).save(path)``."""
+        by the ``omnitax`` logger.  A taxonomy that was built into a temporary file (it holds it alone) goes to a new ``path`` by copying the file (and
+        adding the fuzzy index to the copy if it has none), which is much faster than a rebuild."""
         from .dbwrite import write_taxonomy
 
-        if self._owned and fuzzy == self.store.fuzzy and not Path(path).exists():  # type: ignore[attr-defined]
-            return self.store.copy_to(path)  # type: ignore[attr-defined]
+        if self._owned and (fuzzy or not self.store.fuzzy) and not Path(path).exists():  # type: ignore[attr-defined]
+            return self.store.copy_to(path, fuzzy)  # type: ignore[attr-defined]
         write_taxonomy(path, self.store.rows(), self.kind, self.version, self._whole_provenance(), fuzzy=fuzzy)
 
     def write_taxdump(

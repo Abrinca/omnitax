@@ -17,7 +17,7 @@ CREATE TABLE taxonomy (
     provenance TEXT NOT NULL,               -- JSON: {"omnitax": version, "files": [{"source", "size", "sha256", "verified"}]}: the files the TREE came from
     built TEXT NOT NULL, fuzzy INTEGER NOT NULL,
     nodes INTEGER, names INTEGER, aliases INTEGER, links INTEGER,
-    meta TEXT NOT NULL DEFAULT '{}',        -- JSON tables about the taxonomy (NCBI: divisions, genetic codes)
+    meta TEXT NOT NULL DEFAULT '{}',        -- JSON tables about the taxonomy (NCBI: divisions, genetic codes, `uninformative`: the ids whose members do not vote)
     ranks TEXT NOT NULL DEFAULT '{}',       -- a cache: JSON {rank: nodes}, what the node table says
     name_from INTEGER, name_to INTEGER);    -- the ids of the taxonomy's names (they are in rank order)
 CREATE TABLE attrs (taxonomy INTEGER REFERENCES taxonomy, id INTEGER, json TEXT,   -- one row per distinct attribute set

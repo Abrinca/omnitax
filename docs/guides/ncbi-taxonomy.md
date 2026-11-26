@@ -83,7 +83,7 @@ Three nodes collect sequences that are not taxa: *unclassified sequences* (12908
 "unclassified X" and "environmental samples" nodes sit under real groups. They are not evidence for or against a taxon:
 
 ```python
-ncbi.uninformative                                    # ("12908", "28384", "48479")
+ncbi.uninformative                                    # ("12908", "28384", "48479"): the NCBI loader writes them into the taxonomy's metadata, `meta["uninformative"]`
 ncbi.consensus(ids, exclude=ncbi.uninformative)       # their members do not vote
 gtdb.translate("g__Escherichia", ncbi, exclude=ncbi.uninformative)
 ```

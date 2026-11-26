@@ -9,17 +9,6 @@ here under "Decided against" so they are not re-proposed.
 - **Final review round**: technical review and refactor are done (see the changelog); left: prune unnecessary tests → docs correctness check
   (every page against the code; remove claims about unsupported taxonomies, e.g. in `docs/guides/python-api.md`; credit get-tax-info next to
   sylphd and multitax).
-- **Real-data test subsets**: a script that cuts small, consistent subsets of
-  the real sources (NCBI with merged/deleted/reused ids, assembly summaries,
-  GTDB taxonomy + metadata, SILVA, Greengenes2, OTT, an ICTV dump slice),
-  committed under `tests/data/real/` with provenance and licences, covering
-  the cases met so far (Escherichia, Pseudomonas, Arenimonas,
-  Ruminococcoides, Thiolapillus, Aenigmatarchaeales, Patescibacteria,
-  placeholder species, Morus homonym, a few eukaryotes and viruses).
-  Re-running the script detects upstream format changes.
-- **NCBI facts out of core**: `UNINFORMATIVE` becomes taxonomy metadata written
-  by the NCBI loader (`meta["uninformative"]`), declarable by other loaders
-  and overlays.
 - **CI/CD, tags, PyPI** – on hold until the owner says so. When it comes: one
   fast job, Linux only, one Python version, no network tests.
 

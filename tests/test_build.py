@@ -124,3 +124,24 @@ def test_add_and_remove_are_applies(backend) -> None:
     assert root["top"].parent is None
     removed = ncbi.remove(562)
     assert removed["83333"].parent.id == "561" and removed.get("562") is None and removed.get("12") is None  # its merged ids are deleted with it
+
+
+def test_removing_a_node_with_many_children_is_one_warning(backend, caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.WARNING, logger="omnitax")
+    backend("ncbi:current").remove(561)  # its three children move up
+    assert [r.getMessage()[:40] for r in caplog.records if r.levelno == logging.WARNING] == ["the overlay changes 3 of the taxonomy's "]
+
+
+def test_a_temporary_taxonomy_without_the_fuzzy_index_gets_it_in_the_copy(tmp_path, monkeypatch) -> None:
+    from omnitax import dbwrite
+
+    ncbi = omnitax.load("ncbi", files=[DATA / "ncbi"])  # no fuzzy index
+    assert ncbi.store.fuzzy is False
+    monkeypatch.setattr(dbwrite, "write_taxonomy", lambda *a, **k: pytest.fail("a rebuild"))  # the copy must not rebuild
+    ncbi.save(tmp_path / "copy.sqlite")  # fuzzy=True is the default
+    copy = omnitax.open(tmp_path / "copy.sqlite")
+    assert copy.store.fuzzy is True and omnitax.taxonomies(tmp_path / "copy.sqlite")[0]["fuzzy"] is True
+    assert [t.id for t in copy.search("escherchia", match="fuzzy")][:1] == ["561"] and [t.id for t in copy.search("scherichia c", match="substring")][:1] == ["562"]
+    assert ncbi.store.fuzzy is False  # the original is as it was

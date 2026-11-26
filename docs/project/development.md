@@ -37,6 +37,7 @@ taxonomy and metadata, SILVA, Greengenes, Open Tree, a custom table). Nothing is
 | `test_cli.py` | every command in process; `serve` as a real subprocess on a Unix socket and TCP |
 | `test_annotate.py` | the columns added to a table, on every store, and the command (header, delimiter, standard input) |
 | `test_download.py` | the resumable download, checksums, and the provenance and dates of NCBI dumps (the current one, the monthly archive, local files), against a local HTTP server |
+| `test_real_data.py` | every loader on **real data**: the subsets of `tests/data/real/` (NCBI with merged and deleted ids, homonyms, informal species and the assembly summaries' columns; GTDB 232 and 226; SILVA; Greengenes2; Open Tree; ICTV; the real gtdb-taxdump ids), offline, and the translations of named clades (Arenimonas, Ruminococcoides, Thiolapillus, Aenigmatarchaeales, ...) with and without abstention |
 | `test_imports.py` | `import omnitax` loads no third-party package |
 | `test_network.py` | opt-in: loads each real default source (`uv run pytest -m network`) |
 

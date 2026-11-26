@@ -53,13 +53,15 @@ def test_an_overlay_is_idempotent_and_does_not_depend_on_the_order_of_its_rows(b
     assert state(base.apply(overlay(tmp_path / "b", shuffled))) == state(once)  # rows in another order
 
 
-def test_existing_nodes_change_with_a_warning_each(backend, tmp_path, caplog) -> None:
-    caplog.set_level(logging.INFO, logger="omnitax")
+def test_changes_to_the_taxonomys_own_nodes_are_one_warning_with_the_details_at_debug(backend, tmp_path, caplog) -> None:
+    caplog.set_level(logging.DEBUG, logger="omnitax")
     ncbi = backend("ncbi:current").apply(overlay(tmp_path, "id\tparent\trank\tname\tcomments\n564\t561\t\tEscherichia fergusonii\tmine\n12908\t2\n999\t561\tspecies\t\n", None))
     assert ncbi["564"].name == "Escherichia fergusonii" and ncbi["564"].rank == "species" and ncbi["564"].attrs["comments"] == "mine"
     assert ncbi["12908"].parent.id == "2" and ncbi["999"].name == ncbi["999"].name
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    assert len(warnings) == 2 and "564" in warnings[0] and "12908" in warnings[1]  # 999 is as it was: no message
+    assert len(warnings) == 1 and "changes 2 of the taxonomy's own nodes" in warnings[0] and "564" in warnings[0] and "12908" in warnings[0]  # 999 is as it was
+    details = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG and "changes the node" in r.getMessage()]
+    assert len(details) == 2 and details[0].startswith("nodes.tsv:2: ")
 
 
 def test_merged_parents_are_followed(backend, tmp_path, caplog) -> None:
@@ -167,3 +169,20 @@ def test_a_made_id_never_takes_one_of_the_export(tmp_path, monkeypatch) -> None:
     ids = [line.split("\t")[0] for line in (out / "nodes.dmp").read_text().splitlines()]
     assert len(ids) == len(set(ids)) and {"563", "564"} - {"564"} <= set(ids) and taken > 0
     assert ids.count("562") == 1 and "563" in ids and "565" in ids  # 562 and 564 are NCBI's: 563 and 565 are made
+
+
+def test_an_overlay_extends_the_uninformative_nodes(backend, tmp_path) -> None:
+    ncbi = backend("ncbi:current")
+    assert ncbi.uninformative == ("12908", "28384", "48479")  # the loader's own, in the metadata
+    (tmp_path / "uninformative.tsv").write_text("# members that say nothing\nid\n999\n12908\n")
+    more = ncbi.apply(tmp_path, uninformative=["12"])  # 12 was merged into 562
+    assert more.uninformative == ("12908", "999", "562")  # the fixture has no 28384 and 48479: a rebuild keeps only nodes that are there
+    assert more.consensus({"562": 1, "999": 5}, exclude=more.uninformative) is None  # 562 is excluded now
+    with pytest.raises(OverlayError, match="the uninformative node nope is unknown"):
+        ncbi.apply(uninformative=["nope"])
+    gone = ncbi.apply(remove=["999"], nodes=[])  # a removed node drops out of the list
+    assert "999" not in gone.uninformative
+
+
+def test_taxonomies_without_the_declaration_have_none(backend) -> None:
+    assert backend("gtdb:232").uninformative == ()

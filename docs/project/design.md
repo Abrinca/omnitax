@@ -194,7 +194,7 @@ attributes), `links.tsv` (`key node kind name source`) and `remove.tsv`.  Declar
 log was rejected: no comments, not spreadsheet friendly).  `_Apply` stages every change on the base's nodes and aliases (in memory; names and links stay streams), collects **every** problem with its file and line, and only
 then lets the rows through, so the SQLite write (one transaction, `.part` + rename for a new file) never starts on a bad overlay.  Rules: merged parents followed (info), deleted or unknown parent, `parent_name` mismatch, numeric new
 ids in a taxonomy of numbers (the majority of ids are digits), merged or deleted ids, cycles, nodes with children removed (an error unless the overlay deals with the children: the least surprising, nothing moves silently),
-links to missing nodes; changes to the base's own nodes are one warning each.  `Taxonomy.apply(overlay)` and `omnitax build --overlay` (repeatable); the files' sha256 are in the provenance with `"role": "overlay"`.  Links
+links to missing nodes; changes to the base's own nodes are one summary warning (a count and three examples; each at DEBUG); `uninformative.tsv` / `apply(uninformative=)` extend `meta["uninformative"]`, the list the loader of a taxonomy declares (NCBI's three nodes: the one NCBI fact that was a constant in `core`) and `Taxonomy.uninformative` reads.  `Taxonomy.apply(overlay)` and `omnitax build --overlay` (repeatable); the files' sha256 are in the provenance with `"role": "overlay"`.  Links
 keep the order they were given in (`link.seq`), which makes the taxdump export of a file the same as that of the files it came from.  In a taxdump, nodes with ids that are not numbers of an otherwise numeric
 taxonomy get the recipe's ids, avoiding every id of the export.
 
@@ -280,8 +280,7 @@ and on for `path`.  `Taxonomy(store)` reads kind, version and provenance from th
 
 Why a file and not `sqlite3.connect(":memory:")`: `connect()` gives every thread its own read-only connection by path and notices a replaced file by its inode; a plain in-memory database
 exists for one connection, which would need a second, locked single-connection code path, and a shared-cache one is discouraged by SQLite, cannot be `mode=ro` and vanishes with its last
-connection.  A temporary file has the one code path of a persistent file, works with threads, can be passed to `serve` as it is, and is copied to a new path by `VACUUM INTO` in `save()` (when it has the
-`fuzzy` the caller asks for).  What it costs: an edit is a rebuild (GTDB seconds, NCBI about 90 s), so edits are batched (`apply(nodes=, links=, remove=)`; `add` and `remove` are `apply` of one row), and a read of a
+connection.  A temporary file has the one code path of a persistent file, works with threads, can be passed to `serve` as it is, and is copied to a new path by `VACUUM INTO` in `save()`, with the trigram index added to the copy when the caller asks for `fuzzy` and the file has none (NCBI: 6 s against 65 s for a rebuild).  What it costs: an edit is a rebuild (GTDB seconds, NCBI about 90 s), so edits are batched (`apply(nodes=, links=, remove=)`; `add` and `remove` are `apply` of one row), and a read of a
 local taxonomy is a SQL query where it was a dict lookup (the record cache of `SqliteStore` and the nested intervals keep that small).  The word index stays (prefix search needs it);
 the secondary indexes are created after the bulk insert for a new file (`schema.INDEXES`), which is cheaper than keeping them up to date and also smaller.  Measured on the real NCBI new_taxdump: see the changelog.
 
