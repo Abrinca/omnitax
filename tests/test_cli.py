@@ -122,6 +122,19 @@ class TestQueries:
         _, rows, _ = _main(capsys, "translate", "-t", "ncbi:linked", "--to", "gtdb:232", "--threshold", "0.4", "561")
         assert rows[1][2] == "s__Escherichia coli"
 
+    def test_translate_ranks_exclude_and_formal_are_those_of_python(self, capsys, ncbi_file) -> None:
+        gtdb, ncbi = omnitax.open(ncbi_file, "gtdb:232"), omnitax.open(ncbi_file, "ncbi:linked")
+        assert ncbi.uninformative  # the shorthand reads the target's own list
+        for clade in ("g__Escherichia", "o__Enterobacterales"):
+            for options, flags in (
+                ({"ranks": omnitax.GTDB_RANKS, "exclude": ncbi.uninformative}, ["--ranks", "gtdb", "--exclude", "uninformative"]),
+                ({"ranks": ["genus", "species"], "exclude": ["562", *ncbi.uninformative], "formal": True}, ["--ranks", "genus,species", "--exclude", "562,uninformative", "--formal"]),
+                ({}, []),
+            ):
+                _, rows, _ = _main(capsys, "translate", "-t", "gtdb:232", "--to", "ncbi:linked", *flags, clade)
+                expected = gtdb.translate(clade, ncbi, **options)
+                assert rows[1][2:5] == ([expected.id, expected.name, expected.rank] if expected else ["", "", ""]), (clade, flags)
+
     def test_translate_weight_and_cap(self, capsys) -> None:
         base = ["translate", "-t", "src:t", "--to", "dst:t", "--threshold", "0.5"]
         assert _main(capsys, *base, "G")[1][1][2] == "G2"  # leaf is the default

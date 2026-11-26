@@ -15,7 +15,7 @@ p = gtdb.translate("g__Arenimonas", ncbi, ranks=omnitax.GTDB_RANKS, exclude=ncbi
 p.taxon, p.support, p.total, p.abstained     # Arenimonas (genus), 57.0, 58.0, 25.0
 ```
 
-Pass `ranks=` and `exclude=` as above. The benchmark did, and the numbers below depend on it (see [the command line](#the-command-line-differs-from-the-benchmark)).
+Pass `ranks=` and `exclude=` as above. The benchmark did, and the numbers below depend on it (see [the command line](#the-command-line-and-the-benchmark)).
 
 ## The method
 
@@ -41,9 +41,13 @@ gtdb.defaults_for(ncbi)       # Defaults(threshold=0.9, min_informative=0.2)
 
 0.9 is for *naming* (a wrong answer is worse than a coarse one). For *placing* a novel genome as deep as is defensible, 0.8 is better: it gives up 1.4 points of genus precision for 9 points of genus recall (below). `min_informative=False` turns abstention off.
 
-### The command line differs from the benchmark
+### The command line and the benchmark
 
-`omnitax translate` has no `--ranks` and no `--exclude`. On NCBI an informal species hangs under an "unclassified X" node that has no standard rank, so without `ranks=` the lifted vote lands there and abstention has little to act on. On the full data the command line answers *Gammaproteobacteria* for GTDB's *Arenimonas*, where the Python call above answers *Arenimonas*. Until the command grows these options, use Python for the numbers below.
+`omnitax translate` has the same options under the same names, but **no default ladder of ranks**: give `--ranks gtdb --exclude uninformative` to do what the benchmark did. On NCBI an informal species hangs under an "unclassified X" node that has no standard rank, so without `--ranks` the lifted vote lands there and abstention has little to act on. On the full data the command without them answers *Gammaproteobacteria* for GTDB's *Arenimonas*; with them, as the Python call above, *Arenimonas* (and *Ruminococcus* for *Ruminococcoides*, not *Clostridia*):
+
+```console
+$ omnitax translate --db taxonomies.sqlite -t gtdb:232 --to ncbi --ranks gtdb --exclude uninformative g__Arenimonas
+```
 
 ## How it was tested
 

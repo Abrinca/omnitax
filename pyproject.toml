@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "omnitax"
 dynamic = ["version"]
-description = "Taxonomy as Python objects, from a file, a socket or a server: NCBI today, more to come."
+description = "Biological taxonomies (NCBI, GTDB and a few more) as Python objects, in one SQLite file or behind a small server, with a benchmarked way to translate between NCBI and GTDB."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"

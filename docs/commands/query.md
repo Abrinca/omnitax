@@ -6,7 +6,7 @@ omnitax lookup    ID_OR_NAME...                   [WHERE]
 omnitax lineage   ID... [--standard]              [WHERE]
 omnitax search    TEXT [--match exact|prefix|substring|fuzzy] [--rank RANK] [--class CLASS]... [--within ID] [--limit N]   [WHERE]
 omnitax link      KEY... [--kind KIND] [--gca-gcf] [--source LABEL]...   [WHERE]
-omnitax translate ID... --to NAME [--weight leaf|genome] [--cap] [--gca-gcf] [--source LABEL]... [--to-source LABEL]... [--via KIND]... [--details] [--threshold T | --top P] [--min-informative F|off]  [WHERE]
+omnitax translate ID... --to NAME [--weight leaf|genome] [--cap] [--gca-gcf] [--source LABEL]... [--to-source LABEL]... [--via KIND]... [--ranks RANKS|gtdb] [--exclude IDS|uninformative]... [--formal] [--details] [--threshold T | --top P] [--min-informative F|off]  [WHERE]
 ```
 
 Questions about taxonomies in a file made by [`build`](build.md) (no server needed) or on a running
@@ -44,16 +44,19 @@ reported on stderr and makes the exit status 1.
   - `--min-informative F|off` (default 0.2): abstention of votes above a node. `--top` has none.
   - `--weight leaf|genome` (default `leaf`): every source leaf votes once, or every genome.
   - `--cap`: never answer finer than the source node.
+  - `--ranks RANK,...|gtdb`: lift the answer to the closest of these ranks, and (with abstention) lift informal species to them; `gtdb` is `domain,phylum,class,order,family,genus,species`. There is no default ladder, so a command without it can answer *Gammaproteobacteria* where Python with `ranks=GTDB_RANKS` answers *Arenimonas*: give it for NCBI targets.
+  - `--exclude ID,...|uninformative` (repeatable): ids of the taxonomy translated into whose members do not vote; `uninformative` is that taxonomy's own list (NCBI: unclassified, other, environmental samples).
+  - `--formal`: skip informally named species when lifting the answer.
   - `--details`: adds `support` (the weight at or below the answer) and `total` (the weight that counted).
   - `--gca-gcf`, `--via KIND`, `--source`, `--to-source`: which keys join the two taxonomies, and which link sources count.
 
-  The defaults are those of the conversion, measured for GTDB 232 → NCBI only. Both taxonomies need genome links (see [`build`](build.md#genomes-and-translation)); SILVA, Greengenes2 and Open Tree have none. **The command has no `--ranks` and no `--exclude`**, which the benchmark used: without them informal NCBI species abstain less well, and a clade such as GTDB's *Arenimonas* comes out as *Gammaproteobacteria* where Python with `ranks=omnitax.GTDB_RANKS` gives *Arenimonas* ([details](../guides/translation.md#the-command-line-differs-from-the-benchmark)).
+  The defaults are those of the conversion, measured for GTDB 232 → NCBI only. Both taxonomies need genome links (see [`build`](build.md#genomes-and-translation)); SILVA, Greengenes2 and Open Tree have none. **Use `--ranks gtdb --exclude uninformative` for NCBI as the target, as the benchmark did**: without them informal NCBI species abstain less well, and a clade such as GTDB's *Arenimonas* comes out as *Gammaproteobacteria* where with them it is *Arenimonas* ([details](../guides/translation.md#the-command-line-and-the-benchmark)).
 
 ```bash
 omnitax lookup --db taxonomies.sqlite -t ncbi 562 "Homo sapiens"
 omnitax lineage --db taxonomies.sqlite -t gtdb:232 --standard g__Escherichia
 omnitax search --url https://omnitax.example.org -t ncbi --match fuzzy --rank species "bacilus subtilis"
-omnitax translate --db taxonomies.sqlite -t gtdb:232 --to ncbi "s__Escherichia coli"
+omnitax translate --db taxonomies.sqlite -t gtdb:232 --to ncbi --ranks gtdb --exclude uninformative "s__Escherichia coli"
 ```
 
 ## Where WHERE is
