@@ -153,3 +153,47 @@ def test_a_connection_error_is_a_client_error_also_when_streaming() -> None:
             client.get("taxonomies")
         with pytest.raises(ClientError, match="cannot talk to omnitax"):
             list(client.lines("rows/nodes"))
+
+
+class TestHeaders:
+    @staticmethod
+    def _client(monkeypatch, replies, **kwargs):
+        calls: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            return replies[min(len(calls), len(replies)) - 1]
+
+        real = httpx.Client
+        monkeypatch.setattr("omnitax.client.httpx.Client", lambda **kw: real(**{**kw, "transport": httpx.MockTransport(handler)}))
+        monkeypatch.setattr("omnitax.client.time.sleep", lambda s: None)
+        return Client("http://example.test", **kwargs), calls
+
+    def test_sent_with_every_request_including_streams_and_retries(self, monkeypatch) -> None:
+        busy = httpx.Response(503, json={})
+        client, calls = self._client(monkeypatch, [busy, httpx.Response(200, json={"a": 1}), httpx.Response(200, text='{"b": 2}\n')], retries=1, headers={"Authorization": "Bearer s3cret"})
+        assert client.get("x") == {"a": 1} and list(client.lines("y")) == [{"b": 2}]
+        assert len(calls) == 3 and all(c.headers["authorization"] == "Bearer s3cret" for c in calls)  # the retry too
+        assert calls[0].headers["user-agent"].startswith("omnitax/")
+
+    def test_a_default_is_replaced_whatever_the_case(self, monkeypatch) -> None:
+        client, calls = self._client(monkeypatch, [httpx.Response(200, json={})], headers={"USER-AGENT": "app/1"})
+        client.get("x")
+        assert calls[0].headers.get_list("user-agent") == ["app/1"]
+
+    def test_values_stay_out_of_errors_and_reprs(self, monkeypatch) -> None:
+        client, _ = self._client(monkeypatch, [httpx.Response(500, json={"error": "bad"})], headers={"X-Token": "s3cret"})
+        with pytest.raises(ClientError) as raised:
+            client.get("x")
+        assert "s3cret" not in str(raised.value) + repr(client) + repr(client._client)
+
+
+def test_header_option_is_parsed_and_malformed_ones_are_refused(capsys) -> None:
+    from omnitax import cli
+
+    args = cli.build_parser().parse_args(["list", "--header", "X-A: 1", "--header", "Authorization:Bearer a:b"])
+    assert dict(args.header) == {"X-A": "1", "Authorization": "Bearer a:b"}
+    for bad in ("nocolon-s3cret", ": s3cret", "bad name: s3cret"):
+        with pytest.raises(SystemExit):
+            cli.build_parser().parse_args(["list", "--header", bad])
+        assert "s3cret" not in capsys.readouterr().err

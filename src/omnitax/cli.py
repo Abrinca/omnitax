@@ -25,6 +25,13 @@ PROG = "omnitax"
 LOG_LEVELS = ["critical", "error", "warning", "info", "debug"]
 
 
+def _header(text: str) -> tuple[str, str]:
+    name, colon, value = text.partition(":")
+    if not colon or not name.strip() or not name.strip().isascii() or not all(c.isalnum() or c in "!#$%&'*+-.^_`|~" for c in name.strip()):
+        raise argparse.ArgumentTypeError("a header is given as 'Name: value'")  # the text is not echoed: it may hold a secret
+    return name.strip(), value.strip()
+
+
 def _address_options(parser: argparse.ArgumentParser) -> None:
     where = parser.add_argument_group("where the taxonomies are [default: $OMNITAX_DB, $OMNITAX_URL, $OMNITAX_SOCKET, the default socket]")
     one = where.add_mutually_exclusive_group()
@@ -34,6 +41,7 @@ def _address_options(parser: argparse.ArgumentParser) -> None:
     one.add_argument("--url", metavar="URL", help="base URL of a server, http:// or https://, with an optional path prefix")
     where.add_argument("-t", "--taxonomy", metavar="NAME", help="kind or kind:version, e.g. ncbi or gtdb:232 [default: $OMNITAX_TAXONOMY, or the only one]")
     where.add_argument("--timeout", type=float, metavar="SECONDS", help="read timeout [default: none]")
+    where.add_argument("--header", action="append", type=_header, default=[], metavar="'NAME: VALUE'", help="send this header with every request to a server (repeatable)")
     where.add_argument("--retries", type=int, default=0, metavar="N", help="retry up to N times on 429 or 503, after Retry-After (at most 30 s) [0]")
 
 
@@ -158,7 +166,7 @@ def cmd_build(args: argparse.Namespace) -> int:
 def _connect(args: argparse.Namespace, taxonomy: str | None = None) -> Taxonomy:
     return api.connect(
         url=args.url or args.tcp, socket=args.socket, db=args.db,
-        taxonomy=taxonomy or args.taxonomy, timeout=args.timeout, retries=args.retries,
+        taxonomy=taxonomy or args.taxonomy, timeout=args.timeout, retries=args.retries, headers=dict(args.header),
     )
 
 
@@ -167,7 +175,7 @@ def cmd_list(args: argparse.Namespace) -> int:
     if kind == "db":
         entries = api.taxonomies(where)
     else:
-        client = api.client_for(kind, where, timeout=args.timeout, retries=args.retries)
+        client = api.client_for(kind, where, timeout=args.timeout, retries=args.retries, headers=dict(args.header))
         with client:
             entries = client.get("taxonomies")["taxonomies"]
     if args.json:

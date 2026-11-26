@@ -67,7 +67,10 @@ class Client:
     """A small synchronous JSON client for the server at ``url`` (``http://host:port``, optionally
     with a path prefix; ``https://`` certificates are verified) or on a Unix ``socket``: give
     exactly one.  ``timeout`` is the read timeout in seconds (default: none, a big batch can be
-    slow); ``retries`` is how often a 429 or 503 is retried after its ``Retry-After``."""
+    slow); ``retries`` is how often a 429 or 503 is retried after its ``Retry-After``.  ``headers`` are sent with
+    every request (streams and retries too), replacing a default of the same name (``User-Agent``; names are
+    case-insensitive).  They are for whatever sits in front of the server (a token, proxy credentials); omnitax does
+    nothing with them and keeps their values out of its messages."""
 
     def __init__(
         self,
@@ -76,19 +79,22 @@ class Client:
         socket: str | os.PathLike[str] | None = None,
         timeout: float | None = None,
         retries: int = 0,
+        headers: Mapping[str, str] | None = None,
     ) -> None:
         if (socket is None) == (url is None):
             raise ValueError("exactly one of url and socket is required")
         self.socket = Path(socket) if socket is not None else None
         self.url = normalize_base_url(url) if url is not None else None
         self.retries = max(0, retries)
+        sent = httpx.Headers({"user-agent": f"omnitax/{__version__}"})
+        sent.update(headers or {})
         transport = httpx.HTTPTransport(uds=str(self.socket)) if self.socket else None
         # The trailing slash matters: httpx keeps the path prefix only when request paths are relative.
         self._client = httpx.Client(
             transport=transport,
             base_url=f"{self.url}/" if self.url else "http://omnitax.local/",
             timeout=httpx.Timeout(timeout, connect=30.0),
-            headers={"user-agent": f"omnitax/{__version__}"},
+            headers=sent,
         )
 
     def _send(self, method: str, path: str, *, stream: bool = False, **kwargs: Any) -> httpx.Response:

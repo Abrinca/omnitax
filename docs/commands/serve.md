@@ -46,7 +46,7 @@ omnitax has **no authentication and no rate limit**: anyone who can reach the so
 every taxonomy and use as much CPU as they like. On a Unix socket or a trusted network that is
 fine. For a public server, listen on `127.0.0.1` (or a Unix socket) and put a reverse proxy in front
 that does what a proxy does well: TLS, authentication, rate limiting. The client retries the `429`
-and `503` a proxy sends (`omnitax --retries N`, `omnitax.connect(retries=N)`), after `Retry-After`.
+and `503` a proxy sends (`omnitax --retries N`, `omnitax.connect(retries=N)`), after `Retry-After`. If the proxy wants credentials, clients send them with `omnitax --header 'Authorization: Bearer ...'` or `omnitax.connect(headers={...})`.
 
 nginx, 10 requests a second per client address with a burst of 20:
 

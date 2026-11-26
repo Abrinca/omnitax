@@ -4,6 +4,7 @@ environment names), ``taxonomies`` of a file.  ``httpx`` is imported only when a
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from typing import Any
 
 from .core import Taxonomy
@@ -40,11 +41,11 @@ def resolve_address(url: str | None = None, socket: str | os.PathLike[str] | Non
     return "socket", str(default_socket_path())
 
 
-def client_for(kind: str, where: str, *, timeout: float | None = None, retries: int = 0):
+def client_for(kind: str, where: str, *, timeout: float | None = None, retries: int = 0, headers: Mapping[str, str] | None = None):
     """The client of a server address (``kind`` ``"url"`` or ``"socket"``, as :func:`resolve_address` says)."""
     from .client import Client
 
-    return Client(**{kind: where}, timeout=timeout, retries=retries)
+    return Client(**{kind: where}, timeout=timeout, retries=retries, headers=headers)
 
 
 def connect(
@@ -55,17 +56,18 @@ def connect(
     taxonomy: str | None = None,
     timeout: float | None = None,
     retries: int = 0,
+    headers: Mapping[str, str] | None = None,
 ) -> Taxonomy:
     """A taxonomy from a file (``db``), a server on a URL or a Unix socket; none given: what the
     environment says (see :func:`resolve_address`).  ``taxonomy`` (default ``$OMNITAX_TAXONOMY``)
-    names it as in :func:`open`.  ``retries`` is how often a 429 or 503 is retried after its ``Retry-After``."""
+    names it as in :func:`open`.  ``retries`` is how often a 429 or 503 is retried after its ``Retry-After``.  ``headers`` are sent with every request to a server (see :class:`omnitax.client.Client`)."""
     kind, where = resolve_address(url, socket, db)
     taxonomy = taxonomy or os.environ.get("OMNITAX_TAXONOMY") or None
     if kind == "db":
         return open(where, taxonomy)
     from .remote import RemoteStore
 
-    client = client_for(kind, where, timeout=timeout, retries=retries)
+    client = client_for(kind, where, timeout=timeout, retries=retries, headers=headers)
     try:
         return _wrap(RemoteStore(client, taxonomy))
     except BaseException:

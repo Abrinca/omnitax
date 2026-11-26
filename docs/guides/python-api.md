@@ -314,6 +314,9 @@ Give at most one of `db`, `url` and `socket`. Without any, the environment decid
 - `timeout=` and `retries=` (how often a `429` or `503`, which a reverse proxy sends, is retried after its
   `Retry-After`) apply to servers. A server of another [API version](../reference/http-api.md#taxonomies)
   is refused with a clear error.
+- `headers={"Authorization": "Bearer ..."}` is sent with every request to a server (streams and retries too) and replaces a default
+  of the same name, `User-Agent` included (names are case-insensitive). It is for what sits in front of the server (a token, proxy
+  credentials); omnitax does nothing else with it and keeps the values out of its errors.
 - A remote taxonomy costs one request per batch, never one per node: `tax.many(ids)`,
   `tax.consensus(ids)` and `tax.lca(ids)` are a few requests however many ids they take (batches
   over the server's limit are split). Walking a tree node by node is slower than on a file; prefer
