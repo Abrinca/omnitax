@@ -75,6 +75,9 @@ schema 1 file) is replaced and files must be rebuilt.
   cap and its `truncated` error are gone.
 - `Placement.support`, `total` and the vote weights are rounded to 12 significant digits (no more `187784.99999999988`).
 - Documented: genome links may carry merged taxids (moved to the current node) or deleted ones (dropped).
+- `prefix=` on `Client` and `omnitax.connect` (`--path-prefix` on the commands): the path a server's routes are mounted under,
+  also for a socket; on a URL it comes after the URL's own path. `$OMNITAX_TAXONOMY` is the fallback of `connect(taxonomy=)` for every address.
+- `omnitax.LayoutError` (a `ValueError`, with `path`, `layout`, `expected`) for a file of another layout, from `open`, `taxonomies` and `save`.
 - `omnitax annotate`: appends id, name, rank, lineage, `lineage_string` or a rank (`genus`) of the taxa a column of a table names (by
   id, exact name or genome accession), a batch of rows at a time; `omnitax.annotate.annotate`; `Taxonomy.lookup` and the store
   primitive `by_name` (`POST /{taxonomy}/by_name`): exact names for many texts at once.

@@ -27,6 +27,14 @@ RETRY_STATUSES = frozenset({429, 503})
 MAX_RETRY_DELAY = 30.0
 
 
+def normalize_prefix(prefix: str) -> str:
+    """A path prefix as ``/a/b`` (no trailing slash; ``""`` for none)."""
+    text = prefix.strip().strip("/")
+    if any(c in text for c in "?#") or "://" in text:
+        raise ValueError(f"a prefix is a path such as /taxonomy, not {prefix!r}")
+    return f"/{text}" if text else ""
+
+
 def normalize_base_url(url: str) -> str:
     """Validate a base URL and strip its trailing slash.
 
@@ -67,7 +75,8 @@ class Client:
     """A small synchronous JSON client for the server at ``url`` (``http://host:port``, optionally
     with a path prefix; ``https://`` certificates are verified) or on a Unix ``socket``: give
     exactly one.  ``timeout`` is the read timeout in seconds (default: none, a big batch can be
-    slow); ``retries`` is how often a 429 or 503 is retried after its ``Retry-After``.  ``headers`` are sent with
+    slow); ``retries`` is how often a 429 or 503 is retried after its ``Retry-After``.  ``prefix`` is the path the routes are mounted under (``/taxonomy``): on a URL it comes after the URL's own path
+    (``https://host/api`` with ``/taxonomy`` is ``https://host/api/taxonomy``), on a socket after nothing.  ``headers`` are sent with
     every request (streams and retries too), replacing a default of the same name (``User-Agent``; names are
     case-insensitive).  They are for whatever sits in front of the server (a token, proxy credentials); omnitax does
     nothing with them and keeps their values out of its messages."""
@@ -80,6 +89,7 @@ class Client:
         timeout: float | None = None,
         retries: int = 0,
         headers: Mapping[str, str] | None = None,
+        prefix: str = "",
     ) -> None:
         if (socket is None) == (url is None):
             raise ValueError("exactly one of url and socket is required")
@@ -90,9 +100,10 @@ class Client:
         sent.update(headers or {})
         transport = httpx.HTTPTransport(uds=str(self.socket)) if self.socket else None
         # The trailing slash matters: httpx keeps the path prefix only when request paths are relative.
+        self.prefix = normalize_prefix(prefix)
         self._client = httpx.Client(
             transport=transport,
-            base_url=f"{self.url}/" if self.url else "http://omnitax.local/",
+            base_url=f"{self.url or 'http://omnitax.local'}{self.prefix}/",
             timeout=httpx.Timeout(timeout, connect=30.0),
             headers=sent,
         )

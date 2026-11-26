@@ -19,7 +19,8 @@ from . import loaders
 from .api import connect, open, taxonomies
 from .core import STANDARD_RANKS, Taxon, Taxonomy
 from .loaders import load
+from .sqlite import LayoutError
 
 __version__ = "0.2.0"
 
-__all__ = ["STANDARD_RANKS", "Taxon", "Taxonomy", "__version__", "connect", "load", "loaders", "open", "taxonomies"]
+__all__ = ["STANDARD_RANKS", "LayoutError", "Taxon", "Taxonomy", "__version__", "connect", "load", "loaders", "open", "taxonomies"]

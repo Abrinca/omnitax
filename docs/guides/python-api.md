@@ -304,6 +304,10 @@ One file holds any number of taxonomies, so translation between them needs just 
 a taxonomy that is already in the file replaces it in one transaction; a failed save leaves the
 file as it was. Reads are thread safe. [Database layout](../reference/database.md).
 
+A file that is not an omnitax file of this layout (another SQLite file, or one of another version) is refused by `open`,
+`taxonomies`, `save` and the server with `omnitax.LayoutError`, a `ValueError` with `.path`, `.layout` (the layout found,
+`None` for a file that is not omnitax's at all) and `.expected`; rebuild such a file with `omnitax build`.
+
 ## Connecting
 
 ```python
@@ -321,6 +325,10 @@ Give at most one of `db`, `url` and `socket`. Without any, the environment decid
 - `timeout=` and `retries=` (how often a `429` or `503`, which a reverse proxy sends, is retried after its
   `Retry-After`) apply to servers. A server of another [API version](../reference/http-api.md#taxonomies)
   is refused with a clear error.
+- `prefix="/taxonomy"` is the path the server's routes are mounted under, for a [server mounted in your own app](../commands/serve.md#mounting-into-your-own-app).
+  On a socket it is the whole path; on a URL it comes **after** the URL's own path (`url="https://host/api", prefix="/taxonomy"`
+  reaches `https://host/api/taxonomy`). Nothing else is needed: `connect` is the whole client.
+- `taxonomy` falls back to `$OMNITAX_TAXONOMY` for every kind of address (a file, a URL, a socket, the default socket).
 - `headers={"Authorization": "Bearer ..."}` is sent with every request to a server (streams and retries too) and replaces a default
   of the same name, `User-Agent` included (names are case-insensitive). It is for what sits in front of the server (a token, proxy
   credentials); omnitax does nothing else with it and keeps the values out of its errors.

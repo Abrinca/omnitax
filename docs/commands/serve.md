@@ -38,7 +38,8 @@ app = Starlette(routes=[Mount("/taxonomy", routes=taxonomy_routes(Catalog("taxon
 
 The routes close over their catalog and share nothing with the app (no `app.state`, no names to
 agree on), so the host app is free to add its own authentication and limits. Clients then connect to
-`https://your.host/taxonomy`. `create_app(path)` builds the standalone app of this command.
+`https://your.host/taxonomy`, or on a Unix socket `omnitax.connect(socket=..., prefix="/taxonomy")` (`--path-prefix /taxonomy` on the
+command line). `create_app(path)` builds the standalone app of this command.
 
 ## Running it publicly
 

@@ -225,6 +225,19 @@ class TestServe:
                     assert tax.consensus({"562": 6, "564": 4}, 0.5).id == "562" and tax["562"].names == local["562"].names
                     assert tax.subset(["562"]).stats()["nodes"] == 4  # rows() over the wire
 
+    def test_the_taxonomy_falls_back_to_the_environment_for_every_backend(self, server, ncbi_file, monkeypatch) -> None:
+        monkeypatch.setenv("OMNITAX_TAXONOMY", "ncbi:linked")
+        monkeypatch.delenv("OMNITAX_DB", raising=False)
+        monkeypatch.delenv("OMNITAX_URL", raising=False)
+        monkeypatch.delenv("OMNITAX_SOCKET", raising=False)
+        monkeypatch.setattr("omnitax.api.default_socket_path", lambda: server["socket"])
+        where = [{"db": ncbi_file}, {"socket": server["socket"]}, {"url": f"http://127.0.0.1:{server['port']}"}, {}]  # {}: the default socket
+        for address in where:
+            with omnitax.connect(**address) as tax:
+                assert (tax.kind, tax.version) == ("ncbi", "linked"), address
+            with omnitax.connect(taxonomy="ncbi:current", **address) as tax:  # a name given wins
+                assert tax.version == "current", address
+
     def test_translate_between_two_taxonomies_of_one_server(self, server) -> None:
         with omnitax.connect(socket=server["socket"], taxonomy="gtdb") as gtdb, omnitax.connect(socket=server["socket"], taxonomy="ncbi:linked") as ncbi:
             assert gtdb.translate("g__Escherichia", ncbi).id == "561"

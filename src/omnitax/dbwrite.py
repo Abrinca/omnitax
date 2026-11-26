@@ -18,7 +18,7 @@ from itertools import batched
 from pathlib import Path
 
 from . import __version__
-from .sqlite import SCHEMA_VERSION, list_taxonomies
+from .sqlite import SCHEMA_VERSION, LayoutError, list_taxonomies
 from .store import MAX_ALIAS_HOPS, NONSTANDARD, NOT_INDEXED, STANDARD_RANKS, GenomeRow, Rows, genome_key, name_pref, name_pref_of, normalize, number_tree, split_accession
 
 log = logging.getLogger("omnitax")  # the library adds no handler; the command line does
@@ -249,7 +249,7 @@ def write_taxonomy(
         db.execute("PRAGMA cache_size = -400000")
         found = db.execute("PRAGMA user_version").fetchone()[0]
         if db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] and found != SCHEMA_VERSION:
-            raise ValueError(f"{path} is not an omnitax file of this version (layout {found}, expected {SCHEMA_VERSION})")
+            raise LayoutError(path, found)
         if os.environ.get("OMNITAX_FOREIGN_KEYS"):  # the tests enforce the declared foreign keys; a build has no need to pay for it
             db.execute("PRAGMA foreign_keys = ON")
         db.execute("BEGIN IMMEDIATE")

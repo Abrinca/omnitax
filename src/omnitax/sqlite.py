@@ -42,6 +42,16 @@ FUZZY_SHORT = 6  # words up to this length also try every single-character edit
 SUBSTRING_WORDS = 2000  # vocabulary words a substring search may expand a word to
 _LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789"
 
+class LayoutError(ValueError):
+    """A file that is not an omnitax file of this version: ``path``, the ``layout`` found (``None``: not an omnitax file at all)
+    and the layout ``expected``."""
+
+    def __init__(self, path: str | os.PathLike[str], layout: int | None, expected: int = SCHEMA_VERSION) -> None:
+        layout = layout or None  # 0 is no layout: SQLite's default for any file that is not ours
+        super().__init__(f"{path} is not an omnitax file of this version (layout {layout}, expected {expected})")
+        self.path, self.layout, self.expected = Path(path), layout, expected
+
+
 _local = threading.local()
 
 
@@ -66,7 +76,7 @@ def connect(path: str | os.PathLike[str]) -> sqlite3.Connection:
         version = None
     if version != SCHEMA_VERSION:
         db.close()
-        raise ValueError(f"{path} is not an omnitax file of this version (layout {version}, expected {SCHEMA_VERSION})")
+        raise LayoutError(path, version)
     connections[path] = (identity, db)
     return db
 

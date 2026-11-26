@@ -41,11 +41,11 @@ def resolve_address(url: str | None = None, socket: str | os.PathLike[str] | Non
     return "socket", str(default_socket_path())
 
 
-def client_for(kind: str, where: str, *, timeout: float | None = None, retries: int = 0, headers: Mapping[str, str] | None = None):
+def client_for(kind: str, where: str, *, timeout: float | None = None, retries: int = 0, headers: Mapping[str, str] | None = None, prefix: str = ""):
     """The client of a server address (``kind`` ``"url"`` or ``"socket"``, as :func:`resolve_address` says)."""
     from .client import Client
 
-    return Client(**{kind: where}, timeout=timeout, retries=retries, headers=headers)
+    return Client(**{kind: where}, timeout=timeout, retries=retries, headers=headers, prefix=prefix)
 
 
 def connect(
@@ -57,17 +57,18 @@ def connect(
     timeout: float | None = None,
     retries: int = 0,
     headers: Mapping[str, str] | None = None,
+    prefix: str = "",
 ) -> Taxonomy:
     """A taxonomy from a file (``db``), a server on a URL or a Unix socket; none given: what the
     environment says (see :func:`resolve_address`).  ``taxonomy`` (default ``$OMNITAX_TAXONOMY``)
-    names it as in :func:`open`.  ``retries`` is how often a 429 or 503 is retried after its ``Retry-After``.  ``headers`` are sent with every request to a server (see :class:`omnitax.client.Client`)."""
+    names it as in :func:`open`.  ``retries`` is how often a 429 or 503 is retried after its ``Retry-After``.  ``headers`` are sent with every request to a server (see :class:`omnitax.client.Client`), and ``prefix`` is the path the server's routes are mounted under (``"/taxonomy"``)."""
     kind, where = resolve_address(url, socket, db)
     taxonomy = taxonomy or os.environ.get("OMNITAX_TAXONOMY") or None
     if kind == "db":
         return open(where, taxonomy)
     from .remote import RemoteStore
 
-    client = client_for(kind, where, timeout=timeout, retries=retries, headers=headers)
+    client = client_for(kind, where, timeout=timeout, retries=retries, headers=headers, prefix=prefix)
     try:
         return _wrap(RemoteStore(client, taxonomy))
     except BaseException:
