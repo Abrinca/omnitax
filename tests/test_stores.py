@@ -52,19 +52,19 @@ def adversarial_rows() -> Rows:
         ("GCF_3.1", "nope"),  # unknown
         ("GCA_4.1", "E"),  # a cycle
         ("GCF_5.1", "l0"),  # a chain one hop too long
-        ("GCF_6.1", "s0"),  # a chain of exactly the longest length
+        ("GCF_6.1", "s0", None, "taxonomy", "genome", {"assembly_level": "Complete Genome", "genome_size": 5000}),  # a chain of exactly the longest length; with attributes
         ("GCF_7.1", "G", ""),  # the last alias
         ("gcf_8.1", "5", "Organism 8"),
-        ("GCF_9", "c0"),
+        ("GCF_9", "c0", None, "taxonomy", "genome", {"assembly_level": "Complete Genome", "genome_size": 6000}),  # the same attribute set as GCF_6.1 but for a number
         ("GCF_1.1", "3", None, "second"),  # a second source: it agrees (through the alias chain), and another one disagrees
         ("GCF_9", "c1", None, "second"),
         ("GCF_10.1", "nope", None, "third"),  # a source whose only link is dropped
-        ("a16379.1.1485", "3", "Haemophilus", "silva", "seq"),  # a sequence with a region (the key is upper case), and another region of it
-        ("A16379.1486.2000", "5", None, "silva", "seq"),
-        ("AB000278", "A", None, "silva", "seq"),  # an accession without a region, on a merged node
-        ("X1", "D", None, "silva", "seq"),  # on a deleted node
-        ("562", "3", None, "xrefs", "ncbi"),  # keys that are the ids of another taxonomy
-        ("12", "A", "merged there", "xrefs", "ncbi"),
+        ("a16379.1.1485", "3", "Haemophilus", "silva", "seq", None),  # a sequence with a region (the key is upper case), and another region of it
+        ("A16379.1486.2000", "5", None, "silva", "seq", None),
+        ("AB000278", "A", None, "silva", "seq", None),  # an accession without a region, on a merged node
+        ("X1", "D", None, "silva", "seq", None),  # on a deleted node
+        ("562", "3", None, "xrefs", "ncbi", None),  # keys that are the ids of another taxonomy
+        ("12", "A", "merged there", "xrefs", "ncbi", None),
     ]
     return Rows(nodes, names, aliases, genomes, {"table": {"k": [1, 2]}})
 
@@ -153,11 +153,11 @@ def test_of_rank_and_meta(stores) -> None:
 def test_genomes(stores) -> None:
     found = compare(stores, lambda s: s.links("genome", BASES))
     assert {b: [tuple(g) for g in gs] for b, gs in found.items()} == {
-        "GCF_1": [("GCF_1.1", "3", None, "taxonomy", "genome"), ("GCF_1.1", "3", None, "second", "genome"), ("GCF_1.2", "4", "Organism 1", "taxonomy", "genome")],  # RS_ goes, a chain is followed
-        "GCF_6": [("GCF_6.1", "5", None, "taxonomy", "genome")],
-        "GCF_7": [("GCF_7.1", "5", None, "taxonomy", "genome")],
-        "GCF_8": [("GCF_8.1", "5", "Organism 8", "taxonomy", "genome")],
-        "GCF_9": [("GCF_9", "c0", None, "taxonomy", "genome"), ("GCF_9", "c1", None, "second", "genome")],
+        "GCF_1": [("GCF_1.1", "3", None, "taxonomy", "genome", None), ("GCF_1.1", "3", None, "second", "genome", None), ("GCF_1.2", "4", "Organism 1", "taxonomy", "genome", None)],  # RS_ goes, a chain is followed
+        "GCF_6": [("GCF_6.1", "5", None, "taxonomy", "genome", {"assembly_level": "Complete Genome", "genome_size": 5000})],
+        "GCF_7": [("GCF_7.1", "5", None, "taxonomy", "genome", None)],
+        "GCF_8": [("GCF_8.1", "5", "Organism 8", "taxonomy", "genome", None)],
+        "GCF_9": [("GCF_9", "c0", None, "taxonomy", "genome", {"assembly_level": "Complete Genome", "genome_size": 6000}), ("GCF_9", "c1", None, "second", "genome", None)],
     }  # deleted, unknown, cycle and too long: gone
     under = compare(stores, lambda s: sorted(s.links_under("2")))
     assert sorted(under) == sorted([("GCF_1.1", "3", "taxonomy"), ("GCF_1.1", "3", "second"), ("GCF_1.2", "4", "taxonomy"), ("GCF_6.1", "5", "taxonomy"), ("GCF_7.1", "5", "taxonomy"), ("GCF_8.1", "5", "taxonomy"), ("GCF_9", "c0", "taxonomy"), ("GCF_9", "c1", "second"),
@@ -165,12 +165,21 @@ def test_genomes(stores) -> None:
     assert compare(stores, lambda s: list(s.links_under("nope"))) == [] and compare(stores, lambda s: sorted(s.links_under("A"))) == sorted(under)
 
 
+def test_link_attrs_come_with_the_links_unless_not_wanted(stores) -> None:
+    with_attrs = compare(stores, lambda s: {b: [g.attrs for g in gs] for b, gs in s.links("genome", ["GCF_6", "GCF_1"]).items()})
+    assert with_attrs == {"GCF_6": [{"assembly_level": "Complete Genome", "genome_size": 5000}], "GCF_1": [None, None, None]}
+    without = compare(stores, lambda s: {b: [g.attrs for g in gs] for b, gs in s.links("genome", ["GCF_6"], attrs=False).items()})
+    assert without == {"GCF_6": [None]}
+    rows = compare(stores, lambda s: sorted(g.attrs["genome_size"] for g in s.rows().links if g.attrs))
+    assert rows == [5000, 6000]  # exported too
+
+
 def test_links_of_other_kinds_have_their_own_bases(stores) -> None:
     seq = compare(stores, lambda s: {b: [tuple(g) for g in gs] for b, gs in s.links("seq", ["A16379", "AB000278", "X1", "GCF_1", "562"]).items()})
-    assert seq == {"A16379": [("A16379.1.1485", "3", "Haemophilus", "silva", "seq"), ("A16379.1486.2000", "5", None, "silva", "seq")],  # the regions of one accession; case folded
-                   "AB000278": [("AB000278", "3", None, "silva", "seq")]}  # a merged node followed; the deleted one's link and the other kinds' keys are not here
+    assert seq == {"A16379": [("A16379.1.1485", "3", "Haemophilus", "silva", "seq", None), ("A16379.1486.2000", "5", None, "silva", "seq", None)],  # the regions of one accession; case folded
+                   "AB000278": [("AB000278", "3", None, "silva", "seq", None)]}  # a merged node followed; the deleted one's link and the other kinds' keys are not here
     xref = compare(stores, lambda s: {b: [tuple(g) for g in gs] for b, gs in s.links("ncbi", ["562", "12", "GCF_1"]).items()})
-    assert xref == {"562": [("562", "3", None, "xrefs", "ncbi")], "12": [("12", "3", "merged there", "xrefs", "ncbi")]}
+    assert xref == {"562": [("562", "3", None, "xrefs", "ncbi", None)], "12": [("12", "3", "merged there", "xrefs", "ncbi", None)]}
     assert compare(stores, lambda s: s.links("gbif", ["562"])) == {}  # no source of that kind
 
 
@@ -193,7 +202,7 @@ def test_matching_by_kind() -> None:
 
 
 def test_a_source_has_one_kind(tmp_path) -> None:
-    rows = Rows([Rec("1", None, "no rank", "r")], links=[("GCF_1.1", "1", None, "s"), ("AB1", "1", None, "s", "seq")])
+    rows = Rows([Rec("1", None, "no rank", "r")], links=[("GCF_1.1", "1", None, "s"), ("AB1", "1", None, "s", "seq", None)])
     with pytest.raises(ValueError, match="two kinds"):
         MemoryStore(rows)
     with pytest.raises(ValueError, match="two kinds"):

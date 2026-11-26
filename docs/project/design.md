@@ -15,7 +15,7 @@ backends.
  ──────────────────────────────────────────────────────────────────
  MemoryStore | SqliteStore | RemoteStore
  ──────────────────────────────────────────────────────────────────
- loaders (ncbi, gtdb, silva, greengenes, ott, custom)  → rows
+ loaders (ncbi, gtdb, silva, greengenes, ott, custom, taxdump)  → rows
 ```
 
 * **Loaders** (`omnitax.loaders`, `omnitax.load(kind, version, files, cache_dir=, **options)`)
@@ -85,8 +85,8 @@ small.write("tax.tsv", columns=["id", "rank", "name_lineage"])
 
 A taxonomy's data travels as `Rows` (`omnitax.store`): four streams, `nodes`
 (`Rec(id, parent, rank, name, attrs)`), `names` (`node, name, class`),
-`aliases` (`old, new | None`), `links` (`Link(key, node, name, source, kind)`, the
-name optional, the kind `genome` unless given) and a small `meta` table (JSON-able, per taxonomy).  Loaders
+`aliases` (`old, new | None`), `links` (`Link(key, node, name, source, kind, attrs)`, the
+name and the attributes optional, the kind `genome` unless given) and a small `meta` table (JSON-able, per taxonomy).  Loaders
 produce them, `MemoryStore(rows)` takes them in, `Store.rows()` gives them
 out again, so every copying edit is a filter over streams and works the same
 for any store.  Raw rows are normalised the same way by every store (`MemoryStore` and
@@ -107,7 +107,7 @@ id asked); `meta` is an attribute, not a call:
 | `by_name(texts)` | `{text: [Hit]}`: the nodes each text names exactly, any class, best first |
 | `names(ids)` | `{id: [(name, class)]}`, the best first |
 | `of_rank(rank)` | every `Rec` of a rank, streamed |
-| `links(kind, bases)` | `{base: [Link]}`: every stored version or region of the bases, in the sources of that kind, with node and name |
+| `links(kind, bases, attrs=True)` | `{base: [Link]}`: every stored version or region of the bases, in the sources of that kind, with node, name and attributes (`attrs=False`: without, as a translation asks) |
 | `links_under(id)` | `(key, node id, source)` at and below a node, of every kind, an iterator (streamed: there may be millions) |
 | `rows()` | everything |
 
@@ -117,7 +117,7 @@ stored as `domain`.
 
 ### Links between taxonomies
 
-A **link** attaches a *key* to a node of a taxonomy: `Link(key, node, name, source, kind)`.  Translation between two taxonomies is a vote through the
+A **link** attaches a *key* to a node of a taxonomy: `Link(key, node, name, source, kind, attrs)`.  Translation between two taxonomies is a vote through the
 keys they share, so everything that can name the same thing in two taxonomies is a link: a genome accession (GTDB and NCBI), a sequence accession (SILVA,
 NCBI, Greengenes), the id of a node of another taxonomy (OTT nodes list `ncbi:562`).  A link table is just `key → node` of that taxonomy.
 
@@ -169,6 +169,27 @@ source; a key whose first link lies outside the subtree of the node being transl
 (a second lookup, only for links of a later source).  `sources` is for the taxonomy translated from, `other_sources` for the
 one translated into.  The build logs the links per source at INFO and, at WARNING, the number of keys the sources
 put on different nodes (examples at DEBUG): `omnitax build` shows how far GTDB's snapshot is behind.
+
+**Link attributes.**  A link has `attrs`, one JSON dict (`Link.attrs`, the `link.attrs` column: an id of the `attrs` table, so equal dicts are stored once and nodes and links share the
+table): what else is known of the link, so that a new field never needs a new column.  The `ncbi-assemblies` source fills it from the assembly summaries with the columns that say *what kind* of
+assembly it is (`refseq_category`, `assembly_level`, `version_status`, `genome_rep`, `assembly_type`, `group`, `release_type`, `seq_rel_date`, `relation_to_type_material`, `excluded_from_refseq`,
+`asm_not_live_date`, `species_taxid`).  The size decides what is kept, because a dict that is different for every link is stored 4.6 million times: measured on the real build (RefSeq and GenBank,
+4.6 million links, 2.02 GB without attributes) the low-cardinality fields and the species taxid cost 3 % (2.08 GB), with the release date 6.6 % (2.15 GB), with the three rarer ones 9 % (2.21 GB, the set kept), and
+the genome size and GC added 52 % (3.06 GB), the assembly name 52 % (3.06 GB), the FTP path 88 % (3.79 GB).  So those are not kept; a download goes by accession.  A translation asks the stores for links
+`attrs=False` (a server leaves them out of the answer).  Choosing sets of genomes by these attributes, and the historical summaries, are open decisions: today a selection is a filter over `store.rows().links`.
+
+### Taxdumps
+
+`Taxonomy.write_taxdump(directory)` (`omnitax export-taxdump`) writes any taxonomy as NCBI-style files, `omnitax.taxdump`.  Ids that are all numbers (NCBI) are kept and written streaming, with the node
+attributes in the 18 columns of `new_taxdump` (unknown ones empty, so reading it back adds nothing: the tree, names, attributes, aliases and genome links of the fixture NCBI come back equal).  Others get TaxonKit's
+ids, a port of `taxonkit/cmd/create-taxdump.go` (`Assigner`): the xxHash64 of the rank and the lower-cased name, 31 bits, the root 1, a collision in one export moves to the next number, so does the
+same name under another parent, lineages fed one at a time, lowest rank first; GTDB's `domain` is written `superkingdom` and hashed so; genomes are `no rank` nodes named by their assembly number without prefix and
+version; `taxid.map` is `key<TAB>taxids`.  The port is order dependent where ids collide (911 collisions among GTDB 232's 1.1 million nodes), so the records are the genome links in order: a taxonomy loaded from GTDB's files
+(`ar53`, `bac120`) writes **byte-identical** `nodes.dmp`, `names.dmp` and `taxid.map` to gtdb-taxdump R232 (1,148,710 nodes, 901,341 genomes); one saved into a SQLite file has its links sorted by key and matches except for the 296
+colliding pairs it swaps (99.94 % of the lines of `nodes.dmp`).  `merged.dmp` and `delnodes.dmp` of the releases carry the history of the earlier ones and are not reproducible from one release; omnitax writes its aliases that
+have numbers.  The xxHash64 is the `xxhash` package's when installed (optional extra `taxdump`), else a pure-Python one (tested against the package and published digests; 34 s against 12 s for GTDB 232).
+The reader is the loader kind `taxdump` (NCBI's parser, the dump's `taxid.map` as genome links of source `taxid.map`, further taxids of a key in `taxid.map/2`, ...): gtdb-taxdump and ictv-taxdump are readable sources; ictv-taxdump
+loaded, hashed again with the recipe, has all 20,850 of its ids.  No native ICTV loader.
 
 **How SILVA, Greengenes2 and OTT plug in** (nothing of this is implemented; the research is in the mapping report): each is a *loader that emits links*, a pure addition.
 
@@ -391,7 +412,7 @@ name is fine for a file with one).  Every table is keyed by the taxonomy's row i
 | `name` | taxonomy, node, name, class (a `name_class`), normalised name (`lc`), rank of the node (a cache): **every** name, in rank order |
 | `alias` | taxonomy, old id, new id (NULL: deleted) |
 | `link_source` | taxonomy, label, kind, links, provenance (JSON, the files of its links): where links come from |
-| `link` | taxonomy, key (a genome: upper case, no `RS_`/`GB_`), source (a `link_source`, which has the kind), base (without version or region), node, name (optional) |
+| `link` | taxonomy, key (a genome: upper case, no `RS_`/`GB_`), source (a `link_source`, which has the kind), base (without version or region), node, name (optional), attrs (an `attrs.id`, optional) |
 
 Every reference is a declared foreign key (deferred: a node refers to its name and a name to its node), enforced when
 `OMNITAX_FOREIGN_KEYS` is set, as the tests do, and a parent that is no node is stored as a root.  A node's name is stored once, as
@@ -442,6 +463,7 @@ The server has no authentication and no rate limit: those belong to the host app
 * `omnitax build -o FILE ncbi gtdb:232 silva ...` adds taxonomies to a file (replacing the same
   `kind:version`); modifiers `+assemblies` and `+gtdb:232` add genomes to `ncbi`; `--file KIND=PATH`
   uses local files; `custom:NAME` loads a table.  The spec grammar is `loaders.parse_spec`.  Files are parsed as streams straight into the file.
+* `omnitax export-taxdump DIR`: a taxonomy as NCBI-style taxdump files (see Taxdumps below).
 * `omnitax list`, `lookup`, `lineage`, `search`, `genome`, `link` (`--kind seq`, ...), `translate` (`--via KIND`): queries against a file, a server or
   the environment default (`-t kind:version` picks the taxonomy), TSV with a header.
 * Names that tie in rank are ordered by the node id: numerically when it is digits (`9` before `10`), else as text (`store.node_key`; `write_taxonomy` does the same in SQL), so every store, `search`, `by_name` and `annotate` agree.

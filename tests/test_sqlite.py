@@ -114,6 +114,18 @@ def test_every_foreign_key_holds_and_the_names_are_in_the_order_of_their_rank(nc
             assert own == 0  # a node's name is its own name row
 
 
+def test_attribute_sets_are_shared_by_nodes_and_links(tmp_path: Path) -> None:
+    from omnitax.store import Link, Rec, Rows
+
+    same = {"level": "Complete Genome"}
+    rows = Rows([Rec("1", None, "no rank", "r", same), Rec("2", "1", "species", "s", {"level": "Scaffold"})], links=[Link("GCF_1.1", "2", None, "a", "genome", dict(same)), Link("GCF_2.1", "2", None, "a", "genome", dict(same)), Link("GCF_3.1", "1")])
+    write_taxonomy(tmp_path / "t.sqlite", rows, "custom", "t")
+    with sqlite3.connect(tmp_path / "t.sqlite") as db:
+        assert db.execute("SELECT count(*) FROM attrs").fetchone()[0] == 2  # two sets, the node's and the two links' one
+        assert db.execute("SELECT count(DISTINCT attrs) FROM link WHERE attrs IS NOT NULL").fetchone()[0] == 1 and db.execute("SELECT count(*) FROM link WHERE attrs IS NULL").fetchone()[0] == 1
+    assert omnitax.open(tmp_path / "t.sqlite").genome("GCF_1.1").attrs == same
+
+
 def test_no_fuzzy_index(tmp_path: Path) -> None:
     path = tmp_path / "t.sqlite"
     omnitax.load("ncbi", files=[DATA / "ncbi"]).save(path, fuzzy=False)

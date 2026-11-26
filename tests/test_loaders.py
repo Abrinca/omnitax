@@ -82,7 +82,7 @@ def test_gtdb_taxonomy_and_genomes() -> None:
 
 def test_gtdb_links_and_translation() -> None:
     links = list(omnitax.loaders.gtdb_links("232", files=[DATA / "gtdb" / "bac120_metadata_r232.tsv"]))
-    assert ("RS_GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655", "gtdb:232", "genome") in links
+    assert ("RS_GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655", "gtdb:232", "genome", None) in links
     assert all(link.node.isdigit() and link.source == "gtdb:232" for link in links)
 
 
@@ -167,12 +167,18 @@ def test_gtdb_representatives_keep_only_the_representative_genomes() -> None:
     assert reps.stats()["nodes"] == every.stats()["nodes"]  # the tree is the same
 
 
-def test_ncbi_assemblies_carry_the_organism(tmp_path: Path) -> None:
-    columns = ["GCF_000005845.2", "PRJ", "SAMN", "na", "reference genome", "511145", "562", "Escherichia coli str. K-12 substr. MG1655"] + ["x"] * 3
+def test_ncbi_assemblies_carry_the_organism_and_what_kind_of_assembly_they_are(tmp_path: Path) -> None:
+    columns = ["GCF_000005845.2", "PRJ", "SAMN", "na", "reference genome", "511145", "562", "Escherichia coli str. K-12 substr. MG1655", "na", "na", "latest", "Complete Genome", "Major", "Full", "2013-09-26", "ASM584v2", "sub", "GCA_1.2", "identical", "https://x/GCF_000005845.2_ASM584v2/", "na", "assembly from type material", "na", "haploid", "bacteria", "4641652", "4641652", "50.8"]
     (tmp_path / "assembly_summary_refseq.txt").write_text("## header\n#assembly_accession\t...\n" + "\t".join(columns) + "\n")
-    (tmp_path / "assembly_summary_genbank.txt").write_text("\t".join(["GCA_000000001.1", "", "", "", "", "562", "562", "Escherichia coli", "x"]) + "\n")
+    (tmp_path / "assembly_summary_genbank.txt").write_text("\t".join(["GCA_000000001.1", "", "", "", "", "562", "562", "Escherichia coli", "x"]) + "\n")   # a short line: only what it has
     rows = list(omnitax.loaders.ncbi_assemblies(cache_dir=tmp_path))
-    assert rows[0] == ("GCF_000005845.2", "511145", "Escherichia coli str. K-12 substr. MG1655", "ncbi-assemblies", "genome") and rows[1].name == "Escherichia coli"
+    assert rows[0][:5] == ("GCF_000005845.2", "511145", "Escherichia coli str. K-12 substr. MG1655", "ncbi-assemblies", "genome") and rows[1].name == "Escherichia coli" and rows[1].attrs == {"species_taxid": 562}
+    assert rows[0].attrs == {  # na and empty are left out; the sizes, the GC and the FTP path are not kept (they would cost the file half its size again)
+        "refseq_category": "reference genome", "species_taxid": 562, "version_status": "latest", "assembly_level": "Complete Genome", "release_type": "Major", "genome_rep": "Full",
+        "seq_rel_date": "2013-09-26", "relation_to_type_material": "assembly from type material", "assembly_type": "haploid", "group": "bacteria",
+    }
+    tax = omnitax.load("ncbi", files=[DATA / "ncbi"], assemblies=[rows[0]._replace(node="562")])  # and they come out of a taxonomy with the link
+    assert tax.genome("GCF_000005845.2").attrs["assembly_level"] == "Complete Genome"
 
 
 def test_ncbi_division_and_genetic_code_tables_are_kept() -> None:

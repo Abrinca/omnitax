@@ -50,8 +50,9 @@ CREATE TABLE link (taxonomy INTEGER REFERENCES taxonomy, key TEXT,   -- a genome
     source INTEGER REFERENCES link_source,
     base TEXT,                              -- the key without its version (genome) or region (seq): what lookups ask for
     node TEXT, name TEXT,                   -- the node, and a name of the key (the organism of a genome), both optional but the node
+    attrs INTEGER,                          -- attrs.id: other fields of the link as JSON (an assembly's level, category, ...), NULL for none; interned with the nodes' sets
     PRIMARY KEY (taxonomy, key, source),
-    FOREIGN KEY (taxonomy, node) REFERENCES node (taxonomy, id)) WITHOUT ROWID;
+    FOREIGN KEY (taxonomy, node) REFERENCES node (taxonomy, id), FOREIGN KEY (taxonomy, attrs) REFERENCES attrs (taxonomy, id)) WITHOUT ROWID;
 CREATE INDEX node_by_parent ON node (taxonomy, parent);
 CREATE INDEX node_by_lft ON node (taxonomy, lft);
 CREATE INDEX name_by_lc ON name (taxonomy, lc);

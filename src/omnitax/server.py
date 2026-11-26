@@ -182,7 +182,7 @@ def _by_name(store: SqliteStore, body: dict[str, Any]) -> Any:
 
 
 def _links(store: SqliteStore, body: dict[str, Any]) -> Any:
-    return {"links": store.links(_text(body.get("kind"), "'kind'"), _strings(body, "bases"))}
+    return {"links": store.links(_text(body.get("kind"), "'kind'"), _strings(body, "bases"), body.get("attrs", True) is not False)}
 
 
 def _ndjson(items: Iterable[Any], wire: Callable[[Any], Any]) -> StreamingResponse:

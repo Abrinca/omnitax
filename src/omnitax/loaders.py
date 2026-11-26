@@ -31,7 +31,7 @@ from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from .core import Taxonomy
-from .store import GTDB_RANKS, Link, Rec, Rows
+from .store import GENOME, GTDB_RANKS, Link, Rec, Rows
 
 ROOT = Rec("root", None, "root", "root")  # taxonomies with several top nodes get this one on top
 
@@ -253,16 +253,28 @@ def _ncbi_nodes(files: Files) -> Iterator[Rec]:
         yield Rec(sys.intern(f[0]), sys.intern(f[1]), _NCBI_RANKS.get(rank, rank), names.get(f[0], ""), shared[key])
 
 
+# assembly summary column -> link attribute: what defines a RefSeq database (a category, a level, a status, a group, a date), not what is
+# one per genome (sizes, GC, the FTP path, which would cost half the file again: measured, 2.02 GB -> 3.06 GB for the sizes, 3.79 GB with the path)
+_ASSEMBLY_ATTRS = (
+    (4, "refseq_category", str), (6, "species_taxid", int), (10, "version_status", str), (11, "assembly_level", str), (12, "release_type", str),
+    (13, "genome_rep", str), (14, "seq_rel_date", str), (20, "excluded_from_refseq", str), (21, "relation_to_type_material", str),
+    (22, "asm_not_live_date", str), (23, "assembly_type", str), (24, "group", str),
+)  # fmt: skip
+
+
 def ncbi_assemblies(cache_dir: str | Path | None = None, record: Record = lambda _: None) -> Iterator[Link]:
-    """The genome links of every RefSeq and GenBank assembly (streamed, ~1 GB): ``(accession, taxid,
-    organism name)``, source ``ncbi-assemblies``.  NCBI keeps no older versions of these files: what was built can
+    """The genome links of every RefSeq and GenBank assembly (streamed, ~1 GB): the accession, its taxid, the organism name, source ``ncbi-assemblies``, and
+    as ``attrs`` the columns of the summary that tell what kind of assembly it is (``refseq_category``, ``assembly_level``, ``version_status``,
+    ``genome_rep``, ``assembly_type``, ``group``, ``release_type``, ``seq_rel_date``, ``species_taxid``, ``relation_to_type_material``,
+    ``excluded_from_refseq``, ``asm_not_live_date``; ``na`` and empty ones left out).  NCBI keeps no older versions of these files: what was built can
     only be told by the checksums that ``record`` gets (see ``Taxonomy.provenance``), not rebuilt."""
     for url in NCBI_ASSEMBLIES:
         lines = Files([_fetch(url, cache_dir, None, record, keep=True)]).lines(url.rsplit("/", 1)[1]) if cache_dir else _stream_lines(url, record)
         for line in lines:
             if not line.startswith("#"):
-                fields = line.split("\t", 8)
-                yield Link(fields[0], fields[5], fields[7], "ncbi-assemblies")
+                fields = line.rstrip("\r\n").split("\t")
+                attrs = {name: kind(fields[i]) for i, name, kind in _ASSEMBLY_ATTRS if i < len(fields) and fields[i] not in ("", "na")}
+                yield Link(fields[0], fields[5], fields[7], "ncbi-assemblies", GENOME, attrs or None)
 
 
 def _ncbi_aliases(files: Files) -> Iterator[tuple[str, str | None]]:
@@ -300,6 +312,24 @@ def _ncbi(files: Files, assemblies: Iterable[tuple] = ()) -> Rows:
         assemblies,
         _ncbi_meta(files),
     )
+
+
+def _taxdump(files: Files, links: str = GENOME) -> Rows:
+    """Any NCBI-style taxdump (a TaxonKit ``create-taxdump`` one: gtdb-taxdump, ictv-taxdump; or NCBI's): ``nodes.dmp`` and ``names.dmp``,
+    ``merged.dmp``, ``delnodes.dmp``, ``division.dmp`` and ``gencode.dmp`` when there, and ``taxid.map`` (``key<TAB>taxid[,taxid...]``) as links of
+    kind ``links``, source ``taxid.map`` (a key of several taxids: the others in ``taxid.map/2``, ...)."""
+    rows = _ncbi(files)
+    if "taxid.map" not in files:
+        return rows
+
+    def map_links() -> Iterator[Link]:
+        for line in files.lines("taxid.map"):
+            if line.strip():
+                key, _, taxids = line.rstrip("\r\n").partition("\t")
+                for n, taxid in enumerate(taxids.split(",")):
+                    yield Link(key, taxid, None, "taxid.map" if n == 0 else f"taxid.map/{n + 1}", links)
+
+    return rows._replace(links=map_links())
 
 
 # -- GTDB, Greengenes -------------------------------------------------------
@@ -444,6 +474,7 @@ SPECS: dict[str, Spec] = {
     ),
     "ott": Spec(("3.7.3", "3.6"), lambda v: [f"https://files.opentreeoflife.org/ott/ott{v}/ott{v}.tgz"], _ott),
     "custom": Spec((), None, _custom),
+    "taxdump": Spec((), None, _taxdump),
 }
 
 
@@ -535,7 +566,7 @@ def source(
 def load(kind: str, version: str | None = None, files: Sequence[str | Path] | None = None, urls: Sequence[str] | None = None, **options: Any) -> Taxonomy:
     """Parse a taxonomy into memory.
 
-    ``kind``: ``ncbi``, ``gtdb``, ``silva``, ``greengenes``, ``ott`` or ``custom``.
+    ``kind``: ``ncbi``, ``gtdb``, ``silva``, ``greengenes``, ``ott``, ``custom`` or ``taxdump`` (any NCBI-style dump: ``files=`` a directory or tarball, e.g. of gtdb-taxdump or ictv-taxdump).
     ``version``: a release (default: the newest supported, see ``SPECS``); for ``ncbi`` a date (``2026-11-26``: the monthly archive,
     from 2018-12-01 on the first of each month, or the day of the current dump), default the current dump, whose date is its version.
     ``files``: local files (or directories) instead of a download; ``urls``: your own URLs

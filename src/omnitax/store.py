@@ -163,7 +163,7 @@ def number_tree(pairs: Iterable[tuple[str, str | None]]) -> tuple[list[str], arr
 
 class Link(NamedTuple):
     """One link: a ``key`` attached to a ``node``, with a ``name`` (the organism of a genome, ...; optional), the ``source`` of the
-    link (``"ncbi-assemblies"``, ``"gtdb:232"``, ...) and the ``kind`` of the key.  A source lists a key once, a repeat is an error;
+    link (``"ncbi-assemblies"``, ``"gtdb:232"``, ...) and the ``kind`` of the key.  ``attrs`` is one dict of any JSON-able fields, so a new field never needs a new column.  A source lists a key once, a repeat is an error;
     different sources may list it, and may disagree about its node.  The kind of a source is one for all its links."""
 
     key: str
@@ -171,6 +171,7 @@ class Link(NamedTuple):
     name: str | None = None
     source: str = DEFAULT_SOURCE
     kind: str = GENOME
+    attrs: Mapping[str, object] | None = None  # what else is known of the link (an assembly's category and level, ...): any JSON-able dict
 
 
 class LinkSource(NamedTuple):
@@ -187,7 +188,7 @@ class Rows(NamedTuple):
 
     ``names``: ``(node, name, class)`` for names beyond ``Rec.name`` (synonyms, ...).
     ``aliases``: ``(old id, current id | None)``; ``None`` is a deleted id.
-    ``links``: :class:`Link`, or a plain ``(key, node[, name[, source[, kind]]])`` tuple.
+    ``links``: :class:`Link`, or a plain ``(key, node[, name[, source[, kind[, attrs]]]])`` tuple.
     ``meta``: JSON-able tables about the whole taxonomy (NCBI: ``divisions``, ``genetic_codes``).
     """
 
@@ -322,8 +323,9 @@ class Store(Protocol):
         """``(name, class)`` of each id, the best first (see :func:`name_pref`): its own name (class ``"name"``), then synonyms etc."""
         ...
 
-    def links(self, kind: str, bases: Sequence[str]) -> dict[str, list[Link]]:
-        """The links of the sources of this ``kind`` for each base (see :func:`link_bases`): every version or region, every source."""
+    def links(self, kind: str, bases: Sequence[str], attrs: bool = True) -> dict[str, list[Link]]:
+        """The links of the sources of this ``kind`` for each base (see :func:`link_bases`): every version or region, every source.
+        ``attrs=False`` leaves ``Link.attrs`` out (a translation does not read them, and a server saves the bytes)."""
         ...
 
     def links_under(self, id: str) -> Iterator[tuple[str, str, str]]:

@@ -93,6 +93,14 @@ schema 1 file) is replaced and files must be rebuilt.
   `Link`/`LinkSource`, `Genome` to `Linked(key, taxon, name, source, kind)`, `Rows.genomes`, `with_genomes`, `genome_sources`, the store primitives `genomes`/`genomes_under` and the endpoints `/genomes`, `/genomes_under`,
   `rows/genomes` to `links`/`links_under` (`POST /{taxonomy}/links` takes a `kind`), the `list`/`/taxonomies` fields to `links` and `link_sources`.  New: `Taxonomy.link`, `links`, `link_kinds`; `omnitax link --kind`, `translate --via`, `annotate --by link --kind`.
   Files written before this change must be rebuilt (the layout number is not bumped before the first release).
+- **Taxdumps.** `Taxonomy.write_taxdump(directory)` and `omnitax export-taxdump` write any taxonomy as NCBI-style files (`nodes.dmp`, `names.dmp`, `merged.dmp`, `delnodes.dmp` and a `taxid.map` of link keys to taxids)
+  for Kraken2, KMCP, ganon and TaxonKit.  NCBI's ids stay; other ids are made by a port of TaxonKit's `create-taxdump` (xxHash64 of rank and lower-cased name, root 1, collision handling, genomes as `no rank` nodes): for GTDB 232 loaded
+  from its files the `nodes.dmp`, `names.dmp` and `taxid.map` are byte-identical to gtdb-taxdump R232.  The loader kind `taxdump` reads such dumps (gtdb-taxdump, ictv-taxdump, NCBI's) with `taxid.map` as genome links.  Optional extra
+  `omnitax[taxdump]` (`xxhash`; a pure-Python xxHash64 gives the same ids).
+- **Link attributes.** A link has `attrs` (one JSON dict, interned in the `attrs` table with the nodes'; on the wire, in `Link`, `Linked` and the stores: `links(kind, bases, attrs=True)`).  The `ncbi-assemblies` source stores `refseq_category`,
+  `assembly_level`, `version_status`, `genome_rep`, `assembly_type`, `group`, `release_type`, `seq_rel_date`, `relation_to_type_material`, `excluded_from_refseq`, `asm_not_live_date` and `species_taxid` (the file grows 9 %, 2.02 to 2.21 GB; sizes, GC and
+  FTP path would add 50 to 90 % and are not kept).
+- Guides: *NCBI taxonomy without pitfalls* and *Taxdumps*.
 - `omnitax annotate`: appends id, name, rank, lineage, `lineage_string` or a rank (`genus`) of the taxa a column of a table names (by
   id, exact name or genome accession), a batch of rows at a time; `omnitax.annotate.annotate`; `Taxonomy.lookup` and the store
   primitive `by_name` (`POST /{taxonomy}/by_name`): exact names for many texts at once.

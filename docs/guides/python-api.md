@@ -248,7 +248,7 @@ ncbi.link_kinds                                        # ("genome", "ncbi"): the
 
 **Every taxonomy carries an implicit link `<its kind>:<id>` for each of its own nodes**, resolved through the aliases, so an id that was merged reaches its
 current node. That is what lets an OTT-like taxonomy whose nodes list NCBI taxids (`("562", node, None, "ott:3.7.3/ncbi", "ncbi")`) translate to NCBI and back with
-no NCBI links stored. A list of links is `(key, node[, name[, source[, kind]]])`, the kind `genome` unless given, and **a source has one kind** (a loader
+no NCBI links stored. A list of links is `(key, node[, name[, source[, kind[, attrs]]]])`, the kind `genome` unless given, and **a source has one kind** (a loader
 with two kinds of keys uses two labels, `ott:3.7.3/ncbi` and `ott:3.7.3/gbif`). A key listed twice by one source (in the rows of a taxonomy, or in
 `with_links`) is a `ValueError`.
 
@@ -274,6 +274,41 @@ the build); this is the order to put the source you trust most first. `omnitax b
 warns how many keys the sources put on different nodes.
 
 The `name` of a link is the organism name of a genome, from NCBI's assembly summaries and GTDB's metadata (`ncbi_organism_name`).
+
+#### Link attributes of the assembly summaries
+
+A link also has `attrs`, one JSON dict of whatever else is known of it (`None` when nothing): a new field never needs a new column, and equal dicts are stored once (the `attrs` table
+nodes use). The `ncbi-assemblies` source fills it from the columns of NCBI's assembly summaries that tell what *kind* of assembly a genome is (`na` and empty values are left out):
+
+| attribute | values (examples) |
+|---|---|
+| `refseq_category` | `reference genome`, `representative genome` (absent: neither) |
+| `assembly_level` | `Complete Genome`, `Chromosome`, `Scaffold`, `Contig` |
+| `version_status` | `latest`, `replaced`, `suppressed` |
+| `genome_rep` | `Full`, `Partial` |
+| `assembly_type`, `group` | `haploid`, `diploid`, ...; `bacteria`, `archaea`, `fungi`, `viral`, `vertebrate_mammalian`, ... |
+| `release_type`, `seq_rel_date` | `Major`, `Minor`, `Patch`; `2013-09-26` (when the sequence was released) |
+| `relation_to_type_material`, `excluded_from_refseq` | `assembly from type material`, ...; the reasons NCBI excludes it from RefSeq (`genome length too large`, ...) |
+| `asm_not_live_date` | when an assembly stopped being live, if it did |
+| `species_taxid` | the taxid of its species (`int`), next to the link's node, which is its own taxid |
+
+Not stored: the genome size, the GC content and the FTP path. They are different for every genome, so the file would grow by half (measured on the real build, with the summaries of RefSeq and GenBank, 4.6 million
+links: 2.02 GB without attributes, 2.21 GB with these, 3.06 GB with sizes and GC, 3.79 GB with the path as well); NCBI Datasets and the FTP directory
+(`genomes/all/GCF/000/005/845/GCF_000005845.2_*`) take the accession. A selection of genomes (what defines "a RefSeq database") is then a filter over the links, with no new API:
+
+```python
+# complete, latest, representative or reference genomes of RefSeq bacteria
+chosen = [
+    g.key for g in ncbi.store.rows().links
+    if g.source == "ncbi-assemblies" and g.key.startswith("GCF_")
+    and (a := g.attrs) and a.get("assembly_level") == "Complete Genome" and a.get("version_status") == "latest"
+    and a.get("refseq_category") in ("reference genome", "representative genome") and a.get("group") == "bacteria"
+]
+ncbi.genome("GCF_000005845.2").attrs    # {"refseq_category": "reference genome", "assembly_level": "Complete Genome", "version_status": "latest", ...}
+```
+
+(`Link.attrs` and `Linked.attrs` are the dicts; `store.links(kind, bases, attrs=False)` leaves them out, which a translation does.) Choosing sets of genomes, and the historical summaries,
+are not part of omnitax yet.
 
 **Translation through links.** `translate` uses every kind the two taxonomies share: a kind is shared when one has links of it and the other has links of it *or
 is of that kind itself* (its ids are the keys). `via="ncbi"` (or a list) restricts it, a kind they do not share is a `ValueError`. A node that is its own key (an id link) means
@@ -362,6 +397,7 @@ ncbi.remove("562")                                  # children and genomes move 
 ncbi.with_links(pairs)                              # more (key, node) pairs; kind genome unless given
 ncbi.stats()                                        # nodes, leaves, ranks, leaf_ranks, aliases, genomes
 small.write("tax.tsv", columns=["id", "rank", "name_lineage"], ranks=omnitax.GTDB_RANKS)
+gtdb.write_taxdump("gtdb-r232/")                       # nodes.dmp, names.dmp, merged.dmp, delnodes.dmp, taxid.map for Kraken2, KMCP, ganon, TaxonKit (see Taxdumps)
 ```
 
 `write` columns: `id`, `parent`, `rank`, `name`, `lineage`, `name_lineage`, `rank_lineage`, `leaves`,

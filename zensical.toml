@@ -16,6 +16,8 @@ nav = [
   { "Quick start" = "quickstart.md" },
   { "Guides" = [
     { "Python API" = "guides/python-api.md" },
+    { "NCBI taxonomy without pitfalls" = "guides/ncbi-taxonomy.md" },
+    { "Taxdumps" = "guides/taxdump.md" },
   ] },
   { "Commands" = [
     { "build" = "commands/build.md" },

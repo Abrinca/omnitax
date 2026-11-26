@@ -40,6 +40,10 @@ server = [
   "uvicorn",
   "anyio",
 ]
+# Faster ids when writing a taxdump of a taxonomy whose ids are not numbers (omnitax.taxdump has a pure-Python xxHash64 without it).
+taxdump = [
+  "xxhash",
+]
 
 [project.urls]
 Homepage = "https://abrinca.github.io/omnitax/"
@@ -52,7 +56,7 @@ omnitax = "omnitax.cli:main"
 [dependency-groups]
 dev = [
   "pytest",
-  "omnitax[server]",
+  "omnitax[server,taxdump]",
 ]
 
 [tool.hatch.version]

@@ -104,6 +104,15 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--to-source", action="append", metavar="LABEL", help="as --source, for the taxonomy translated into")
         _address_options(command)
 
+    export = sub.add_parser("export-taxdump", help="write a taxonomy as NCBI-style taxdump files", description="Writes nodes.dmp, names.dmp, merged.dmp, delnodes.dmp and taxid.map (link key to taxid) of one taxonomy into DIRECTORY, for Kraken2, KMCP, ganon or TaxonKit. Ids that are numbers (NCBI) stay; others are made as TaxonKit's create-taxdump makes them (the ids of gtdb-taxdump).")
+    export.add_argument("directory", metavar="DIRECTORY")
+    export.add_argument("--ids", choices=("auto", "keep", "hash"), default="auto", help="auto: keep ids that are all numbers, else hash them as TaxonKit does [auto]")
+    export.add_argument("--genome-nodes", action=argparse.BooleanOptionalAction, default=None, help="make the genomes no-rank nodes under their species, named by assembly number, as gtdb-taxdump does [for GTDB]")
+    export.add_argument("--links", default=GENOME, metavar="KIND", help="the kind of link keys in taxid.map: genome, seq, ... [genome]")
+    export.add_argument("--source", action="append", metavar="LABEL", help="only the links of this source in taxid.map; repeat for several [all of the kind]")
+    export.add_argument("--rank", action="append", default=[], metavar="FROM=TO", help="write a rank under another name, e.g. domain=superkingdom (hashed ids write that one anyway); repeatable")
+    _address_options(export)
+
     annotate = sub.add_parser("annotate", help="add taxa to the rows of a table", description="Reads a delimited table (FILE or standard input), takes the taxa named by one of its columns, appends columns about them (the lineage, a rank, ...) and writes the table (standard output, or -o).")
     annotate.add_argument("file", nargs="?", metavar="FILE", help="[default: standard input]")
     annotate.add_argument("--column", default="1", metavar="NAME|N", help="the column with the taxa: its header name, or its number from 1 [1]")
@@ -261,6 +270,16 @@ def cmd_link(args: argparse.Namespace) -> int:
     return 0 if all(isinstance(found.get(q), Linked) for q in args.queries) else 1
 
 
+def cmd_export_taxdump(args: argparse.Namespace) -> int:
+    _log_to_stderr("info")
+    renames = dict(r.split("=", 1) for r in args.rank if "=" in r)
+    if len(renames) != len(args.rank):
+        raise ValueError("--rank is given as FROM=TO, e.g. domain=superkingdom")
+    with _connect(args) as tax:
+        tax.write_taxdump(args.directory, ids=args.ids, genome_nodes=args.genome_nodes, links=args.links, sources=args.source, rank_names=renames or None)  # logs what it wrote
+    return 0
+
+
 def cmd_annotate(args: argparse.Namespace) -> int:
     import csv
 
@@ -330,7 +349,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    commands = {"build": cmd_build, "list": cmd_list, "lookup": cmd_lookup, "lineage": cmd_lineage, "search": cmd_search, "translate": cmd_translate, "genome": cmd_link, "link": cmd_link, "annotate": cmd_annotate, "serve": cmd_serve}
+    commands = {"build": cmd_build, "list": cmd_list, "lookup": cmd_lookup, "lineage": cmd_lineage, "search": cmd_search, "translate": cmd_translate, "genome": cmd_link, "link": cmd_link, "annotate": cmd_annotate, "export-taxdump": cmd_export_taxdump, "serve": cmd_serve}
     try:
         return int(commands[args.command](args))
     except KeyboardInterrupt:

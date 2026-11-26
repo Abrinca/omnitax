@@ -66,8 +66,10 @@ CREATE TABLE IF NOT EXISTS link (                               -- a key attache
     source INTEGER NOT NULL REFERENCES link_source (id) {_DEFER},
     base TEXT NOT NULL,                                         -- the key without its version or region: what lookups ask for (store.split_key)
     node TEXT NOT NULL, name TEXT,
+    attrs INTEGER,                                              -- attrs.id: what else is known of the link (NULL: nothing), shared with the nodes
     PRIMARY KEY (taxonomy, key, source),
-    FOREIGN KEY (taxonomy, node) REFERENCES node (taxonomy, id) {_DEFER}) WITHOUT ROWID;
+    FOREIGN KEY (taxonomy, node) REFERENCES node (taxonomy, id) {_DEFER},
+    FOREIGN KEY (taxonomy, attrs) REFERENCES attrs (taxonomy, id) {_DEFER}) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS node_by_parent ON node (taxonomy, parent);
 CREATE INDEX IF NOT EXISTS node_by_lft ON node (taxonomy, lft);
 CREATE INDEX IF NOT EXISTS name_by_lc ON name (taxonomy, lc);
@@ -138,19 +140,36 @@ def _drop(db: sqlite3.Connection, tid: int) -> None:
     db.execute("DELETE FROM taxonomy WHERE id = ?", (tid,))
 
 
-def _insert_nodes(db: sqlite3.Connection, tid: int, rows: Rows) -> None:
+class _Attrs:
+    """The attribute sets of nodes and links, one JSON document per distinct set (a row of ``attrs``, shared by whoever has it)."""
+
+    def __init__(self) -> None:
+        self.documents: dict[str, int] = {}
+        self._known: dict[int, tuple[object, int]] = {}  # id(attrs) -> (attrs, row id): nodes share their dicts, so this skips the dump
+
+    def of_node(self, attrs: Mapping[str, object]) -> int | None:
+        if not attrs:
+            return None
+        if id(attrs) not in self._known:
+            self._known[id(attrs)] = (attrs, self.of_link(attrs))
+        return self._known[id(attrs)][1]
+
+    def of_link(self, attrs: Mapping[str, object] | None) -> int | None:
+        """The row id of a set (links have a dict each: found by its text, none kept)."""
+        if not attrs:
+            return None
+        return self.documents.setdefault(json.dumps(dict(attrs), sort_keys=True), len(self.documents) + 1)
+
+    def write(self, db: sqlite3.Connection, tid: int) -> None:
+        db.executemany("INSERT INTO attrs VALUES (?,?,?)", [(tid, i, text) for text, i in self.documents.items()])
+
+
+def _insert_nodes(db: sqlite3.Connection, tid: int, rows: Rows, attrs: _Attrs) -> None:
     """Nodes in, and their own names staged (the nodes get them when the names are in)."""
-    known: dict[int, tuple[object, int]] = {}  # id(attrs) -> (attrs, row id): one JSON document per attribute set
-    documents: dict[str, int] = {}
     for batch in batched(rows.nodes, BATCH):
         node_rows, name_rows = [], []
         for rec in batch:
-            ident = None
-            if rec.attrs:
-                if id(rec.attrs) not in known:
-                    text = json.dumps(dict(rec.attrs), sort_keys=True)
-                    known[id(rec.attrs)] = (rec.attrs, documents.setdefault(text, len(documents) + 1))
-                ident = known[id(rec.attrs)][1]
+            ident = attrs.of_node(rec.attrs)
             parent = rec.parent if rec.parent and rec.parent != rec.id else None
             node_rows.append((tid, rec.id, parent, rec.rank, ident))
             if rec.name:  # a node's own name is a row of name even when it has nothing to compare (the row is where the node gets its name)
@@ -158,7 +177,6 @@ def _insert_nodes(db: sqlite3.Connection, tid: int, rows: Rows) -> None:
                 name_rows.append((tid, rec.id, rec.name, "name", lc, name_pref(lc, "name", rec.rank), rec.rank))
         db.executemany("INSERT OR REPLACE INTO node (taxonomy, id, parent, rank, attrs) VALUES (?,?,?,?,?)", node_rows)
         db.executemany("INSERT INTO name_stage (taxonomy, node, name, class, lc, pref, rank) VALUES (?,?,?,?,?,?,?)", name_rows)
-    db.executemany("INSERT INTO attrs VALUES (?,?,?)", [(tid, i, text) for text, i in documents.items()])
 
 
 def _sort_names(db: sqlite3.Connection, tid: int) -> None:
@@ -178,7 +196,7 @@ def _sort_names(db: sqlite3.Connection, tid: int) -> None:
     db.execute("UPDATE node SET parent = NULL WHERE taxonomy = ? AND parent IS NOT NULL AND NOT EXISTS (SELECT 1 FROM node p WHERE p.taxonomy = node.taxonomy AND p.id = node.parent)", (tid,))
 
 
-def _insert_links(db: sqlite3.Connection, tid: int, rows: Rows) -> dict[str, int]:
+def _insert_links(db: sqlite3.Connection, tid: int, rows: Rows, attrs: _Attrs) -> dict[str, int]:
     """Links in, each source a row of ``link_source`` as it first appears; returns the ids by label, in that order."""
     ids: dict[str, int] = {}
     kinds: dict[str, str] = {}
@@ -193,7 +211,7 @@ def _insert_links(db: sqlite3.Connection, tid: int, rows: Rows) -> dict[str, int
     for batch in batched(rows.links, BATCH):
         links = [(lambda link: link._replace(key=link_key(link.kind, link.key)))(Link(*row)) for row in batch]
         try:
-            db.executemany("INSERT INTO link VALUES (?,?,?,?,?,?)", [(tid, g.key, source(g), split_key(g.kind, g.key)[0], g.node, g.name or None) for g in links])
+            db.executemany("INSERT INTO link VALUES (?,?,?,?,?,?,?)", [(tid, g.key, source(g), split_key(g.kind, g.key)[0], g.node, g.name or None, attrs.of_link(g.attrs)) for g in links])
         except sqlite3.IntegrityError as error:
             raise ValueError("a source lists a key twice (every key may appear once per source)") from error
     for _ in range(MAX_ALIAS_HOPS):  # merged ids move to their replacement, a hop at a time (they may chain)
@@ -273,7 +291,8 @@ def write_taxonomy(
             (kind, version, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), int(fuzzy), json.dumps(dict(rows.meta))),
         ).lastrowid
         log.info("nodes")
-        _insert_nodes(db, tid, rows)
+        attrs = _Attrs()
+        _insert_nodes(db, tid, rows, attrs)
         log.info("tree")
         _number_nodes(db, tid)
         log.info("names, aliases")
@@ -289,7 +308,8 @@ def write_taxonomy(
         db.execute(f"DELETE FROM alias WHERE taxonomy = ? AND {live.format(t='alias', c='old')}", (tid,))
         _sort_names(db, tid)
         log.info("links")
-        _report_links(db, tid, _insert_links(db, tid, rows), (provenance or {}).get("link_sources", {}))
+        _report_links(db, tid, _insert_links(db, tid, rows, attrs), (provenance or {}).get("link_sources", {}))
+        attrs.write(db, tid)
         log.info("word index")
         _word_index(db, tid)
         if fuzzy:

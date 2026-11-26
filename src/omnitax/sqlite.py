@@ -225,11 +225,14 @@ class SqliteStore:
             names.setdefault(node, []).append((name, self._class_name[cls]))
         return {asked: names.get(rec.id, []) for asked, rec in start.items()}
 
-    def links(self, kind: str, bases: Sequence[str]) -> dict[str, list[Link]]:
+    _LINK_ATTRS = "(SELECT json FROM attrs a WHERE a.taxonomy = link.taxonomy AND a.id = link.attrs)"
+
+    def links(self, kind: str, bases: Sequence[str], attrs: bool = True) -> dict[str, list[Link]]:
         ids = [self._source_ids[label] for label, s in self.link_sources.items() if s.kind == kind]
         found: dict[str, list[Link]] = {}
-        for base, key, source, node, name in self._in(f"SELECT base, key, source, node, name FROM link INDEXED BY link_by_base WHERE taxonomy = ? AND base IN ({{marks}}) AND source IN ({','.join(map(str, ids))}) ORDER BY key, source", bases) if ids else ():
-            found.setdefault(base, []).append(Link(key, node, name, self._source_label[source], kind))
+        sql = f"SELECT base, key, source, node, name, {self._LINK_ATTRS if attrs else 'NULL'} FROM link INDEXED BY link_by_base WHERE taxonomy = ? AND base IN ({{marks}}) AND source IN ({','.join(map(str, ids))}) ORDER BY key, source"
+        for base, key, source, node, name, document in self._in(sql, bases) if ids else ():
+            found.setdefault(base, []).append(Link(key, node, name, self._source_label[source], kind, json.loads(document) if document else None))
         return found
 
     def by_name(self, texts: Sequence[str]) -> dict[str, list[Hit]]:
@@ -458,7 +461,7 @@ class SqliteStore:
             (self._rec(r) for r in query("SELECT n.id, n.parent, n.rank, o.name, n.attrs FROM node n LEFT JOIN name o ON o.id = n.name WHERE n.taxonomy = ?")),
             ((node, name, self._class_name[cls]) for node, name, cls in query(f"SELECT node, name, class FROM name WHERE taxonomy = ? AND class != {self._class_id.get('name', -1)} ORDER BY id")),
             query("SELECT old, new FROM alias WHERE taxonomy = ?"),
-            (Link(k, n, o, self._source_label[s], self.link_sources[self._source_label[s]].kind) for k, n, o, s in query("SELECT key, node, name, source FROM link WHERE taxonomy = ?")),
+            (Link(k, n, o, self._source_label[s], self.link_sources[self._source_label[s]].kind, json.loads(d) if d else None) for k, n, o, s, d in query(f"SELECT key, node, name, source, {self._LINK_ATTRS} FROM link WHERE taxonomy = ?")),
             self.meta,
         )
 

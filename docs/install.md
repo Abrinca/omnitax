@@ -4,6 +4,7 @@
 |---|---|---|
 | `omnitax` | Python code and every command but `serve`; reading a file, talking to a server, downloading | `httpx` only |
 | `omnitax[server]` | the machine that runs `omnitax serve`, or mounts the routes into its own app | plus `starlette`, `uvicorn`, `anyio` |
+| `omnitax[taxdump]` | `omnitax export-taxdump` of a taxonomy whose ids are not numbers (GTDB, SILVA): TaxonKit's ids, three times faster | plus `xxhash` (without it a pure-Python xxHash64 gives the same ids) |
 
 ```bash
 uv add omnitax                      # in a project

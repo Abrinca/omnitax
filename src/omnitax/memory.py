@@ -219,10 +219,11 @@ class MemoryStore:
             at[link.node].append(link)
         return by_base, at
 
-    def links(self, kind: str, bases: Sequence[str]) -> dict[str, list[Link]]:
+    def links(self, kind: str, bases: Sequence[str], attrs: bool = True) -> dict[str, list[Link]]:
         by_base = self._links_by[0]
         order = {label: i for i, label in enumerate(self.link_sources)}
-        return {b: sorted(by_base[kind, b], key=lambda g: (g.key, order[g.source])) for b in bases if (kind, b) in by_base}  # as the file answers
+        found = {b: sorted(by_base[kind, b], key=lambda g: (g.key, order[g.source])) for b in bases if (kind, b) in by_base}  # as the file answers
+        return found if attrs else {b: [g._replace(attrs=None) for g in gs] for b, gs in found.items()}
 
     @cached_property
     def _tree(self) -> tuple[list[str], dict[str, tuple[int, int]]]:

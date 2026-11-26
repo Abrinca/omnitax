@@ -60,7 +60,7 @@ class TestEndpoints:
         linked = [json.loads(line) for line in client.get("/ncbi:linked/links_under", params={"id": "561"}).text.splitlines()]
         assert sorted(linked) == [["GCA_000000001.1", "562", "gtdb:232"], ["GCA_000000003.1", "561", "gtdb:232"], ["GCA_000000005.1", "562", "gtdb:232"], ["GCF_000000002.1", "564", "gtdb:232"], ["GCF_000005845.2", "83333", "gtdb:232"]]
         genomes = self._post(client, "links", {"kind": "genome", "bases": ["GCF_000005845", "x"]}, "ncbi:linked")["links"]
-        assert genomes == {"GCF_000005845": [["GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655", "gtdb:232", "genome"]]}  # all versions and sources, with the organism
+        assert genomes == {"GCF_000005845": [["GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655", "gtdb:232", "genome", None]]}  # all versions and sources, with the organism
 
     def test_subtree_streams_in_pre_order_and_search_takes_within(self, client) -> None:
         lines = [json.loads(line) for line in client.get("/ncbi:current/subtree", params={"id": "561"}).text.splitlines()]
@@ -82,7 +82,7 @@ class TestEndpoints:
         assert client.get("/ncbi:current/rank/no%20rank").text.count("\n") == 3  # a rank with a space
         assert client.get("/ncbi:current/rank/nope").text == ""
         rows = client.get("/ncbi:linked/rows/links").text.splitlines()
-        assert ["GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655", "gtdb:232", "genome"] in [json.loads(r) for r in rows]
+        assert ["GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655", "gtdb:232", "genome", None] in [json.loads(r) for r in rows]
 
     def test_a_bare_kind_is_its_newest_taxonomy(self, client) -> None:
         assert client.post("/gtdb/nodes", json={"ids": ["g__Escherichia"]}).json()["nodes"]["g__Escherichia"][3] == "Escherichia"

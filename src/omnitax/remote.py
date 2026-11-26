@@ -70,8 +70,8 @@ class RemoteStore:
     def of_rank(self, rank: str) -> Iterator[Rec]:
         return (from_wire(w) for w in self.client.lines(f"{self._path}/rank/{quote(rank, safe='')}"))
 
-    def links(self, kind: str, bases: Sequence[str]) -> dict[str, list[Link]]:
-        return {b: [Link(*g) for g in gs] for a in self._post("links", "bases", bases, kind=kind) for b, gs in a["links"].items()}
+    def links(self, kind: str, bases: Sequence[str], attrs: bool = True) -> dict[str, list[Link]]:
+        return {b: [Link(*g) for g in gs] for a in self._post("links", "bases", bases, kind=kind, attrs=attrs) for b, gs in a["links"].items()}
 
     def subtree(self, id: str) -> Iterator[tuple[Rec, bool]]:
         return ((from_wire(w), w[5]) for w in self.client.lines(f"{self._path}/subtree?id={quote(id, safe='')}"))

@@ -58,14 +58,14 @@ node, under the id you asked for.
 | `names` | `{"ids": [...]}` | `{"names": {id: [[name, class], ...]}}`; the node's own name first, class `"name"` |
 | `search` | `{"text": "escherichia c", "rank": null, "match": "prefix", "limit": 10, "classes": null, "within": null}` | `{"hits": [[id, parent, rank, name, attrs, matched name, name class], ...]}`: a record followed by the name that matched and its class; `within` is the id of a node: only it and what is below it is searched (an id that is no node is a `400`); best first, one hit per node, `limit` at most 100. What matches and how it is ranked is in the [Python guide](../guides/python-api.md#taxa); `within` is the id of a node (the answer is its subtree, itself included; an id that is not a node is a `400`), `classes` is a list of name classes to look in (`null`: all for `"exact"`, all but `authority` otherwise), `text` is at most 200 characters, empty text gives no hits. A `rank` or class the taxonomy does not have, and fuzzy search on a taxonomy saved without its index, are a `400` |
 | `by_name` | `{"texts": ["Homo sapiens", ...]}` | `{"hits": {text: [[id, parent, rank, name, attrs, matched name, name class], ...]}}`: for each text the nodes it names exactly (any class; compared as in `search`), each once, best first; texts that name nothing are left out. What `search` with `"match": "exact"` finds, for many texts at once |
-| `links` | `{"kind": "genome", "bases": ["GCF_000005845"]}` | `{"links": {base: [[key, node id, name or null, source, kind], ...]}}`: a base is a key without its version (genome: upper case, no `RS_`/`GB_`) or region (seq); the answer lists every stored version or region and source of it, among the sources of that kind; unknown bases are left out. Choosing among them is the client's job (see the [design](../project/design.md#links-between-taxonomies)) |
+| `links` | `{"kind": "genome", "bases": ["GCF_000005845"], "attrs": true}` (`"attrs": false` leaves the attributes out) | `{"links": {base: [[key, node id, name or null, source, kind, attrs or null], ...]}}`: a base is a key without its version (genome: upper case, no `RS_`/`GB_`) or region (seq); the answer lists every stored version or region and source of it, among the sources of that kind; unknown bases are left out. Choosing among them is the client's job (see the [design](../project/design.md#links-between-taxonomies)) |
 
 `meta` answers the tables of the taxonomy (NCBI: `divisions`, `genetic_codes`; `{}` for others).
 
 ## Export
 
 `GET /{taxonomy}/rows/nodes`, `names`, `aliases` or `links` stream one JSON value per line: node
-records, `[node, name, class]`, `[old id, new id or null]` and `[key, node, name or null, source, kind]`;
+records, `[node, name, class]`, `[old id, new id or null]` and `[key, node, name or null, source, kind, attrs or null]`;
 `GET /{taxonomy}/rank/{rank}` the node records of one rank (URL-encode a rank with a space) and
 `GET /{taxonomy}/subtree?id=ID` a node and everything below it, in pre-order: node records with a last element, whether the node is a leaf.
 They are what `Taxon.descendants` and `leaves`, `Taxonomy.subset`, `prune`, `add`, `stats`, `write` and `save` need when the taxonomy is remote.

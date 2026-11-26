@@ -97,13 +97,14 @@ IMPLICIT = "identity"
 
 class Linked(NamedTuple):
     """What a taxonomy knows of a key: the ``key`` it is stored under, its ``taxon``, (when recorded) its ``name`` (the organism of a genome),
-    the ``source`` of the link and the ``kind`` of the key."""
+    the ``source`` of the link, the ``kind`` of the key and the link's ``attrs`` (a dict, or ``None``)."""
 
     key: str
     taxon: Taxon
     name: str | None
     source: str
     kind: str = GENOME
+    attrs: Mapping[str, object] | None = None
 
 
 def _id(node: Id) -> str:
@@ -491,14 +492,14 @@ class Taxonomy:
             raise ValueError(f"no link source {', '.join(bad)} in {self!r} (there is: {', '.join(known) or 'none'})")
         return [s for s in wanted if kind is None or self.store.link_sources[s].kind == kind]
 
-    def _match(self, kind: str, keys: Iterable[str], gca_gcf: bool, sources: list[str], first: bool) -> dict[str, list[Link]]:
+    def _match(self, kind: str, keys: Iterable[str], gca_gcf: bool, sources: list[str], first: bool, attrs: bool = True) -> dict[str, list[Link]]:
         """The links each key stands for (:func:`~omnitax.store.match_link`); unknown ones are left out."""
-        return dict(self._matches(kind, keys, gca_gcf, sources, first))
+        return dict(self._matches(kind, keys, gca_gcf, sources, first, attrs))
 
-    def _matches(self, kind: str, keys: Iterable[str], gca_gcf: bool, sources: list[str], first: bool) -> Iterator[tuple[str, list[Link]]]:
+    def _matches(self, kind: str, keys: Iterable[str], gca_gcf: bool, sources: list[str], first: bool, attrs: bool = False) -> Iterator[tuple[str, list[Link]]]:
         """:meth:`_match` lazily, ``MATCH_BATCH`` keys at a time, so that a million keys never have all their links in memory."""
         for chunk in batched(keys, MATCH_BATCH):
-            stored = self.store.links(kind, link_bases(kind, chunk, gca_gcf))
+            stored = self.store.links(kind, link_bases(kind, chunk, gca_gcf), attrs=attrs)
             for key in chunk:
                 if found := match_link(kind, key, stored, gca_gcf, sources, first):
                     yield key, found
@@ -522,7 +523,7 @@ class Taxonomy:
                 best[kind][key] = (rank[kind][source], node)
         for kind in kinds:
             if later := [k for k, (r, _) in best[kind].items() if r > 0]:
-                for links in self.store.links(kind, link_bases(kind, later)).values():
+                for links in self.store.links(kind, link_bases(kind, later), attrs=False).values():
                     for link in links:
                         if link.key in best[kind] and link.source in rank[kind] and rank[kind][link.source] < best[kind][link.key][0]:
                             del best[kind][link.key]
@@ -558,7 +559,7 @@ class Taxonomy:
             if len(found) > 1:
                 out[key] = found
             elif taxon := taxa[found[0].node]:
-                out[key] = Linked(found[0].key, taxon, found[0].name, found[0].source, kind)
+                out[key] = Linked(found[0].key, taxon, found[0].name, found[0].source, kind, found[0].attrs)
         return out
 
     def link(self, key: str, kind: str = GENOME, *, gca_gcf: bool = False, sources: Sources = None) -> Linked | None:
@@ -789,6 +790,29 @@ class Taxonomy:
         from .dbwrite import write_taxonomy
 
         write_taxonomy(path, self.store.rows(), self.kind, self.version, self._whole_provenance(), fuzzy=fuzzy)
+
+    def write_taxdump(
+        self,
+        directory: str,
+        *,
+        ids: str = "auto",
+        genome_nodes: bool | None = None,
+        links: str = GENOME,
+        sources: Sources = None,
+        rank_names: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Write the taxonomy as an NCBI-style taxdump (``nodes.dmp``, ``names.dmp``, ``merged.dmp``, ``delnodes.dmp``, and ``taxid.map``: the
+        keys of the ``links`` kind, of ``sources``, and their taxids) that Kraken2, KMCP, ganon or TaxonKit read; returns the counts.
+
+        ``ids="auto"``: ids that are all numbers (NCBI) stay, others are made as TaxonKit's ``create-taxdump`` makes them, so that
+        they are those of the gtdb-taxdump releases (the xxHash64 of the rank and the lower-cased name, 31 bits, the root 1; a collision moves
+        to the next number).  ``"keep"`` and ``"hash"`` force one.  ``genome_nodes``: the genomes (links of kind ``genome``) become ``no rank``
+        nodes under their species, named by their assembly number, and the map gives their taxids (default: for a GTDB taxonomy).  ``rank_names``:
+        the rank names to write (hashed ids: ``domain`` is ``superkingdom``, as TaxonKit writes it; NCBI's own ids keep ``domain``).  Aliases
+        become ``merged.dmp`` and ``delnodes.dmp`` when their ids are numbers.  See :mod:`omnitax.taxdump`."""
+        from .taxdump import write_taxdump
+
+        return write_taxdump(self, directory, ids=ids, genome_nodes=genome_nodes, links=links, sources=sources, rank_names=rank_names)
 
     # -- reports ------------------------------------------------------------
 

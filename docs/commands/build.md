@@ -20,6 +20,7 @@ A `SPEC` is `kind[:version][+modifier]...`:
 | `greengenes`, `greengenes:2022.10` | Greengenes 2024.09 (default) and 2022.10 |
 | `ott`, `ott:3.6` | Open Tree taxonomy 3.7.3 (default) and 3.6 |
 | `custom:NAME` | your own table, from `--file custom=PATH` |
+| `taxdump:NAME` | an NCBI-style taxdump (a TaxonKit `create-taxdump` one: [gtdb-taxdump](https://github.com/shenwei356/gtdb-taxdump), [ictv-taxdump](https://github.com/shenwei356/ictv-taxdump); or NCBI's), from `--file taxdump=DIRECTORY-OR-TARBALL`; its `taxid.map` becomes genome links (see [taxdumps](../guides/taxdump.md)) |
 
 Modifiers: `ncbi+assemblies` and `ncbi+gtdb:VERSION` add genomes (below), and `gtdb:VERSION+representatives`
 keeps only the species-representative genomes of that release (it also reads the release's metadata
