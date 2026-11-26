@@ -1,0 +1,314 @@
+{
+  "_comment": "Address-precedence cases for docs/commands/lookup.md and omnitax.cli._client_from_args (run by tests/test_address_cases.py). Ported from sylphd's table, which it shares with a Rust client; here it is Python only.",
+  "cases": [
+    {
+      "name": "explicit_url_wins_over_environment",
+      "args": {
+        "url": "https://cli.example.org/omnitax/",
+        "tcp": null,
+        "socket": null
+      },
+      "env": {
+        "OMNITAX_URL": "http://env.example.org",
+        "OMNITAX_SOCKET": "/run/env.sock",
+        "XDG_RUNTIME_DIR": "/run/user/42"
+      },
+      "uid": 42,
+      "expect": {
+        "kind": "url",
+        "value": "https://cli.example.org/omnitax"
+      }
+    },
+    {
+      "name": "explicit_tcp_wins_over_environment",
+      "args": {
+        "url": null,
+        "tcp": "127.0.0.1:9000",
+        "socket": null
+      },
+      "env": {
+        "OMNITAX_URL": "http://env.example.org",
+        "OMNITAX_SOCKET": "/run/env.sock"
+      },
+      "uid": 42,
+      "expect": {
+        "kind": "url",
+        "value": "http://127.0.0.1:9000"
+      }
+    },
+    {
+      "name": "explicit_socket_wins_over_environment_url",
+      "args": {
+        "url": null,
+        "tcp": null,
+        "socket": "/run/explicit.sock"
+      },
+      "env": {
+        "OMNITAX_URL": "http://env.example.org",
+        "OMNITAX_SOCKET": "/run/env.sock"
+      },
+      "uid": 42,
+      "expect": {
+        "kind": "socket",
+        "value": "/run/explicit.sock"
+      }
+    },
+    {
+      "name": "bare_url_gets_http_and_keeps_the_prefix",
+      "args": {
+        "url": "api.example.org:8080/omnitax",
+        "tcp": null,
+        "socket": null
+      },
+      "env": {},
+      "uid": 42,
+      "expect": {
+        "kind": "url",
+        "value": "http://api.example.org:8080/omnitax"
+      }
+    },
+    {
+      "name": "env_url_wins_over_env_socket",
+      "args": {
+        "url": null,
+        "tcp": null,
+        "socket": null
+      },
+      "env": {
+        "OMNITAX_URL": "https://env.example.org/prefix/",
+        "OMNITAX_SOCKET": "/run/env.sock",
+        "XDG_RUNTIME_DIR": "/run/user/42"
+      },
+      "uid": 42,
+      "expect": {
+        "kind": "url",
+        "value": "https://env.example.org/prefix"
+      }
+    },
+    {
+      "name": "env_bare_url_gets_http",
+      "args": {
+        "url": null,
+        "tcp": null,
+        "socket": null
+      },
+      "env": {
+        "OMNITAX_URL": "env.example.org:7000"
+      },
+      "uid": 42,
+      "expect": {
+        "kind": "url",
+        "value": "http://env.example.org:7000"
+      }
+    },
+    {
+      "name": "env_socket_wins_over_default",
+      "args": {
+        "url": null,
+        "tcp": null,
+        "socket": null
+      },
+      "env": {
+        "OMNITAX_SOCKET": "/run/env.sock",
+        "XDG_RUNTIME_DIR": "/run/user/42"
+      },
+      "uid": 42,
+      "expect": {
+        "kind": "socket",
+        "value": "/run/env.sock"
+      }
+    },
+    {
+      "name": "default_xdg_socket",
+      "args": {
+        "url": null,
+        "tcp": null,
+        "socket": null
+      },
+      "env": {
+        "XDG_RUNTIME_DIR": "/run/user/42"
+      },
+      "uid": 42,
+      "expect": {
+        "kind": "socket",
+        "value": "/run/user/42/omnitax.sock"
+      }
+    },
+    {
+      "name": "default_tmp_socket_without_xdg",
+      "args": {
+        "url": null,
+        "tcp": null,
+        "socket": null
+      },
+      "env": {},
+      "uid": 42,
+      "expect": {
+        "kind": "socket",
+        "value": "/tmp/omnitax-42.sock"
+      }
+    },
+    {
+      "name": "empty_env_url_falls_back_to_env_socket",
+      "args": {
+        "url": null,
+        "tcp": null,
+        "socket": null
+      },
+      "env": {
+        "OMNITAX_URL": "",
+        "OMNITAX_SOCKET": "/run/env.sock"
+      },
+      "uid": 42,
+      "expect": {
+        "kind": "socket",
+        "value": "/run/env.sock"
+      }
+    },
+    {
+      "name": "empty_env_socket_falls_back_to_default",
+      "args": {
+        "url": null,
+        "tcp": null,
+        "socket": null
+      },
+      "env": {
+        "OMNITAX_SOCKET": "",
+        "XDG_RUNTIME_DIR": "/run/user/42"
+      },
+      "uid": 42,
+      "expect": {
+        "kind": "socket",
+        "value": "/run/user/42/omnitax.sock"
+      }
+    },
+    {
+      "name": "url_with_query_is_rejected",
+      "args": {
+        "url": "http://example.org/x?y=1",
+        "tcp": null,
+        "socket": null
+      },
+      "env": {},
+      "uid": 42,
+      "expect": {
+        "kind": "error",
+        "contains": "must not contain a query or fragment"
+      }
+    },
+    {
+      "name": "url_with_fragment_is_rejected",
+      "args": {
+        "url": "http://example.org/x#top",
+        "tcp": null,
+        "socket": null
+      },
+      "env": {},
+      "uid": 42,
+      "expect": {
+        "kind": "error",
+        "contains": "must not contain a query or fragment"
+      }
+    },
+    {
+      "name": "unsupported_scheme_is_rejected",
+      "args": {
+        "url": "ftp://example.org/omnitax",
+        "tcp": null,
+        "socket": null
+      },
+      "env": {},
+      "uid": 42,
+      "expect": {
+        "kind": "error",
+        "contains": "unsupported URL scheme"
+      }
+    },
+    {
+      "name": "empty_explicit_url_is_rejected",
+      "args": {
+        "url": "",
+        "tcp": null,
+        "socket": null
+      },
+      "env": {
+        "OMNITAX_URL": "http://env.example.org"
+      },
+      "uid": 42,
+      "expect": {
+        "kind": "error",
+        "contains": "empty server URL"
+      }
+    },
+    {
+      "name": "url_without_port_or_path",
+      "args": {
+        "url": "http://example.org/",
+        "tcp": null,
+        "socket": null
+      },
+      "env": {},
+      "uid": 42,
+      "expect": {
+        "kind": "url",
+        "value": "http://example.org"
+      }
+    },
+    {
+      "name": "tcp_ipv6_literal",
+      "args": {
+        "url": null,
+        "tcp": "[::1]:9000",
+        "socket": null
+      },
+      "env": {},
+      "uid": 42,
+      "expect": {
+        "kind": "url",
+        "value": "http://[::1]:9000"
+      }
+    }
+  ],
+  "token_cases": [
+    {
+      "name": "remote_http_refused",
+      "url": "http://example.org",
+      "allowed": false
+    },
+    {
+      "name": "remote_http_with_port_refused",
+      "url": "http://example.org:8080/omnitax",
+      "allowed": false
+    },
+    {
+      "name": "remote_ipv4_http_refused",
+      "url": "http://192.0.2.1:9000",
+      "allowed": false
+    },
+    {
+      "name": "localhost_http_allowed",
+      "url": "http://localhost:9000",
+      "allowed": true
+    },
+    {
+      "name": "ipv4_loopback_http_allowed",
+      "url": "http://127.0.0.1:9000",
+      "allowed": true
+    },
+    {
+      "name": "ipv6_loopback_http_allowed",
+      "url": "http://[::1]:9000",
+      "allowed": true
+    },
+    {
+      "name": "remote_https_allowed",
+      "url": "https://example.org",
+      "allowed": true
+    },
+    {
+      "name": "ipv6_loopback_https_allowed",
+      "url": "https://[::1]:9000",
+      "allowed": true
+    }
+  ]
+}

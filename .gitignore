@@ -1,0 +1,28 @@
+/scratch/
+/ref/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.venv*/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local taxonomy files
+*.part
+*.sqlite
+*.sqlite3
+*.sqlite-*
+
+# Editors / OS
+.DS_Store
+*.swp
+
+# Zensical: the built site and its build cache (it drops its own `.gitignore` with `*` inside).
+/site/
+/.cache/

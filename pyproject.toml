@@ -1,0 +1,74 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "omnitax"
+dynamic = ["version"]
+description = "Taxonomy as Python objects, from a file, a socket or a server: NCBI today, more to come."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+  { name = "Thomas Roder" },
+  { name = "Abrinca Genomics" },
+]
+keywords = ["bioinformatics", "taxonomy", "ncbi", "taxid", "lineage"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Scientific/Engineering :: Bio-Informatics",
+  "Typing :: Typed",
+]
+# The base install is light on purpose: omnitax.taxonomy and omnitax.taxdb import only the
+# standard library; httpx is loaded when a server is used or a taxdump is downloaded.
+dependencies = [
+  "httpx",
+]
+
+[project.optional-dependencies]
+# `omnitax serve` and omnitax.server (mount /taxonomy/* into your own Starlette app).
+server = [
+  "starlette",
+  "uvicorn",
+  "anyio",
+]
+
+[project.urls]
+Homepage = "https://abrinca.github.io/omnitax/"
+Documentation = "https://abrinca.github.io/omnitax/"
+Repository = "https://github.com/Abrinca/omnitax"
+
+[project.scripts]
+omnitax = "omnitax.cli:main"
+
+[dependency-groups]
+dev = [
+  "pytest",
+  "omnitax[server]",
+]
+
+[tool.hatch.version]
+path = "src/omnitax/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/omnitax"]
+
+[tool.hatch.build.targets.sdist]
+# A sdist is the package: list it instead of pruning afterwards, so `uv build` never
+# walks scratch/ or ref/. pyproject.toml is always included by hatchling.
+only-include = ["src/omnitax", "README.md", "LICENSE", "CHANGELOG.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+filterwarnings = [
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+]
