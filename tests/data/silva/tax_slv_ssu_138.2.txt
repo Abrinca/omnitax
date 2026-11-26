@@ -1,0 +1,6 @@
+Archaea;	2	domain		138
+Archaea;Nanoarchaeota;	3	phylum		138
+Bacteria;	1	domain		138
+Bacteria;Proteobacteria;	10	phylum		138
+Bacteria;Proteobacteria;Gammaproteobacteria;	11	class		138
+Bacteria;Proteobacteria;Gammaproteobacteria;Escherichia;	12	genus		138

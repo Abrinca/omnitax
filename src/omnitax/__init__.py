@@ -11,6 +11,9 @@ Importing this package needs only the standard library; ``httpx`` is imported wh
 server is used and ``starlette`` only by :mod:`omnitax.server`.
 """
 
+from . import loaders
+from .core import STANDARD_RANKS
+from .loaders import load
 from .taxonomy import Match, Taxon, TaxonNotFound, Taxonomy
 
 __version__ = "0.1.0"
@@ -18,4 +21,4 @@ __version__ = "0.1.0"
 #: ``omnitax.connect(...)`` is :meth:`Taxonomy.connect`.
 connect = Taxonomy.connect
 
-__all__ = ["Match", "Taxon", "TaxonNotFound", "Taxonomy", "__version__", "connect"]
+__all__ = ["Match", "STANDARD_RANKS", "Taxon", "TaxonNotFound", "Taxonomy", "__version__", "connect", "load"]

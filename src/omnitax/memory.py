@@ -1,0 +1,131 @@
+"""``MemoryStore``: a taxonomy as dicts, filled from :class:`~omnitax.store.Rows`."""
+
+from __future__ import annotations
+
+import difflib
+from bisect import bisect_left
+from collections import defaultdict
+from collections.abc import Sequence
+from functools import cached_property
+
+from .store import Rec, Rows, genome_key
+
+MAX_DEPTH = 10_000
+
+
+class MemoryStore:
+    def __init__(self, rows: Rows) -> None:
+        nodes: dict[str, Rec] = {}
+        for rec in rows.nodes:
+            if not rec.parent or rec.parent == rec.id:
+                rec = rec._replace(parent=None)
+            nodes[rec.id] = rec
+        self._nodes = nodes
+        self._names = [(i, n, c) for i, n, c in rows.names if i in nodes]
+        self._aliases = {old: new for old, new in rows.aliases if old not in nodes}
+        self._genomes: dict[str, str] = {}
+        for accession, node in rows.genomes:
+            if found := self._resolve(node):
+                self._genomes[genome_key(accession)] = nodes[found].id  # the shared string
+
+    def _resolve(self, id: str) -> str | None:
+        for _ in range(MAX_DEPTH):  # merged ids may chain
+            if id in self._nodes:
+                return id
+            if self._aliases.get(id) is None:
+                return None
+            id = self._aliases[id]
+        return None
+
+    def _get(self, id: str) -> Rec | None:
+        found = self._resolve(id)
+        return self._nodes[found] if found else None
+
+    def nodes(self, ids: Sequence[str]) -> dict[str, Rec]:
+        return {i: rec for i in ids if (rec := self._get(i))}
+
+    def ancestors(self, ids: Sequence[str]) -> dict[str, list[Rec]]:
+        out: dict[str, list[Rec]] = {}
+        for i in ids:
+            rec = self._get(i)
+            chain: list[Rec] = []
+            while rec:
+                chain.append(rec)
+                if len(chain) > MAX_DEPTH:
+                    raise ValueError(f"{i}: the lineage never ends (a cycle?)")
+                rec = self._nodes.get(rec.parent) if rec.parent else None
+            if chain:
+                out[i] = chain[::-1]
+        return out
+
+    @cached_property
+    def _children(self) -> dict[str, list[Rec]]:
+        children: dict[str, list[Rec]] = defaultdict(list)
+        for rec in self._nodes.values():
+            if rec.parent in self._nodes:
+                children[rec.parent].append(rec)
+        return children
+
+    def children(self, ids: Sequence[str]) -> dict[str, list[Rec]]:
+        out = {}
+        for i in ids:
+            rec = self._get(i)
+            if rec and rec.id in self._children:
+                out[i] = self._children[rec.id]
+        return out
+
+    @cached_property
+    def _by_name(self) -> tuple[list[str], list[str]]:
+        """Names, lower case and sorted (primary names before synonyms), and their node ids."""
+        pairs = [(rec.name.lower(), rec.id) for rec in self._nodes.values() if rec.name]
+        pairs += [(name.lower(), i) for i, name, _ in self._names]
+        pairs.sort(key=lambda p: p[0])
+        return [p[0] for p in pairs], [p[1] for p in pairs]
+
+    def search(self, text: str, rank: str | None, fuzzy: bool, limit: int) -> list[Rec]:
+        names, ids = self._by_name
+        text = text.lower().strip()
+        found: dict[str, Rec] = {}
+
+        def collect(prefix: str, exact: bool) -> None:
+            index = bisect_left(names, prefix)  # the exact matches sort first among the prefix matches
+            while index < len(names) and len(found) < limit:
+                if not (names[index] == prefix if exact else names[index].startswith(prefix)):
+                    break
+                rec = self._nodes[ids[index]]
+                if rank is None or rec.rank == rank:
+                    found.setdefault(rec.id, rec)
+                index += 1
+
+        collect(text, exact=False)
+        if fuzzy:
+            for close in difflib.get_close_matches(text, set(names), n=limit, cutoff=0.7):
+                collect(close, exact=True)
+        return list(found.values())[:limit]
+
+    def genomes(self, keys: Sequence[str]) -> dict[str, str]:
+        return {k: self._genomes[k] for k in keys if k in self._genomes}
+
+    @cached_property
+    def _genomes_at(self) -> dict[str, list[str]]:
+        at: dict[str, list[str]] = defaultdict(list)
+        for key, node in self._genomes.items():
+            at[node].append(key)
+        return at
+
+    def genomes_under(self, id: str) -> list[str]:
+        start = self._resolve(id)
+        keys, stack = [], [start] if start else []
+        while stack:
+            node = stack.pop()
+            keys += self._genomes_at.get(node, ())
+            stack += [c.id for c in self._children.get(node, ())]
+        return keys
+
+    def rows(self) -> Rows:
+        return Rows(
+            self._nodes.values(),
+            self._names,
+            [(old, new) for old, new in self._aliases.items()],
+            [(key, node) for key, node in self._genomes.items()],
+        )

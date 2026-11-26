@@ -1,5 +1,89 @@
 # Python API
 
+This page has two parts: the **new taxonomy API** (any kind of taxonomy, in memory), and, further
+down, the [file and server API](#file-and-server-api-ncbi-only) of the current NCBI-only release, which
+phase B of the [design](../project/design.md) replaces.
+
+## Loading taxonomies
+
+```python
+import omnitax
+
+ncbi = omnitax.load("ncbi")                       # NCBI new_taxdump, current
+gtdb = omnitax.load("gtdb", "232")                # also 226, 220, 214.1, 207, 202, 95, 89, 86.2, 83, 80
+silva = omnitax.load("silva", "ssu_138.2")        # or lsu_138.2
+gg = omnitax.load("greengenes", "2024.09")        # or 2022.10
+ott = omnitax.load("ott", "3.7.3")                # or 3.6
+mine = omnitax.load("custom", files=["tree.tsv"], columns=["id", "parent", "rank", "name"])
+omnitax.load("gtdb", "232", files=["bac120_taxonomy_r232.tsv.gz", "ar53_taxonomy_r232.tsv.gz"])  # local files
+omnitax.load("ncbi", cache_dir="~/.cache/omnitax")   # keep (and reuse) the downloads
+```
+
+Downloads stream through `httpx` and are discarded after parsing unless `cache_dir` is given.
+`files` take plain, `.gz` and tar archives (or a directory).  The `omnitax.load` function returns a
+read-only `Taxonomy` (`omnitax.core.Taxonomy`).
+
+## Taxa
+
+```python
+t = ncbi["562"]                      # KeyError if unknown; ncbi.get("562") gives None; ints work too
+t.name, t.rank, t.parent, t.children, t.attrs   # attrs: specified_species, genetic_code, division, ...
+t.lineage()                          # root ... t
+t.lineage(ranks=omnitax.STANDARD_RANKS)   # one slot per rank, None where missing
+t.at("genus")                        # this node or its ancestor of that rank, or None
+t.closest(ranks=["species", "genus"], formal=True)   # nearest one; formal skips "Escherichia sp. X"
+t.leaves(), t.descendants()
+ncbi.many(["562", "12", "nope"])     # one batch; merged ids give the current node, unknown gives None
+ncbi.search("escherichia coli", rank="species", fuzzy=True, limit=5)
+```
+
+Merged and deleted ids are aliases: `ncbi["12"].id == "562"`.
+
+## LCA, consensus, translation
+
+```python
+ncbi.lca(["562", "564"])                                       # strict LCA
+ncbi.consensus({"562": 60, "564": 40})                          # deepest node holding > 50% of the weight
+ncbi.consensus(ids, threshold=0.7, exclude=ncbi.uninformative)  # unclassified/environmental ids do not vote
+ncbi.consensus(ids, top=0.95)                                   # multitax's top_perc, then the LCA
+ncbi.consensus(ids, ranks=omnitax.STANDARD_RANKS, formal=True)  # lifted to a standard rank
+```
+
+`translate` goes through genomes shared by two taxonomies, in either direction (and between
+releases of one taxonomy):
+
+```python
+links = omnitax.loaders.gtdb_links("232")          # (accession, NCBI taxid) from GTDB's metadata
+ncbi = omnitax.load("ncbi", assemblies=links)       # or assemblies=True for NCBI's own assembly summaries
+gtdb.translate("g__Escherichia", ncbi)              # -> NCBI node
+ncbi.translate("562", gtdb, threshold=0.5)          # options are those of consensus
+ncbi.genome("GCF_000005845.2")                      # versioned or not, GCA or GCF
+```
+
+## Copies and exports
+
+Taxonomies are read-only; these return new in-memory taxonomies.
+
+```python
+small = ncbi.subset(["561"], descendants=True)      # nodes, their ancestors, optionally everything below
+ncbi.prune(["2157"])                                # without Archaea (keep=True: the node stays, as a leaf)
+ncbi.add("my_strain", parent="562", name="Mine", rank="strain", color="red")
+ncbi.remove("562")                                  # children and genomes move to the parent
+ncbi.with_genomes(pairs)                            # more (accession, node) pairs
+ncbi.stats()                                        # nodes, leaves, ranks, leaf_ranks, aliases, genomes
+small.write("tax.tsv", columns=["id", "rank", "name_lineage"], ranks=omnitax.STANDARD_RANKS)
+```
+
+`write` columns: `id`, `parent`, `rank`, `name`, `lineage`, `name_lineage`, `rank_lineage`, `leaves`,
+`children`; `.gz` paths are compressed.  Writing to SQLite arrives in phase B.
+
+---
+
+# File and server API (NCBI only)
+
+The rest of this page documents the current NCBI-only API (`omnitax.connect`, `omnitax.Taxonomy`),
+kept until phase B replaces it.
+
 ```python
 import omnitax
 

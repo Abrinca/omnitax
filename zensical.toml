@@ -30,6 +30,7 @@ nav = [
     { "Changelog" = "project/changelog.md" },
     { "License" = "project/license.md" },
     { "Development" = "project/development.md" },
+    { "Design" = "project/design.md" },
   ] },
 ]
 

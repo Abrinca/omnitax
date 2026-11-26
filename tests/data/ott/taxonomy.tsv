@@ -1,0 +1,5 @@
+uid	|	parent_uid	|	name	|	rank	|	sourceinfo	|	uniqname	|	flags	|	
+805080	|		|	life	|	no rank	|		|		|		|	
+93302	|	805080	|	cellular organisms	|	no rank	|		|		|		|	
+5246	|	93302	|	Escherichia	|	genus	|		|		|		|	
+474506	|	5246	|	Escherichia coli	|	species	|		|		|		|	

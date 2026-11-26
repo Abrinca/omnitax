@@ -1,0 +1,244 @@
+"""Taxonomy and Taxon on small trees: lineage, consensus, translation, copies, export."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+import omnitax
+from omnitax import STANDARD_RANKS
+
+DATA = Path(__file__).parent / "data"
+
+
+@pytest.fixture(scope="module")
+def ncbi():
+    return omnitax.load("ncbi", files=[DATA / "ncbi"])
+
+
+@pytest.fixture(scope="module")
+def gtdb():
+    files = [DATA / "gtdb" / n for n in ("bac120_taxonomy_r232.tsv", "ar53_taxonomy_r232.tsv")]
+    return omnitax.load("gtdb", "232", files=files)
+
+
+@pytest.fixture(scope="module")
+def ncbi_linked(ncbi):
+    links = omnitax.loaders.gtdb_links("232", files=[DATA / "gtdb" / f"{k}_metadata_r232.tsv" for k in ("bac120", "ar53")])
+    return ncbi.with_genomes(links)
+
+
+@pytest.fixture(scope="module")
+def tree():
+    """root > A (a1, a2), B (b1), U (unclassified)"""
+    return omnitax.load("custom", files=[DATA / "custom.tsv"])
+
+
+# -- taxa ---------------------------------------------------------------------
+
+
+def test_lookup_and_aliases(ncbi) -> None:
+    assert ncbi[562] == ncbi["562"] and ncbi[562] is not ncbi["562"]
+    assert ncbi.get("nope") is None and "562" in ncbi and "nope" not in ncbi
+    with pytest.raises(KeyError):
+        ncbi["nope"]
+    assert [t and t.id for t in ncbi.many([562, "12", "777", 9606])] == ["562", "562", None, "9606"]
+    assert repr(ncbi["562"]) == "Taxon('562', 'Escherichia coli', 'species')"
+    assert hash(ncbi[562]) == hash(ncbi["562"]) and ncbi[562] != ncbi[561]
+
+
+def test_lineage_and_rank_slots(ncbi) -> None:
+    coli = ncbi[562]
+    assert [t.id for t in coli.lineage()] == ["1", "2", "561", "562"]
+    slots = coli.lineage(ranks=STANDARD_RANKS)
+    assert [t and t.id for t in slots] == ["2", None, None, None, None, "561", "562"]
+    assert ncbi[83333].lineage(STANDARD_RANKS)[-1].id == "562"  # a strain sits in its species slot
+    assert coli.at("genus").id == "561" and coli.at("class") is None and coli.at("species") == coli
+
+
+def test_closest_and_formal(ncbi) -> None:
+    strain, informal = ncbi[83333], ncbi[999]
+    assert strain.closest(["species", "genus"]).id == "562"
+    assert strain.closest().id == "83333"
+    assert informal.closest(["species", "genus"]).id == "999"
+    assert informal.closest(["species", "genus"], formal=True).id == "561"
+    assert informal.closest(["class"]) is None
+
+
+def test_tree_walks(ncbi) -> None:
+    assert ncbi[561].parent.id == "2" and ncbi[1].parent is None
+    assert {t.id for t in ncbi[561].children} == {"562", "564", "999"}
+    assert {t.id for t in ncbi[561].descendants()} == {"562", "83333", "564", "999"}
+    assert {t.id for t in ncbi[561].leaves()} == {"83333", "564", "999"}
+    assert ncbi[83333].leaves() == [ncbi[83333]] and ncbi[83333].descendants() == []
+
+
+def test_search(ncbi) -> None:
+    assert [t.id for t in ncbi.search("escherichia coli")][:1] == ["562"]
+    assert [t.id for t in ncbi.search("ESCHERICHIA", rank="genus")] == ["561"]
+    assert [t.id for t in ncbi.search("e. coli")] == ["562"]  # a common name
+    assert [t.id for t in ncbi.search("escherichia", limit=2)] == ["561", "562"]
+    assert ncbi.search("escherichia colli") == []
+    assert [t.id for t in ncbi.search("escherichia colli", fuzzy=True)][:1] == ["562"]
+
+
+def test_uninformative(ncbi, gtdb) -> None:
+    assert ncbi.uninformative == ("12908", "28384", "48479") and gtdb.uninformative == ()
+
+
+# -- consensus ----------------------------------------------------------------
+
+
+def test_lca(tree, ncbi) -> None:
+    assert tree.lca(["a1", "a2"]).id == "A"
+    assert tree.lca(["a1", "b1"]).id == "root"
+    assert tree.lca("a1").id == "a1" and tree.lca([]) is None
+    assert ncbi.lca([83333, 564]).id == "561"
+    assert ncbi.lca([83333, "12"]).id == "562"  # aliases are resolved
+
+
+def test_consensus_threshold_60_40(tree) -> None:
+    votes = {"a1": 60, "a2": 40}
+    assert tree.consensus(votes).id == "a1"  # 60 > 50
+    assert tree.consensus(votes, 0.6).id == "A"  # 60 is not more than 60
+    assert tree.consensus(votes, 1.0).id == "A"  # strict LCA
+
+
+def test_consensus_sums_siblings(tree) -> None:
+    votes = {"a1": 3, "a2": 3, "b1": 4}
+    assert tree.consensus(votes).id == "A"  # together a1 and a2 hold 60%
+    assert tree.consensus(votes, 0.6).id == "root"
+    assert tree.consensus({"a1": 5, "b1": 5}).id == "root"  # 50% is not more than 50%
+    assert tree.consensus(["a1", "a1", "a2"]).id == "a1"  # repeated ids count
+
+
+def test_consensus_top(tree) -> None:
+    votes = {"a1": 60, "a2": 40}
+    assert tree.consensus(votes, top=0.5).id == "a1"  # the most common node covers 50%
+    assert tree.consensus(votes, top=0.95).id == "A"  # both are needed, then their LCA
+    assert tree.consensus({"a1": 3, "a2": 3, "b1": 4}, top=0.5).id == "root"  # b1, then a1
+    assert tree.consensus({"a1": 3, "a2": 3, "b1": 4}, top=0.4).id == "b1"
+
+
+def test_consensus_exclude_and_unknown(tree, ncbi) -> None:
+    assert tree.consensus({"a1": 1, "U": 5}, exclude=["U"]).id == "a1"
+    assert tree.consensus({"a1": 1, "U": 5}).id == "U"
+    assert tree.consensus(["U"], exclude="U") is None
+    assert tree.consensus(["nope"]) is None and tree.consensus({}) is None
+    assert ncbi.consensus({562: 1, 12908: 9}, exclude=ncbi.uninformative).id == "562"
+
+
+def test_consensus_lifts_to_ranks_and_formal(ncbi) -> None:
+    assert ncbi.consensus([83333, 83333, 562]).id == "83333"
+    assert ncbi.consensus([83333], ranks=STANDARD_RANKS).id == "562"
+    assert ncbi.consensus([999], ranks=["species", "genus"], formal=True).id == "561"
+    assert ncbi.consensus([999], formal=True).id == "561"
+    assert ncbi.consensus([2242, 9606], ranks=STANDARD_RANKS) is None  # only the root in common
+
+
+# -- translation --------------------------------------------------------------
+
+
+def test_translate_both_directions(ncbi_linked, gtdb) -> None:
+    ncbi = ncbi_linked
+    # GTDB -> NCBI: the genomes of the GTDB node sit at NCBI nodes 83333 (strain), 562, 564, 561
+    assert gtdb.translate("s__Escherichia coli", ncbi).id == "562"
+    assert gtdb.translate("g__Escherichia", ncbi).id == "561"  # 562 holds 2 of 4: not more than half
+    assert gtdb.translate("g__Escherichia", ncbi, threshold=0.4).id == "562"
+    # NCBI -> GTDB: the genomes below the NCBI node, at GTDB species coli (2), fergusonii, and the genus
+    assert ncbi.translate(562, gtdb).id == "s__Escherichia coli"
+    assert ncbi.translate(83333, gtdb).id == "s__Escherichia coli"
+    assert ncbi.translate(561, gtdb).id == "g__Escherichia"
+    assert ncbi.translate(561, gtdb, threshold=0.4).id == "s__Escherichia coli"
+    assert ncbi.translate(561, gtdb, top=0.5).id == "s__Escherichia coli"
+    assert ncbi.translate(561, gtdb, top=0.99).id == "g__Escherichia"
+    assert ncbi.translate(2242, gtdb).id == "s__Halobacterium salinarum"
+    assert ncbi.translate(9606, gtdb) is None  # no genomes
+    assert ncbi.translate(564, gtdb, ranks=["genus"]).id == "g__Escherichia"  # options go to consensus
+    with pytest.raises(KeyError):
+        ncbi.translate("nope", gtdb)
+
+
+def test_translate_between_versions_of_one_taxonomy(gtdb) -> None:
+    other = gtdb.add("g__Esch", "f__Enterobacteriaceae", rank="genus")  # the same genomes, grouped elsewhere
+    assert gtdb.translate("g__Escherichia", other).id == "g__Escherichia"
+
+
+def test_unversioned_and_versioned_accessions(ncbi_linked, gtdb) -> None:
+    assert ncbi_linked.genome("GCF_000005845.2").id == "83333"
+    assert ncbi_linked.genome("GCF_000005845").id == "83333"
+    assert ncbi_linked.genome("GCA_000005845.1").id == "83333"
+    assert ncbi_linked.genome("RS_GCF_000005845.2") == ncbi_linked.genome("000005845")
+    assert ncbi_linked.genome("GCF_999") is None
+
+
+# -- copies -------------------------------------------------------------------
+
+
+def test_subset(ncbi) -> None:
+    small = ncbi.subset([562, "12"])  # ids and aliases
+    assert [t.id for t in small[562].lineage()] == ["1", "2", "561", "562"]
+    assert "564" not in small and "83333" not in small
+    with_below = ncbi.subset("561", descendants=True)
+    assert {t.id for t in with_below[1].descendants()} == {"2", "561", "562", "83333", "564", "999"}
+    assert "9606" not in with_below and ncbi.get("9606") is not None  # the source is untouched
+
+
+def test_prune_add_remove_return_new_taxonomies(ncbi_linked, gtdb) -> None:
+    ncbi = ncbi_linked
+    pruned = ncbi.prune(562)
+    assert "562" not in pruned and "83333" not in pruned and "561" in pruned
+    assert pruned.genome("GCF_000005845") is None and pruned.genome("GCF_000000002").id == "564"
+    kept = ncbi.prune(562, keep=True)
+    assert "562" in kept and kept[562].leaves() == [kept[562]]
+    added = ncbi.add("my_strain", parent=562, name="Mine", rank="strain", color="red")
+    assert added["my_strain"].parent.id == "562" and added["my_strain"].attrs["color"] == "red"
+    assert "my_strain" not in ncbi and added.add("x", None)["x"].parent is None
+    with pytest.raises(ValueError):
+        ncbi.add(562, parent=561)
+    with pytest.raises(KeyError):
+        ncbi.add("y", parent="nope")
+    removed = ncbi.remove(562)
+    assert removed[83333].parent.id == "561" and "562" not in removed
+    assert removed.genome("GCA_000000001").id == "561"  # genomes move up
+    assert "562" in ncbi and ncbi[562].parent.id == "561"
+    assert ncbi.stats()["nodes"] == 13 and pruned.stats()["nodes"] == 11
+
+
+def test_edits_keep_names_aliases_and_kind(ncbi) -> None:
+    copy = ncbi.add("z", parent=1)
+    assert copy.kind == "ncbi" and copy["12"].id == "562" and copy.search("bacterium coli")[0].id == "562"
+
+
+# -- reports ------------------------------------------------------------------
+
+
+def test_stats(tree) -> None:
+    stats = tree.stats()
+    assert stats["nodes"] == 7 and stats["leaves"] == 4  # a1 a2 b1 U
+    assert stats["ranks"]["species"] == 3 and stats["leaf_ranks"]["no rank"] == 1
+
+
+def test_write_columns(tree, ncbi, tmp_path: Path) -> None:
+    out = tmp_path / "tree.tsv"
+    tree.write(str(out), ["id", "parent", "rank", "name"])
+    lines = out.read_text().splitlines()
+    assert "a1\tA\tspecies\tAlpha one" in lines and "root\t\tno rank\troot" in lines and len(lines) == 7
+
+    tree.write(str(out), ["id", "lineage", "name_lineage", "rank_lineage", "leaves", "children"])
+    row = dict((line.split("\t")[0], line.split("\t")) for line in out.read_text().splitlines())
+    assert row["a1"][1:] == ["root|A|a1", "root|Alpha|Alpha one", "no rank|genus|species", "a1", ""]
+    assert row["A"][4:] == ["a1|a2", "a1|a2"] and row["root"][5].split("|") == ["A", "B", "U"]
+
+    ncbi.write(str(out), ["id", "name", "lineage"], ranks=STANDARD_RANKS)  # only nodes of these ranks, one slot per rank
+    rows = [line.split("\t") for line in out.read_text().splitlines()]
+    assert {r[0] for r in rows} == {"2", "561", "562", "564", "999", "2157", "2242", "2759", "9605", "9606"}
+    assert dict((r[0], r[2]) for r in rows)["562"] == "2|||||561|562"
+
+    ncbi.write(str(tmp_path / "ncbi.tsv.gz"), ["id"])
+    import gzip
+
+    assert "562" in gzip.open(tmp_path / "ncbi.tsv.gz", "rt").read().split()
+    with pytest.raises(ValueError):
+        tree.write(str(out), ["nope"])
