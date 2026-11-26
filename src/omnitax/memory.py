@@ -103,6 +103,20 @@ class MemoryStore:
                 collect(close, exact=True)
         return list(found.values())[:limit]
 
+    @cached_property
+    def _names_of(self) -> dict[str, list[tuple[str, str]]]:
+        names: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for i, name, cls in self._names:
+            names[i].append((name, cls))
+        return names
+
+    def names(self, ids: Sequence[str]) -> dict[str, list[tuple[str, str]]]:
+        out = {}
+        for i in ids:
+            if rec := self._get(i):
+                out[i] = [*([(rec.name, "name")] if rec.name else []), *self._names_of.get(rec.id, ())]
+        return out
+
     def genomes(self, keys: Sequence[str]) -> dict[str, str]:
         return {k: self._genomes[k] for k in keys if k in self._genomes}
 
@@ -121,6 +135,9 @@ class MemoryStore:
             keys += self._genomes_at.get(node, ())
             stack += [c.id for c in self._children.get(node, ())]
         return keys
+
+    def close(self) -> None:
+        pass
 
     def rows(self) -> Rows:
         return Rows(

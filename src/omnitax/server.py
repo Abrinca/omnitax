@@ -1,16 +1,16 @@
-"""The ``/taxonomy/*`` endpoints, and a small standalone server around them.
+"""The endpoints of ``omnitax serve``, and a small standalone server around them.
 
-Each endpoint is one :class:`omnitax.taxdb.TaxDb` method: the JSON in the
-request is the method's arguments and the JSON out is its result, so
-:class:`omnitax.Taxonomy` gets the same answers from a server and from a file.
-The calls are cheap (index lookups).
+One file serves every taxonomy in it.  The endpoints are the batched primitives of
+:class:`omnitax.store.Store` (``nodes``, ``ancestors``, ``children``, ``names``, ``search``,
+``genomes``, ``genomes_under``) plus ``rows`` for export, so :class:`omnitax.remote.RemoteStore`
+gets the same answers from a server as :class:`omnitax.sqlite.SqliteStore` from the file, and
+every algorithm runs in the client.  Records travel as ``[id, parent, rank, name, attrs]``.
 
-:func:`taxonomy_routes` can be mounted into any Starlette app that keeps a
-:class:`~omnitax.taxdb.TaxDb` in ``app.state.taxdb``; :func:`create_app` builds a
-standalone app (``omnitax serve``) with ``/``, ``/health`` and these routes.
+:func:`taxonomy_routes` can be mounted into any Starlette app that keeps a :class:`Catalog` in
+``app.state.catalog`` (``Mount("/taxonomy", routes=taxonomy_routes())``); :func:`create_app`
+builds the standalone app with ``/``, ``/health`` and these routes.
 
-This module needs the ``server`` extra (``starlette``, ``anyio``; ``uvicorn``
-to run it).
+This module needs the ``server`` extra (``starlette``, ``anyio``; ``uvicorn`` to run it).
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ import socket
 import stat
 import threading
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -34,7 +34,7 @@ import anyio.to_thread
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from . import __version__
@@ -47,43 +47,41 @@ from .limits import (
     is_privileged,
 )
 from .paths import SOCKET_MODE
-from .taxdb import MAX_BATCH, MAX_DESCENDANTS, MAX_SEARCH, TaxDb, TaxDbError
+from .sqlite import SqliteStore, list_taxonomies
+from .store import Rec, pick
 
 log = logging.getLogger("uvicorn.error")
 
-#: Largest request body, in bytes (a thousand taxids or names is far less).
+#: Largest request body, in bytes (a thousand ids is far less).
 MAX_BODY = 1 << 20
+#: Most ids, keys or names per request; the client splits bigger batches.
+MAX_BATCH = 1000
+#: Most hits of a search.
+MAX_SEARCH = 100
+#: Most genomes ``genomes_under`` answers (more is ``truncated``: translate locally instead).
+MAX_GENOMES = 500_000
 
-#: Paths covered by ``--rate-limit``.
-TAXONOMY_PATHS = frozenset(
-    f"/taxonomy/{name}"
-    for name in ("info", "nodes", "lineage", "names", "children", "lookup", "search")
-)
+#: Paths the rate limit does not cover.
+UNLIMITED = frozenset({"/", "/health"})
 
 
 class RequestError(Exception):
-    """A request to refuse: ``str(error)`` is the message, ``status`` the code.
+    """A request to refuse: ``str(error)`` is the message, ``status`` the code."""
 
-    Raised anywhere below a handler and answered once by :func:`answers_errors`.
-    """
-
-    def __init__(
-        self, message: str, status: int = 400, headers: dict[str, str] | None = None
-    ) -> None:
+    def __init__(self, message: str, status: int = 400, headers: dict[str, str] | None = None) -> None:
         super().__init__(message)
         self.status = status
         self.headers = headers
 
     def response(self) -> JSONResponse:
-        return JSONResponse(
-            {"error": str(self)}, status_code=self.status, headers=self.headers
-        )
+        return JSONResponse({"error": str(self)}, status_code=self.status, headers=self.headers)
 
 
 def answers_errors(handler: Callable[..., Any]) -> Callable[..., Any]:
     """Turn a :class:`RequestError` raised by ``handler`` into its response."""
+
     @functools.wraps(handler)
-    async def wrapper(request: Request, *args: Any) -> JSONResponse:
+    async def wrapper(request: Request, *args: Any) -> Any:
         try:
             return await handler(request, *args)
         except RequestError as error:
@@ -109,127 +107,141 @@ async def _body(request: Request) -> dict[str, Any]:
     return body
 
 
-def _int_list(body: dict[str, Any], key: str) -> list[int]:
+def _text(value: Any, what: str, empty: bool = False) -> str:
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = str(value)
+    if not isinstance(value, str) or len(value) > 200 or not (value or empty):
+        raise RequestError(f"{what} must be a short string")
+    return value
+
+
+def _strings(body: dict[str, Any], key: str) -> list[str]:
     values = body.get(key)
     if not isinstance(values, list) or not values:
-        raise RequestError(f"{key!r} must be a non-empty list of taxids")
+        raise RequestError(f"{key!r} must be a non-empty list")
     if len(values) > MAX_BATCH:
         raise RequestError(f"at most {MAX_BATCH} {key} per request")
-    if not all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in values):
-        raise RequestError(f"{key!r} must hold positive integers")
-    return values
+    return [_text(v, f"every one of {key!r}") for v in values]
 
 
-def _optional_text(body: dict[str, Any], key: str) -> str | None:
-    value = body.get(key)
-    if value is None:
-        return None
-    if not isinstance(value, str) or len(value) > 200:
-        raise RequestError(f"{key!r} must be a short string")
-    return value
+def _wire(rec: Rec) -> list[Any]:
+    return [rec.id, rec.parent, rec.rank, rec.name, dict(rec.attrs) or None]
 
 
-def _limit(body: dict[str, Any], default: int, maximum: int) -> int:
-    value = body.get("limit", default)
-    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-        raise RequestError("'limit' must be a positive integer")
-    return min(value, maximum)
+# -- the taxonomies of a file -----------------------------------------------
 
 
-def _flag(body: dict[str, Any], key: str) -> bool:
-    value = body.get(key, False)
-    if not isinstance(value, bool):
-        raise RequestError(f"{key!r} must be true or false")
-    return value
+class Catalog:
+    """The taxonomies of a file, opened on demand (and found again when the file changes)."""
+
+    def __init__(self, path: str | os.PathLike[str], export: bool = True) -> None:
+        self.path, self.export = Path(path), export
+        self._stores: dict[int, SqliteStore] = {}
+        self.list()  # fails now when the file is missing or not an omnitax file
+
+    def list(self) -> list[dict[str, Any]]:
+        return list_taxonomies(self.path)
+
+    def store(self, label: str) -> SqliteStore:
+        try:
+            entry = pick(self.list(), label)
+        except KeyError as error:
+            raise RequestError(error.args[0], 404) from None
+        if entry["id"] not in self._stores:
+            self._stores[entry["id"]] = SqliteStore(self.path, entry["label"])
+        return self._stores[entry["id"]]
 
 
-async def _run(request: Request, call: Callable[[], Any]) -> JSONResponse:
-    try:
-        return JSONResponse(await anyio.to_thread.run_sync(call))
-    except TaxDbError as error:
-        raise RequestError(str(error), 503) from None
+def _endpoint(call: Callable[[SqliteStore, dict[str, Any]], Any]) -> Callable[[Request], Any]:
+    """A POST handler: ``call(store, body)`` runs in a worker thread, its result is the JSON answer."""
+
+    @answers_errors
+    async def handler(request: Request) -> JSONResponse:
+        body = await _body(request)
+        store = request.app.state.catalog.store(request.path_params["taxonomy"])
+        try:
+            return JSONResponse(await anyio.to_thread.run_sync(call, store, body))
+        except ValueError as error:  # e.g. fuzzy search on a taxonomy saved without its index
+            raise RequestError(str(error)) from None
+
+    return handler
 
 
-@answers_errors
-async def _info(request: Request) -> JSONResponse:
-    return await _run(request, request.app.state.taxdb.info)
+def _nodes(store: SqliteStore, body: dict[str, Any]) -> Any:
+    return {"nodes": {i: _wire(r) for i, r in store.nodes(_strings(body, "ids")).items()}}
 
 
-@answers_errors
-async def _nodes(request: Request) -> JSONResponse:
-    taxids = _int_list(await _body(request), "taxids")
-    db = request.app.state.taxdb
-    return await _run(request, lambda: {"nodes": db.nodes(taxids)})
+def _ancestors(store: SqliteStore, body: dict[str, Any]) -> Any:
+    lineages = store.ancestors(_strings(body, "ids"))  # every node once: lineages share most of theirs
+    return {
+        "lineages": {i: [r.id for r in chain] for i, chain in lineages.items()},
+        "nodes": {r.id: _wire(r) for chain in lineages.values() for r in chain},
+    }
 
 
-@answers_errors
-async def _lineage(request: Request) -> JSONResponse:
-    taxids = _int_list(await _body(request), "taxids")
-    db = request.app.state.taxdb
-    return await _run(request, lambda: {"lineages": db.lineage(taxids)})
+def _children(store: SqliteStore, body: dict[str, Any]) -> Any:
+    return {"children": {i: [_wire(r) for r in recs] for i, recs in store.children(_strings(body, "ids")).items()}}
 
 
-@answers_errors
-async def _names(request: Request) -> JSONResponse:
-    taxids = _int_list(await _body(request), "taxids")
-    db = request.app.state.taxdb
-    return await _run(request, lambda: {"names": db.names(taxids)})
+def _names(store: SqliteStore, body: dict[str, Any]) -> Any:
+    return {"names": store.names(_strings(body, "ids"))}
 
 
-@answers_errors
-async def _children(request: Request) -> JSONResponse:
-    body = await _body(request)
-    taxid = body.get("taxid")
-    if not isinstance(taxid, int) or isinstance(taxid, bool) or taxid < 1:
-        raise RequestError("'taxid' must be a positive integer")
-    descendants = _flag(body, "descendants")
-    rank = _optional_text(body, "rank")
-    limit = _limit(body, MAX_DESCENDANTS, MAX_DESCENDANTS)
-    db = request.app.state.taxdb
-    return await _run(
-        request,
-        lambda: db.children(taxid, descendants=descendants, rank=rank, limit=limit),
-    )
+def _search(store: SqliteStore, body: dict[str, Any]) -> Any:
+    text, rank, fuzzy, limit = body.get("text"), body.get("rank"), body.get("fuzzy", False), body.get("limit", 10)
+    if not isinstance(text, str) or not isinstance(rank, str | None):
+        raise RequestError("'text' and 'rank' must be strings")
+    if not isinstance(fuzzy, bool) or not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise RequestError("'fuzzy' must be true or false and 'limit' a positive integer")
+    hits = store.search(_text(text, "'text'", empty=True), None if rank is None else _text(rank, "'rank'"), fuzzy, min(limit, MAX_SEARCH))
+    return {"hits": [_wire(r) for r in hits]}
 
 
-@answers_errors
-async def _lookup(request: Request) -> JSONResponse:
-    names = (await _body(request)).get("names")
-    if not isinstance(names, list) or not names:
-        raise RequestError("'names' must be a non-empty list of names")
-    if len(names) > MAX_BATCH:
-        raise RequestError(f"at most {MAX_BATCH} names per request")
-    if not all(isinstance(n, str) and 0 < len(n) <= 200 for n in names):
-        raise RequestError("'names' must hold non-empty strings of at most 200 characters")
-    db = request.app.state.taxdb
-    return await _run(request, lambda: {"results": db.lookup(names)})
+def _genomes(store: SqliteStore, body: dict[str, Any]) -> Any:
+    return {"genomes": store.genomes(_strings(body, "keys"))}
+
+
+def _genomes_under(store: SqliteStore, body: dict[str, Any]) -> Any:
+    keys = store.genomes_under(_text(body.get("id"), "'id'"))
+    return {"keys": keys[:MAX_GENOMES], "truncated": len(keys) > MAX_GENOMES}
 
 
 @answers_errors
-async def _search(request: Request) -> JSONResponse:
-    body = await _body(request)
-    query = body.get("query")
-    if not isinstance(query, str) or not query.strip() or len(query) > 200:
-        raise RequestError("'query' must be a non-empty string of at most 200 characters")
-    fuzzy = _flag(body, "fuzzy")
-    rank = _optional_text(body, "rank")
-    limit = _limit(body, 20, MAX_SEARCH)
-    db = request.app.state.taxdb
-    return await _run(
-        request,
-        lambda: {"hits": db.search(query, fuzzy=fuzzy, rank=rank, limit=limit)},
-    )
+async def _list(request: Request) -> JSONResponse:
+    entries = await anyio.to_thread.run_sync(request.app.state.catalog.list)
+    return JSONResponse({"max_batch": MAX_BATCH, "taxonomies": entries})
+
+
+@answers_errors
+async def _rows(request: Request) -> Any:
+    """Newline-delimited JSON, one record per line: ``nodes``, ``names``, ``aliases`` or ``genomes``."""
+    catalog: Catalog = request.app.state.catalog
+    part = request.path_params["part"]
+    if not catalog.export:
+        raise RequestError("this server does not export whole taxonomies", 403)
+    if part not in ("nodes", "names", "aliases", "genomes"):
+        raise RequestError("the parts are nodes, names, aliases and genomes", 404)
+    stream = getattr(catalog.store(request.path_params["taxonomy"]).rows(), part)
+
+    def lines() -> Iterator[bytes]:
+        for item in stream:
+            yield json.dumps(_wire(item) if isinstance(item, Rec) else item, separators=(",", ":")).encode() + b"\n"
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
 def taxonomy_routes() -> list[Route]:
+    post = lambda name, call: Route(f"/{{taxonomy}}/{name}", _endpoint(call), methods=["POST"])  # noqa: E731
     return [
-        Route("/taxonomy/info", _info, methods=["GET"]),
-        Route("/taxonomy/nodes", _nodes, methods=["POST"]),
-        Route("/taxonomy/lineage", _lineage, methods=["POST"]),
-        Route("/taxonomy/names", _names, methods=["POST"]),
-        Route("/taxonomy/children", _children, methods=["POST"]),
-        Route("/taxonomy/lookup", _lookup, methods=["POST"]),
-        Route("/taxonomy/search", _search, methods=["POST"]),
+        Route("/taxonomies", _list, methods=["GET"]),
+        Route("/{taxonomy}/rows/{part}", _rows, methods=["GET"]),
+        post("nodes", _nodes),
+        post("ancestors", _ancestors),
+        post("children", _children),
+        post("names", _names),
+        post("search", _search),
+        post("genomes", _genomes),
+        post("genomes_under", _genomes_under),
     ]
 
 
@@ -248,7 +260,7 @@ async def _root(request: Request) -> JSONResponse:
         {
             "service": "omnitax",
             "version": __version__,
-            "endpoints": ["/health", *sorted(TAXONOMY_PATHS)],
+            "endpoints": ["/health", "/taxonomies", "/{taxonomy}/{nodes,ancestors,children,names,search,genomes,genomes_under}", "/{taxonomy}/rows/{nodes,names,aliases,genomes}"],
         }
     )
 
@@ -288,7 +300,7 @@ class TokenMiddleware:
 
 
 class RateLimitMiddleware:
-    """Answer 429 for requests to ``paths`` that exceed the limiter, before reading the body.
+    """Answer 429 for requests (other than to ``exempt`` paths) that exceed the limiter, before reading the body.
 
     A request with a valid privileged bearer token (``privileged``: token
     digests) skips the limiter and is not counted.  The job queue limits still
@@ -300,21 +312,21 @@ class RateLimitMiddleware:
         app: Any,
         *,
         limiter: RateLimiter,
-        paths: frozenset[str] | set[str],
+        exempt: frozenset[str] | set[str] = UNLIMITED,
         trusted: frozenset[str] | set[str] = frozenset(),
         privileged: tuple[bytes, ...] = (),
     ) -> None:
         self.app = app
         self.privileged = tuple(privileged)
         self.limiter = limiter
-        self.paths = frozenset(paths)
+        self.exempt = frozenset(exempt)
         self.trusted = frozenset(trusted)
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
         if (
             scope["type"] != "http"
             or scope.get("method") not in LIMITED_METHODS
-            or scope.get("path") not in self.paths
+            or scope.get("path") in self.exempt
         ):
             await self.app(scope, receive, send)
             return
@@ -337,7 +349,7 @@ class RateLimitMiddleware:
 
 
 def create_app(
-    taxdb: TaxDb | str | os.PathLike[str],
+    catalog: Catalog | str | os.PathLike[str],
     *,
     rate_limit: tuple[int, float] | None = None,
     trusted_proxies: tuple[str, ...] = (),
@@ -345,19 +357,16 @@ def create_app(
 ) -> Starlette:
     """The standalone app of ``omnitax serve``.
 
-    ``taxdb`` is a taxonomy file (or an open :class:`TaxDb`).  ``rate_limit`` is
-    ``(count, window_seconds)`` per client for the ``/taxonomy/*`` endpoints;
+    ``catalog`` is a file of taxonomies (or a :class:`Catalog`).  ``rate_limit`` is
+    ``(count, window_seconds)`` per client for the taxonomy endpoints;
     a bearer token whose SHA-256 digest is in ``privileged_tokens`` skips it.
     ``trusted_proxies`` are the peer addresses whose ``X-Forwarded-For`` is believed.
     """
-    db = taxdb if isinstance(taxdb, TaxDb) else TaxDb(taxdb)
+    catalog = catalog if isinstance(catalog, Catalog) else Catalog(catalog)
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
-        try:
-            yield
-        finally:
-            db.close()
+        yield
 
     app = Starlette(
         routes=[
@@ -371,7 +380,7 @@ def create_app(
         },
         lifespan=lifespan,
     )
-    app.state.taxdb = db
+    app.state.catalog = catalog
     app.state.started = time.monotonic()
     # The last middleware added is the outermost.
     if rate_limit is not None:
@@ -379,7 +388,6 @@ def create_app(
         app.add_middleware(
             RateLimitMiddleware,
             limiter=RateLimiter(count, window),
-            paths=TAXONOMY_PATHS,
             trusted=frozenset(trusted_proxies),
             privileged=privileged_tokens,
         )

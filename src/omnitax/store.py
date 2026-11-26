@@ -69,6 +69,10 @@ class Store(Protocol):
         then (``fuzzy``) resembles it."""
         ...
 
+    def names(self, ids: Sequence[str]) -> dict[str, list[tuple[str, str]]]:
+        """``(name, class)`` of each id: its own name first (class ``"name"``), then synonyms etc."""
+        ...
+
     def genomes(self, keys: Sequence[str]) -> dict[str, str]:
         """Node id of each genome key (see :func:`genome_key`)."""
         ...
@@ -80,3 +84,22 @@ class Store(Protocol):
     def rows(self) -> Rows:
         """Everything, for export and copying edits."""
         ...
+
+    def close(self) -> None: ...
+
+
+def _version_key(version: str) -> tuple:
+    return tuple(int(part) if part.isdigit() else -1 for part in re.split(r"[._-]", version))
+
+
+def pick(entries: Sequence[Mapping], label: str | None, where: str = "here") -> Mapping:
+    """The entry (``kind``, ``version``) that ``label`` names: ``kind:version``, a bare ``kind``
+    for its newest version (the highest number, else the last added), or no label when there is just one taxonomy."""
+    kind, _, version = (label or "").partition(":")
+    found = [e for e in entries if kind in ("", e["kind"]) and version in ("", e["version"])]
+    if not found:
+        have = ", ".join(e["label"] for e in entries) or "none"
+        raise KeyError(f"no taxonomy {label!r} {where} (there is: {have})")
+    if len(found) > 1 and not kind:
+        raise KeyError(f"several taxonomies {where}, name one: " + ", ".join(e["label"] for e in found))
+    return max(found, key=lambda e: (_version_key(e["version"]), e["id"]))  # ties: the one added last

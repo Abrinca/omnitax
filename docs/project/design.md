@@ -46,8 +46,9 @@ import omnitax
 
 tax = omnitax.load("gtdb", version="232")          # parse into memory
 tax = omnitax.open("taxonomy.sqlite", "ncbi")      # a file
-tax = omnitax.connect(url="https://…", taxonomy="ncbi")  # a server
+tax = omnitax.connect(url="https://…", taxonomy="ncbi")  # a server (or socket=)
 tax = omnitax.connect()   # $OMNITAX_DB, $OMNITAX_URL, $OMNITAX_SOCKET, default socket
+omnitax.taxonomies("taxonomy.sqlite")                    # what a file holds
 
 t = tax["562"]                 # Taxon; KeyError when unknown; tax.get() → None
 t.name, t.rank, t.parent, t.children, t.attrs   # attrs: taxonomy-specific (NCBI genetic codes, specified_species, …)
@@ -75,7 +76,7 @@ small.save("taxonomy.sqlite")      # into a SQLite file (next to other taxonomie
 small.write("tax.tsv", columns=["id", "rank", "name_lineage"])
 ```
 
-### Store protocol and rows (implemented in phase A)
+### Store protocol and rows
 
 A taxonomy's data travels as `Rows` (`omnitax.store`): four streams, `nodes`
 (`Rec(id, parent, rank, name, attrs)`), `names` (`node, name, class`),
@@ -150,42 +151,70 @@ for each rule and parameter.
 
 ## SQLite file
 
-One file, many taxonomies.  Every table is keyed by the taxonomy's row id.
+One file, many taxonomies, addressed as `kind:version` (a bare `kind` is the newest version; no
+name is fine for a file with one).  Every table is keyed by the taxonomy's row id.  Full layout in the
+[database reference](../reference/database.md).
 
 | table | content |
 |---|---|
-| `taxonomy` | id, kind, version, source URLs, build time, root |
-| `node` | taxonomy, id, parent, rank, name, attrs (JSON, taxonomy-specific) |
-| `name` | taxonomy, node, name, class (synonyms, common names); search index |
+| `taxonomy` | id, kind, version, sources, built, fuzzy, counts |
+| `attrs` | taxonomy, id, JSON: one row per *distinct* attribute set |
+| `node` | taxonomy, id, parent, rank, name, attrs (an `attrs.id`) |
+| `name` | taxonomy, node, name, class, lowercase name: **every** name, the node's own first (class `name`) |
 | `alias` | taxonomy, old id, new id (NULL: deleted) |
-| `genome` | taxonomy, accession, node |
+| `genome` | taxonomy, key (the accession's number), node |
 
-Fuzzy search keeps the current FTS5 word/trigram index, per taxonomy.
+Deviations from the first sketch: attributes are interned in `attrs` (NCBI's attribute JSON
+would have been 400 MB of 1.1 GB; now it is a few thousand rows), and `name` holds the primary names
+too, so one index serves exact, prefix and synonym search and `Taxon.names` is one query.  The fuzzy
+index (FTS5 words, vocabulary, trigrams) is per taxonomy, in tables named after its id.
+
+Reads: one read-only connection per thread; `ancestors`, `children` and `genomes_under` walk the tree one level per query for all ids
+at once (measured faster than a recursive CTE per id and sharing work between lineages); the
+`node_by_parent` index is forced (`INDEXED BY`) because without `ANALYZE` the planner scans the
+taxonomy for `children`.
+
+Writes: one transaction per taxonomy, replacing an existing `kind:version` inside it.  A new file is
+written as `FILE.part` without a journal and renamed; an existing file keeps its rollback journal
+and takes the lock only for the commit.  Indexes exist before the insert (random inserts, still fast:
+NCBI in about 35 s).
 
 ## Server
 
-`omnitax serve FILE` serves every taxonomy in the file.  Endpoints mirror the
-store protocol and are batched: `GET /taxonomies`,
-`POST /{taxonomy}/nodes`, `/ancestors`, `/children`, `/search`, `/genomes`.
-Algorithms run in the client.
+`omnitax serve FILE` serves every taxonomy in the file.  A `Catalog` (the file, stores opened on
+demand and found again when taxonomies are added or replaced) lives in `app.state.catalog`, so
+`taxonomy_routes()` can be mounted anywhere.  Endpoints mirror the store protocol and are batched:
+`GET /taxonomies` (with the batch limit, so `RemoteStore` splits to it), `POST /{taxonomy}/nodes`,
+`/ancestors`, `/children`, `/names`, `/search`, `/genomes`, `/genomes_under` (capped at 500 000
+keys; a client that gets `truncated` refuses and says to translate locally) and
+`GET /{taxonomy}/rows/{nodes,names,aliases,genomes}` as NDJSON (four independent streams, because
+`Rows` has four independent iterables; `--no-export` refuses them).  Algorithms run in the client.
+
+`ancestors` answers `{lineages: {id: [ids]}, nodes: {id: record}}`: every node once, since lineages
+share most of theirs, which is a clear win over omitting attributes (1000 random NCBI taxids: see
+the measurements in the changelog notes below).  The protocol is unchanged: `Rec`s with attrs.
+
+Rate limit, trusted proxies, privileged tokens, Unix socket mode and clean-up are the first
+omnitax's, unchanged; the limit now covers every endpoint except `/` and `/health`.
 
 ## Command line
 
-* `omnitax build -o FILE ncbi gtdb:232 silva …` add taxonomies to a file
-  (`ncbi+assemblies` also loads NCBI's assembly summaries into `genome`).
-* `omnitax lookup`, `omnitax lineage`, `omnitax translate`: queries against
-  a file, a server or the environment default.
-* `omnitax serve`.
+* `omnitax build -o FILE ncbi gtdb:232 silva ...` adds taxonomies to a file (replacing the same
+  `kind:version`); modifiers `+assemblies` and `+gtdb:232` add genomes to `ncbi`; `--file KIND=PATH`
+  uses local files; `custom:NAME` loads a table.  Files are parsed as streams straight into the file.
+* `omnitax list`, `lookup`, `lineage`, `search`, `translate`: queries against a file, a server or
+  the environment default (`-t kind:version` picks the taxonomy), TSV with a header.
+* `omnitax serve FILE`.
 
 ## Not doing
 
-* No mutable shared trees, no lazily built caches to manage (`build_lca`,
-  `build_lineages`): lookups are fast enough per backend, and memory keeps
-  parent/child dicts from the start.
-* No compatibility layer for multitax or for the previous (NCBI-only)
-  schema.
+* No mutable shared trees, no lazily built caches to manage (`build_lca`, `build_lineages`):
+  lookups are fast enough per backend, and memory keeps parent/child dicts from the start.
+* No compatibility layer for multitax or for the previous (NCBI-only) schema or wire format.
+* No taxid autocomplete (digits completing ids), no genetic code tables: `search` is about names.
+  Genetic codes survive as node attributes.
 
-## Phase A notes
+## Notes
 
 * Downloads go to a temporary directory that lives while parsing, or into
   `cache_dir` (an existing file is reused; delete it to refresh).  There is no
@@ -201,6 +230,4 @@ Algorithms run in the client.
   attribute set.
 * SILVA's `current/` URL moved to another release; the release-specific
   `release_138_2/` path is used.
-* `omnitax.Taxonomy` and `omnitax.Taxon` are still the file/server classes;
-  the new ones are `omnitax.core.Taxonomy` and `omnitax.core.Taxon` until
-  phase B replaces the old code.
+* `omnitax.Taxonomy` and `omnitax.Taxon` are the core classes (the NCBI-only ones are gone).

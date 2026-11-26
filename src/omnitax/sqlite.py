@@ -1,0 +1,298 @@
+"""``SqliteStore``: a taxonomy of a file written by :mod:`omnitax.dbwrite`.
+
+Thread safe: every thread has its own read-only connection (reopened when the file is
+replaced).  The fuzzy search is the word and trigram index of the first omnitax,
+one per taxonomy: each query word is corrected against the vocabulary of all names,
+then the names with those words are ranked by similarity to the whole query.
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+import os
+import re
+import sqlite3
+import threading
+from collections.abc import Iterable, Iterator, Sequence
+from functools import cached_property
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any
+
+from .dbwrite import SCHEMA_VERSION
+from .store import NO_ATTRS, Rec, Rows, pick
+
+MAX_DEPTH = 10_000
+CHUNK = 500  # ids per IN (...)
+
+FUZZY_CANDIDATES = 600  # names re-ranked per query
+FUZZY_WORDS = 1000  # vocabulary words weighed per query word
+FUZZY_WORD_CUTOFF = 0.7  # lowest similarity of a corrected word
+FUZZY_CUTOFF = 0.7  # lowest similarity of a hit
+FUZZY_SHORT = 6  # words up to this length also try every single-character edit
+_LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+_local = threading.local()
+
+
+def connect(path: str | os.PathLike[str]) -> sqlite3.Connection:
+    """This thread's read-only connection to ``path``."""
+    path = Path(path)
+    try:
+        identity = path.stat().st_ino
+    except OSError as error:
+        raise FileNotFoundError(f"taxonomy file {path} not found") from error
+    connections = _local.__dict__.setdefault("connections", {})
+    if (entry := connections.get(path)) and entry[0] == identity:
+        return entry[1]
+    if entry:
+        entry[1].close()
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=60, check_same_thread=False)
+    db.execute("PRAGMA query_only = ON")
+    try:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        db.execute("SELECT 1 FROM taxonomy LIMIT 1")
+    except sqlite3.Error:
+        version = None
+    if version != SCHEMA_VERSION:
+        db.close()
+        raise ValueError(f"{path} is not an omnitax file of this version (layout {version}, expected {SCHEMA_VERSION})")
+    connections[path] = (identity, db)
+    return db
+
+
+_COLUMNS = ("id", "kind", "version", "sources", "built", "fuzzy", "nodes", "names", "aliases", "genomes")
+
+
+def list_taxonomies(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
+    """The taxonomies of a file: id, label, kind, version, sources, built, fuzzy, nodes, names,
+    aliases, genomes."""
+    rows = connect(path).execute(f"SELECT {', '.join(_COLUMNS)} FROM taxonomy ORDER BY kind, id").fetchall()
+    return [
+        {**dict(zip(_COLUMNS, r)), "label": f"{r[1]}:{r[2]}" if r[2] else r[1], "sources": json.loads(r[3]), "fuzzy": bool(r[5])}
+        for r in rows
+    ]
+
+
+def _marks(count: int) -> str:
+    return ",".join("?" * count)
+
+
+class SqliteStore:
+    def __init__(self, path: str | os.PathLike[str], taxonomy: str | None = None) -> None:
+        self.path = Path(path)
+        entry = pick(list_taxonomies(self.path), taxonomy, f"in {self.path}")
+        self.id, self.kind, self.version, self.sources, self.fuzzy = (entry[k] for k in ("id", "kind", "version", "sources", "fuzzy"))
+
+    @property
+    def _db(self) -> sqlite3.Connection:
+        return connect(self.path)
+
+    def close(self) -> None:
+        if entry := _local.__dict__.setdefault("connections", {}).pop(self.path, None):
+            entry[1].close()
+
+    @cached_property
+    def _attrs(self) -> dict[int, Any]:
+        rows = self._db.execute("SELECT id, json FROM attrs WHERE taxonomy = ?", (self.id,))
+        return {i: MappingProxyType(json.loads(text)) for i, text in rows}
+
+    def _rec(self, row: Sequence[Any]) -> Rec:
+        return Rec(row[0], row[1], row[2], row[3], self._attrs[row[4]] if row[4] else NO_ATTRS)
+
+    _NODE = "SELECT n.id, n.parent, n.rank, n.name, n.attrs FROM node n"
+
+    def _fetch(self, ids: Iterable[str]) -> dict[str, Rec]:
+        ids, found = list(ids), {}
+        for start in range(0, len(ids), CHUNK):
+            chunk = ids[start : start + CHUNK]
+            for row in self._db.execute(f"{self._NODE} WHERE n.taxonomy = ? AND n.id IN ({_marks(len(chunk))})", [self.id, *chunk]):
+                found[row[0]] = self._rec(row)
+        return found
+
+    def nodes(self, ids: Sequence[str]) -> dict[str, Rec]:
+        found: dict[str, Rec] = {}
+        pending = {i: i for i in ids}  # asked -> id to look for (aliases are followed)
+        for _ in range(5):
+            if not pending:
+                break
+            recs = self._fetch(set(pending.values()))
+            missing = {}
+            for asked, current in pending.items():
+                if current in recs:
+                    found[asked] = recs[current]
+                else:
+                    missing[asked] = current
+            moved = {}
+            wanted = sorted(set(missing.values()))
+            for start in range(0, len(wanted), CHUNK):
+                chunk = wanted[start : start + CHUNK]
+                moved.update(self._db.execute(f"SELECT old, new FROM alias WHERE taxonomy = ? AND new IS NOT NULL AND old IN ({_marks(len(chunk))})", [self.id, *chunk]))
+            pending = {asked: moved[current] for asked, current in missing.items() if current in moved}
+        return found
+
+    def ancestors(self, ids: Sequence[str]) -> dict[str, list[Rec]]:
+        start = self.nodes(ids)
+        known = {rec.id: rec for rec in start.values()}
+        frontier = {r.parent for r in known.values() if r.parent} - known.keys()
+        while frontier:  # one query per level of the tree, for all ids at once
+            recs = self._fetch(frontier)
+            known.update(recs)
+            frontier = {r.parent for r in recs.values() if r.parent} - known.keys()
+        out = {}
+        for asked, rec in start.items():
+            chain = [rec]
+            while chain[-1].parent in known:
+                chain.append(known[chain[-1].parent])
+                if len(chain) > MAX_DEPTH:
+                    raise ValueError(f"{asked}: the lineage never ends (a cycle?)")
+            out[asked] = chain[::-1]
+        return out
+
+    def children(self, ids: Sequence[str]) -> dict[str, list[Rec]]:
+        start = self.nodes(ids)
+        current = sorted({rec.id for rec in start.values()})
+        kids: dict[str, list[Rec]] = {}
+        for begin in range(0, len(current), CHUNK):
+            chunk = current[begin : begin + CHUNK]
+            sql = f"SELECT n.parent, n.id, n.parent, n.rank, n.name, n.attrs FROM node n INDEXED BY node_by_parent WHERE n.taxonomy = ? AND n.parent IN ({_marks(len(chunk))})"
+            for row in self._db.execute(sql, [self.id, *chunk]):
+                kids.setdefault(row[0], []).append(self._rec(row[1:]))
+        return {asked: kids[rec.id] for asked, rec in start.items() if rec.id in kids}
+
+    def names(self, ids: Sequence[str]) -> dict[str, list[tuple[str, str]]]:
+        start = self.nodes(ids)
+        current = sorted({rec.id for rec in start.values()})
+        names: dict[str, list[tuple[str, str]]] = {}
+        for begin in range(0, len(current), CHUNK):
+            chunk = current[begin : begin + CHUNK]
+            sql = f"SELECT node, name, class FROM name WHERE taxonomy = ? AND node IN ({_marks(len(chunk))}) ORDER BY id"
+            for node, name, cls in self._db.execute(sql, [self.id, *chunk]):
+                names.setdefault(node, []).append((name, cls))
+        return {asked: names.get(rec.id, []) for asked, rec in start.items()}
+
+    def genomes(self, keys: Sequence[str]) -> dict[str, str]:
+        out = {}
+        keys = list(keys)
+        for start in range(0, len(keys), CHUNK):
+            chunk = keys[start : start + CHUNK]
+            out.update(self._db.execute(f"SELECT key, node FROM genome WHERE taxonomy = ? AND key IN ({_marks(len(chunk))})", [self.id, *chunk]))
+        return out
+
+    def genomes_under(self, id: str) -> list[str]:
+        if not (start := self.nodes([id])):
+            return []
+        keys, level = [], [start[id].id]
+        while level:  # one query per level of the subtree: the planner is not trusted with a recursive join
+            below: list[str] = []
+            for begin in range(0, len(level), CHUNK):
+                chunk = level[begin : begin + CHUNK]
+                marks = _marks(len(chunk))
+                keys += [k for (k,) in self._db.execute(f"SELECT key FROM genome WHERE taxonomy = ? AND node IN ({marks})", [self.id, *chunk])]
+                below += [i for (i,) in self._db.execute(f"SELECT id FROM node INDEXED BY node_by_parent WHERE taxonomy = ? AND parent IN ({marks})", [self.id, *chunk])]
+            level = below
+        return keys
+
+    # -- search -------------------------------------------------------------
+
+    def search(self, text: str, rank: str | None, fuzzy: bool, limit: int) -> list[Rec]:
+        text = text.lower().strip()
+        sql = (
+            f"{self._NODE.replace('FROM node n', 'FROM name m JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node')} "
+            "WHERE m.taxonomy = ? AND m.lc >= ?" + (" AND m.lc < ?" if text else "") + (" AND n.rank = ?" if rank else "") + " ORDER BY m.lc, m.id"
+        )
+        params = [self.id, text, *([text[:-1] + chr(ord(text[-1]) + 1)] if text else []), *([rank] if rank else [])]
+        found: dict[str, Rec] = {}
+        for row in self._db.execute(sql, params):  # exact names come first among the names that start with the text
+            found.setdefault(row[0], self._rec(row))
+            if len(found) >= limit:
+                break
+        if fuzzy and len(found) < limit:
+            for rec in self._fuzzy(text, rank, limit):
+                found.setdefault(rec.id, rec)
+        return list(found.values())[:limit]
+
+    def _similar_words(self, word: str) -> list[str]:
+        """The vocabulary words closest to ``word`` (itself first when it exists).  Candidates are
+        the words sharing many trigrams, and those containing its left or right half whole
+        (a single typo spoils at most one half); they are re-ranked by similarity."""
+        db, n = self._db, len(word)
+        exact = db.execute(f"SELECT w FROM fw{self.id} WHERE w = ?", (word,)).fetchone()
+        grams = sorted({word[i : i + 3] for i in range(n - 2)})
+        halves = {word[: (n + 1) // 2 + 1], word[max(0, n // 2 - 1) :]}
+        quoted = lambda parts: " OR ".join('"' + p.replace('"', '""') + '"' for p in parts)  # noqa: E731
+        t = self.id
+        candidates = {
+            w
+            for (w,) in db.execute(f"SELECT w FROM fw{t} WHERE id IN (SELECT rowid FROM fg{t} WHERE fg{t} MATCH ? ORDER BY rank LIMIT ?)", (quoted(grams), FUZZY_WORDS))
+        }
+        candidates.update(
+            w
+            for (w,) in db.execute(
+                f"SELECT w FROM fw{t} WHERE id IN (SELECT rowid FROM fg{t} WHERE fg{t} MATCH ?) ORDER BY abs(length(w) - ?) LIMIT ?", (quoted(halves), n, FUZZY_WORDS)
+            )
+        )
+        if n <= FUZZY_SHORT:  # too few trigrams to find a typo in a short word: try every single edit
+            variants = _edits(word)
+            for start in range(0, len(variants), CHUNK):
+                chunk = variants[start : start + CHUNK]
+                candidates.update(w for (w,) in db.execute(f"SELECT w FROM fw{t} WHERE w IN ({_marks(len(chunk))})", chunk))
+        candidates.discard(word)
+        scored = sorted(((difflib.SequenceMatcher(None, word, w).ratio(), w) for w in candidates), reverse=True)
+        close = [w for score, w in scored if score >= FUZZY_WORD_CUTOFF]
+        return ([word] if exact else []) + close[: 4 if exact else 5]  # a typo's correction needs room next to the exact word
+
+    def _fuzzy(self, text: str, rank: str | None, limit: int) -> list[Rec]:
+        if not self.fuzzy:
+            raise ValueError("this taxonomy has no fuzzy-search index; save it with fuzzy=True")
+        words = re.findall(r"[^\W_]+", text)
+        groups = [(self._similar_words(w) if len(w) >= 3 else []) or [w] for w in words]
+        if not groups:
+            return []
+        t, rows = self.id, []
+        for joiner in (" AND ", " OR "):  # all words first; if that finds nothing, any of them
+            expression = joiner.join("(" + " OR ".join('"' + w.replace('"', '""') + '"' for w in group) + ")" for group in groups)
+            sql = (
+                "SELECT n.id, n.parent, n.rank, n.name, n.attrs, m.lc "
+                f"FROM (SELECT rowid FROM ft{t} WHERE ft{t} MATCH ?) f JOIN name m ON m.id = f.rowid "
+                "JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node WHERE 1 " + ("AND n.rank = ? " if rank else "") + "ORDER BY abs(length(m.lc) - ?) LIMIT ?"
+            )
+            rows = self._db.execute(sql, [expression, *([rank] if rank else []), len(text), FUZZY_CANDIDATES]).fetchall()
+            if rows or len(groups) == 1:
+                break
+        ordered = " ".join(sorted(words))
+        scored: dict[str, tuple[float, Rec]] = {}
+        for row in rows:
+            lc = row[5]
+            score = max(  # the same words in another order count as well
+                difflib.SequenceMatcher(None, text, lc).ratio(),
+                difflib.SequenceMatcher(None, ordered, " ".join(sorted(re.findall(r"[^\W_]+", lc)))).ratio(),
+            )
+            if score >= FUZZY_CUTOFF and score > scored.get(row[0], (0, None))[0]:
+                scored[row[0]] = (score, self._rec(row))
+        return [rec for _, rec in sorted(scored.values(), key=lambda s: -s[0])][:limit]
+
+    # -- export -------------------------------------------------------------
+
+    def rows(self) -> Rows:
+        def query(sql: str) -> Iterator[Any]:
+            yield from self._db.execute(sql, (self.id,))
+
+        return Rows(
+            (self._rec(r) for r in query("SELECT id, parent, rank, name, attrs FROM node WHERE taxonomy = ?")),
+            query("SELECT node, name, class FROM name WHERE taxonomy = ? AND class != 'name' ORDER BY id"),
+            query("SELECT old, new FROM alias WHERE taxonomy = ?"),
+            query("SELECT key, node FROM genome WHERE taxonomy = ?"),
+        )
+
+
+def _edits(word: str) -> list[str]:
+    """Every string one deletion, substitution, insertion or swap away from ``word``."""
+    splits = [(word[:i], word[i:]) for i in range(len(word) + 1)]
+    edits = {a + b[1:] for a, b in splits if b}
+    edits |= {a + c + b[1:] for a, b in splits if b for c in _LETTERS}
+    edits |= {a + c + b for a, b in splits for c in _LETTERS}
+    edits |= {a + b[1] + b[0] + b[2:] for a, b in splits if len(b) > 1}
+    edits.discard(word)
+    return sorted(edits)

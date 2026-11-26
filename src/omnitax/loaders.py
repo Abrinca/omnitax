@@ -17,6 +17,7 @@ import re
 import sys
 import tarfile
 import tempfile
+from contextlib import contextmanager
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from types import MappingProxyType
@@ -298,7 +299,8 @@ SPECS: dict[str, Spec] = {
 }
 
 
-def load(
+@contextmanager
+def source(
     kind: str,
     version: str | None = None,
     files: Sequence[str | Path] | None = None,
@@ -306,17 +308,9 @@ def load(
     cache_dir: str | Path | None = None,
     progress: Callable[[str, int, int | None], None] | None = None,
     **options: Any,
-) -> Taxonomy:
-    """Parse a taxonomy into memory.
-
-    ``kind``: ``ncbi``, ``gtdb``, ``silva``, ``greengenes``, ``ott`` or ``custom``.
-    ``version``: a release (default: the newest supported, see ``SPECS``).
-    ``files``: local files (or directories) instead of a download; ``version`` is then
-    only a label.  ``cache_dir``: keep downloads there and reuse them (delete a file to
-    refresh); without it downloads live in a temporary directory while parsing.
-    ``options``: ``ncbi``: ``assemblies=True`` (or ``(accession, taxid)`` pairs);
-    ``custom``: ``columns``, ``sep``, ``header``.
-    """
+) -> Iterator[tuple[Rows, str | None, list[str]]]:
+    """``(rows, version, sources)`` of a taxonomy; the rows are streams over files that live
+    (when downloaded without ``cache_dir``) until the block ends.  Arguments as in :func:`load`."""
     if kind not in SPECS:
         raise ValueError(f"unknown kind {kind!r}; choose from {', '.join(SPECS)}")
     spec = SPECS[kind]
@@ -333,5 +327,20 @@ def load(
         options["assemblies"] = ncbi_assemblies(cache_dir)
     with tempfile.TemporaryDirectory() as tmp:
         paths = [Path(f) for f in files] if files else _download_all(urls, cache_dir, progress, tmp)
-        rows = spec.parse(Files(paths), **options)
-        return Taxonomy.from_rows(rows, kind, version, urls or [str(p) for p in paths])
+        yield spec.parse(Files(paths), **options), version, urls or [str(p) for p in paths]
+
+
+def load(kind: str, version: str | None = None, files: Sequence[str | Path] | None = None, **options: Any) -> Taxonomy:
+    """Parse a taxonomy into memory.
+
+    ``kind``: ``ncbi``, ``gtdb``, ``silva``, ``greengenes``, ``ott`` or ``custom``.
+    ``version``: a release (default: the newest supported, see ``SPECS``).
+    ``files``: local files (or directories) instead of a download; ``version`` is then
+    only a label.  ``cache_dir=``: keep downloads there and reuse them (delete a file to
+    refresh); without it downloads live in a temporary directory while parsing.
+    ``progress=``: a callback ``(name, bytes done, total)`` for downloads.
+    ``options``: ``ncbi``: ``assemblies=True`` (or ``(accession, taxid)`` pairs);
+    ``custom``: ``columns``, ``sep``, ``header``.
+    """
+    with source(kind, version, files, **options) as (rows, version, sources):
+        return Taxonomy.from_rows(rows, kind, version, sources)

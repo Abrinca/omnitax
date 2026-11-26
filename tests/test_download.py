@@ -7,7 +7,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from omnitax import _download, taxdb
+import omnitax
+from omnitax import _download, loaders
 from omnitax._download import DownloadError, download_urls, remote_size
 
 
@@ -90,12 +91,14 @@ def test_a_wrong_size_or_a_missing_file_fails_on_every_mirror(http_server, tmp_p
     assert not (tmp_path / "a").exists() and not (tmp_path / "b").exists()
 
 
-def test_build_downloads_the_current_taxdump(http_server, tmp_path, monkeypatch) -> None:
-    url, _, _ = http_server
-    monkeypatch.setattr(taxdb, "TAXDUMP_URL", url)
-    out = tmp_path / "t.sqlite"
-    info = taxdb.build_taxdb(out, cache_dir=tmp_path / "cache")
-    assert info["taxa"] == 9 and info["source"] == url
-    assert [p.name for p in tmp_path.iterdir() if p.name != "cache"] == ["t.sqlite"]
-    assert list((tmp_path / "cache").iterdir()) == []  # the unpacked download is deleted
+def test_load_downloads_the_current_taxdump(http_server, tmp_path, monkeypatch) -> None:
+    url, _, requests = http_server
+    monkeypatch.setattr(loaders, "NCBI_TAXDUMP", url)
+    tax = omnitax.load("ncbi")
+    assert tax["562"].name == "Escherichia coli" and tax.sources == (url,)
+    cached = omnitax.load("ncbi", cache_dir=tmp_path / "cache")  # kept ...
+    assert [p.name for p in (tmp_path / "cache").iterdir()] == ["new_taxdump.tar.gz"]
+    before = len(requests)
+    assert omnitax.load("ncbi", cache_dir=tmp_path / "cache")["562"].name == cached["562"].name
+    assert len(requests) == before  # ... and reused
     assert _download.CHUNK_SIZE > 0

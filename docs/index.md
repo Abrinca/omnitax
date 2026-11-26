@@ -1,39 +1,36 @@
 # omnitax
 
-**Taxonomy as Python objects, from a file, a socket or a server.** Today that is the NCBI taxonomy:
-every taxon of NCBI's `new_taxdump` in one indexed SQLite file, with lineages, ranks, genetic codes,
-synonyms, merged taxids, exact and fuzzy name search, and taxid autocomplete.
+**Biological taxonomies as Python objects**: NCBI, GTDB, SILVA, Greengenes, the Open Tree of Life and
+your own, with the same questions answered the same way whether the taxonomy was just parsed into
+memory, sits in a SQLite file, or lives on a server.
 
 ```python
 import omnitax
 
-tax = omnitax.connect(db="taxdump.sqlite")
-tax.taxid(562).lineage()          # [<Taxon 1 root>, <Taxon 2 Bacteria>, ..., <Taxon 562 Escherichia coli>]
-tax.search("escherichia colli", fuzzy=True)[0].taxon
+tax = omnitax.open("taxonomies.sqlite", "ncbi")
+tax["562"].lineage(ranks=omnitax.STANDARD_RANKS)       # domain ... species, None where missing
+tax.consensus({"562": 6, "564": 4}, exclude=tax.uninformative)   # majority rule over taxids
+tax.translate("562", omnitax.open("taxonomies.sqlite", "gtdb:232"))   # NCBI -> GTDB, through genomes
 ```
 
-- **One file, no database server.** `omnitax build` makes a single SQLite file (about 1 GB, built in
-  about 30 s); a reader opens it read-only and picks up a replaced file without a restart.
-- **Four ways to connect, one API.** A file, a Unix socket, an HTTP(S) URL or the environment; code
-  written against one runs unchanged against the others.
-- **Light.** Importing `omnitax` needs only the standard library; `httpx` is loaded when a server is
-  used, `starlette` only by the server module.
-- **A small server.** `omnitax serve` answers [`/taxonomy/*`](reference/http-api.md) on a Unix socket
-  or TCP, with an optional per-client rate limit. The routes can be mounted into your own Starlette app.
+- **One algorithm layer, three storages.** Lineages, ranks, LCA, consensus, translation, subsets and
+  export are written once against a small batched store protocol: an in-memory store, a SQLite file
+  and a client of `omnitax serve` give the same answers.
+- **One file, many taxonomies.** `omnitax build -o taxonomies.sqlite ncbi gtdb:232 silva` fills one
+  file; a reader opens it in milliseconds, read-only and thread safe.
+- **Consensus and translation built in.** Majority-rule (`threshold`) or `top` consensus with
+  exclusion of uninformative subtrees; translation between taxonomies and between releases through
+  shared genomes.
+- **Light.** Importing `omnitax` needs only the standard library; `httpx` is loaded when something is
+  downloaded or a server is used, `starlette` only by the server module.
+- **A small server.** `omnitax serve` answers [batched requests](reference/http-api.md) on a Unix
+  socket or TCP, with an optional rate limit; its routes can be mounted into your own Starlette app.
 
-Start with [Install](install.md) and the [Quick start](quickstart.md).
+Start with [Install](install.md) and the [Quick start](quickstart.md); the [design](project/design.md)
+explains the layers.
 
 ## Where it comes from
 
-omnitax was extracted, with its behaviour, wire format and SQLite layout unchanged, from the NCBI
-taxonomy code of [sylphd](https://github.com/Abrinca/sylphd). It is inspired by
-[multitax](https://github.com/pirovc/multitax) (MIT), which gives a common interface to several
-taxonomies.
-
-## Roadmap
-
-- assembly accession → taxid tables
-- `specified_species`-aware lifting of a taxon to species level
-- filtering of uninformative subtrees
-- GTDB as a second backend
-- majority / `top_perc` consensus algorithms, with a leave-out benchmark
+omnitax started as the NCBI taxonomy code of [sylphd](https://github.com/Abrinca/sylphd) and grew
+into a general library. It is inspired by [multitax](https://github.com/pirovc/multitax) (MIT), whose
+source URLs and file formats it follows.

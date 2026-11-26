@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 
-from omnitax import cli
+from omnitax import api, cli
 from omnitax.client import Client, ClientError, connect, normalize_base_url
 
 
@@ -79,15 +79,16 @@ class TestPathPrefix:
     def test_prefix_is_kept_for_requests(self, recording_server) -> None:
         port, paths = recording_server
         with connect(url=f"http://127.0.0.1:{port}/omnitax") as client:
-            assert client.taxonomy("info") == {"path": "/omnitax/taxonomy/info"}
-        assert paths == ["/omnitax/taxonomy/info"]
+            assert client.get("taxonomies") == {"path": "/omnitax/taxonomies"}
+        assert paths == ["/omnitax/taxonomies"]
 
 
 class TestCliAddressPrecedence:
     @staticmethod
     def _client(*argv: str) -> Client:
         args = cli.build_parser().parse_args(["lookup", "562", *argv])
-        return cli._client_from_args(args)
+        kind, where = api.resolve_address(args.url or args.tcp, args.socket, args.db)
+        return api.client_for(kind, where, retries=args.retries)
 
     def test_env_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("OMNITAX_URL", "http://env.example:1234/prefix")
@@ -140,7 +141,7 @@ class TestRetries:
         ok = httpx.Response(200, json={"service": "omnitax"})
         sleeps: list[float] = []
         client, calls = self._client([busy, busy, ok], 2, sleeps, monkeypatch)
-        assert client.taxonomy("info") == {"service": "omnitax"}
+        assert client.get("taxonomies") == {"service": "omnitax"}
         assert len(calls) == 3
         assert sleeps == [3.0, 3.0]
 
@@ -149,7 +150,7 @@ class TestRetries:
         sleeps: list[float] = []
         client, calls = self._client([limited], 2, sleeps, monkeypatch)
         with pytest.raises(ClientError, match="slow down") as raised:
-            client.taxonomy("info")
+            client.get("taxonomies")
         assert raised.value.status_code == 429
         assert len(calls) == 3
         assert sleeps == [1.0, 2.0]  # exponential without a Retry-After
@@ -158,7 +159,7 @@ class TestRetries:
         huge = httpx.Response(503, json={"error": "busy"}, headers={"Retry-After": "9999"})
         sleeps: list[float] = []
         client, _ = self._client([huge, httpx.Response(200, json={})], 1, sleeps, monkeypatch)
-        client.taxonomy("info")
+        client.get("taxonomies")
         assert sleeps == [30.0]
 
     def test_default_does_not_retry(self, monkeypatch) -> None:
@@ -167,7 +168,7 @@ class TestRetries:
             [httpx.Response(503, json={"error": "busy"})], 0, sleeps, monkeypatch
         )
         with pytest.raises(ClientError):
-            client.taxonomy("info")
+            client.get("taxonomies")
         assert len(calls) == 1 and sleeps == []
 
     def test_other_errors_are_not_retried(self, monkeypatch) -> None:
@@ -176,15 +177,13 @@ class TestRetries:
             [httpx.Response(400, json={"error": "bad"})], 3, sleeps, monkeypatch
         )
         with pytest.raises(ClientError):
-            client.taxonomy("info")
+            client.get("taxonomies")
         assert len(calls) == 1 and sleeps == []
 
     def test_cli_flag(self) -> None:
-        args = cli.build_parser().parse_args(["lookup", "562", "--retries", "4"])
-        with cli._client_from_args(args) as client:
+        with TestCliAddressPrecedence._client("--retries", "4") as client:
             assert client.retries == 4
-        args = cli.build_parser().parse_args(["lookup", "562"])
-        with cli._client_from_args(args) as client:
+        with TestCliAddressPrecedence._client() as client:
             assert client.retries == 0
 
 
@@ -219,9 +218,9 @@ class TestTokenVerdict:
         )
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            client.taxonomy("info")
-            client.taxonomy("info")
-            client.taxonomy("info")
+            client.get("taxonomies")
+            client.get("taxonomies")
+            client.get("taxonomies")
         assert [w.category for w in caught] == [TokenWarning]
         assert "does not accept this access token" in str(caught[0].message)
         assert client.token_valid is False
@@ -237,14 +236,14 @@ class TestTokenVerdict:
         )
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            client.taxonomy("info")
+            client.get("taxonomies")
             assert client.token_valid is True and not caught
-            client.taxonomy("info")
+            client.get("taxonomies")
         assert len(caught) == 1
 
     def test_no_header_means_nothing_is_known(self) -> None:
         client = self._client([httpx.Response(200, json={})])
-        client.taxonomy("info")
+        client.get("taxonomies")
         assert client.token_valid is None
 
     def test_a_401_names_the_token_requirement(self) -> None:
@@ -252,5 +251,5 @@ class TestTokenVerdict:
             [httpx.Response(401, json={"error": "this server requires an access token: send ..."})]
         )
         with pytest.raises(ClientError, match="requires an access token") as raised:
-            client.taxonomy("info")
+            client.get("taxonomies")
         assert raised.value.status_code == 401

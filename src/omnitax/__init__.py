@@ -1,24 +1,25 @@
-"""omnitax: a taxonomy library with a small server, a file format and a command line.
+"""omnitax: biological taxonomies (NCBI, GTDB, SILVA, Greengenes, Open Tree, custom) as Python
+objects, parsed into memory, read from a SQLite file or from a server.
 
 ::
 
     import omnitax
 
-    tax = omnitax.connect(db="taxdump.sqlite")      # a file (see `omnitax build`)
-    tax.taxid(562).lineage()
+    tax = omnitax.load("gtdb", "232")                    # parse into memory
+    tax = omnitax.open("taxonomy.sqlite", "ncbi")        # a file (see `omnitax build`)
+    tax = omnitax.connect(url="https://...", taxonomy="ncbi")   # a server
+    tax["562"].lineage()
+    tax.consensus({"562": 6, "564": 4})
 
-Importing this package needs only the standard library; ``httpx`` is imported when a
-server is used and ``starlette`` only by :mod:`omnitax.server`.
+Importing this package needs only the standard library; ``httpx`` is imported when something is
+downloaded or a server is used, ``starlette`` only by :mod:`omnitax.server`.
 """
 
 from . import loaders
-from .core import STANDARD_RANKS
+from .api import connect, open, taxonomies
+from .core import STANDARD_RANKS, Taxon, Taxonomy
 from .loaders import load
-from .taxonomy import Match, Taxon, TaxonNotFound, Taxonomy
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
-#: ``omnitax.connect(...)`` is :meth:`Taxonomy.connect`.
-connect = Taxonomy.connect
-
-__all__ = ["Match", "STANDARD_RANKS", "Taxon", "TaxonNotFound", "Taxonomy", "__version__", "connect", "load"]
+__all__ = ["STANDARD_RANKS", "Taxon", "Taxonomy", "__version__", "connect", "load", "loaders", "open", "taxonomies"]

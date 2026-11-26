@@ -1,4 +1,4 @@
-"""HTTP transport to a running ``omnitax serve``: what :class:`omnitax.Taxonomy` needs.
+"""HTTP transport to a running ``omnitax serve``: what :class:`omnitax.remote.RemoteStore` needs.
 
 Connects to a Unix socket or to an ``http://`` / ``https://`` base URL (with or
 without a path prefix), sends the access token, retries 429/503 and talks JSON.
@@ -12,7 +12,7 @@ import json
 import os
 import time
 import warnings
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, Self
 from urllib.parse import urlsplit, urlunsplit
@@ -161,15 +161,29 @@ class Client:
             return f"cannot talk to omnitax on {self.socket_path}: {error}"
         return f"cannot talk to omnitax at {self.base_url}: {error}"
 
-    # -- endpoints --------------------------------------------------------
-    def taxonomy(self, operation: str, payload: Mapping[str, Any] | None = None) -> Any:
-        """Call a ``/taxonomy/<operation>`` endpoint: ``info`` is a GET, the rest POST JSON.
+    # -- calls ------------------------------------------------------------
+    def get(self, path: str) -> Any:
+        return self._request("GET", path).json()
 
-        See :class:`omnitax.Taxonomy` for the friendly interface.
-        """
-        if operation == "info":
-            return self._request("GET", "taxonomy/info").json()
-        return self._request("POST", f"taxonomy/{operation}", json=dict(payload or {})).json()
+    def post(self, path: str, payload: Mapping[str, Any]) -> Any:
+        return self._request("POST", path, json=dict(payload)).json()
+
+    def lines(self, path: str) -> Iterator[Any]:
+        """The JSON records of a newline-delimited stream, as they arrive."""
+        request = self._client.build_request("GET", path)
+        response = self._client.send(request, stream=True)
+        try:
+            if response.status_code >= 400:
+                response.read()
+                self._note_token(response)
+                raise ClientError(_error_message(response), response.status_code)
+            for line in response.iter_lines():
+                if line:
+                    yield json.loads(line)
+        except httpx.HTTPError as error:
+            raise ClientError(self._connection_message(error)) from error
+        finally:
+            response.close()
 
     def close(self) -> None:
         self._client.close()

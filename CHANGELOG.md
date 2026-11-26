@@ -6,6 +6,30 @@ All notable changes to `omnitax` are documented here. The format follows
 
 ## [Unreleased]
 
+### 0.2.0
+
+A general taxonomy library; the NCBI-only 0.1.0 API (`TaxDb`, `Taxonomy.taxid`, `/taxonomy/*`, the
+schema 1 file) is replaced and files must be rebuilt.
+
+#### Added
+
+- `Taxonomy` and `Taxon` over any taxonomy: lineage with rank slots, `at`, `closest(formal=)`, LCA,
+  `consensus` (majority `threshold` or `top`, `exclude`, lifting to ranks), `translate` through
+  genomes, `subset`, `prune`, `add`, `remove`, `with_genomes`, `stats`, `write`, `names`.
+- Loaders for NCBI, GTDB (80 to 232), SILVA, Greengenes, Open Tree and custom tables
+  (`omnitax.load`), with optional assembly and GTDB links as genomes.
+- One SQLite file for any number of taxonomies (`Taxonomy.save`, `omnitax.open`,
+  `omnitax.taxonomies`), with the fuzzy-search index per taxonomy.
+- `omnitax serve` serves every taxonomy of a file with batched endpoints; `RemoteStore` and
+  `omnitax.connect(url=|socket=|db=, taxonomy=)` use it.
+- Commands `list`, `lookup`, `lineage`, `search`, `translate`; `build` takes specs
+  (`ncbi+assemblies`, `gtdb:232`, ...).
+
+#### Removed
+
+- `omnitax.taxdb`, `omnitax.taxonomy`, `Match`, `TaxonNotFound`, the `/taxonomy/*` endpoints, taxid
+  autocomplete, genetic code tables.
+
 ### 0.1.0
 
 First release: the NCBI taxonomy code of [sylphd](https://github.com/Abrinca/sylphd) (0.8.0),

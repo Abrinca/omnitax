@@ -1,61 +1,80 @@
 # HTTP API
 
-The server speaks HTTP, on a Unix socket by default, or on TCP with `--tcp`. All responses are JSON,
-and errors are objects `{"error": "..."}` with a 4xx or 5xx status. With `curl` over a Unix socket:
+`omnitax serve` speaks HTTP, on a Unix socket by default or on TCP with `--tcp`. All responses are
+JSON (the `rows` endpoints stream NDJSON), and errors are objects `{"error": "..."}` with a 4xx or
+5xx status. The endpoints are the batched primitives of the store protocol (see the
+[design](../project/design.md#store-protocol-and-rows)): a client needs one request per batch, never
+one per node. [`omnitax.connect`](../guides/python-api.md#connecting) wraps them.
 
 ```bash
-curl --unix-socket "$XDG_RUNTIME_DIR/omnitax.sock" http://localhost/taxonomy/info
+curl --unix-socket "$XDG_RUNTIME_DIR/omnitax.sock" http://localhost/taxonomies
+curl --unix-socket "$XDG_RUNTIME_DIR/omnitax.sock" http://localhost/ncbi/nodes -d '{"ids": ["562"]}'
 ```
 
-| Endpoint | Method | Purpose |
-|---|---|---|
-| `/` | GET | service name, version and the endpoints |
-| `/health` | GET | liveness: status, version, uptime |
-| `/taxonomy/*` | GET, POST | the taxonomy, below |
+`{taxonomy}` in a path is `kind:version` (`gtdb:232`; a colon is fine in a URL path) or a bare
+`kind`, which is its newest version. A taxonomy the file does not have is a `404`.
 
-## `/taxonomy/*` { #taxonomy }
+| Endpoint | Purpose |
+|---|---|
+| `GET /` | service name, version and the endpoints |
+| `GET /health` | liveness: status, version, uptime |
+| `GET /taxonomies` | the taxonomies served, and the server's batch limit |
+| `POST /{taxonomy}/nodes` | nodes by id |
+| `POST /{taxonomy}/ancestors` | lineages |
+| `POST /{taxonomy}/children` | children |
+| `POST /{taxonomy}/names` | names and synonyms |
+| `POST /{taxonomy}/search` | exact, prefix and fuzzy name search |
+| `POST /{taxonomy}/genomes` | the node of genomes, by accession key |
+| `POST /{taxonomy}/genomes_under` | the genomes at and below a node |
+| `GET /{taxonomy}/rows/{part}` | a whole taxonomy as NDJSON |
 
-The calls are index lookups. They are covered by [`--rate-limit`](../commands/serve.md#rate-limit).
-Bodies are JSON (at most 1 MiB), at most 1000 taxids or names per request. A merged taxid answers
-with its replacement (`merged_from`); an unknown or deleted one answers `null`. The
-[Python objects](../guides/python-api.md) wrap these calls.
+Bodies are JSON objects of at most 1 MiB. Ids are strings (an integer is accepted and read as its
+string); lists hold at most `max_batch` (1000) entries.
+
+## Taxonomies
+
+`GET /taxonomies` answers `{"max_batch": 1000, "taxonomies": [entry, ...]}`; an entry has `id`,
+`label` (`kind:version`), `kind`, `version`, `sources`, `built`, `fuzzy`, `nodes`, `names`,
+`aliases`, `genomes`.
+
+## Records
+
+A node travels as `[id, parent, rank, name, attrs]`: `parent` is `null` for a root, `attrs` an
+object (taxonomy specific: for NCBI `division`, `genetic_code`, `specified_species`, ...) or `null`.
+Unknown ids are left out of every answer; an id that was merged or renamed answers with the current
+node, under the id you asked for.
 
 | Endpoint | Request | Answer |
 |---|---|---|
-| `GET /taxonomy/info` | | `source`, `source_date`, `taxa`, `names`, `fuzzy`, `divisions`, `genetic_codes` |
-| `POST /taxonomy/nodes` | `{"taxids": [562, ...]}` | `{"nodes": [record or null, ...]}` in order |
-| `POST /taxonomy/lineage` | `{"taxids": [...]}` | `{"lineages": [[{taxid, name, rank}, ...root first] or null]}` |
-| `POST /taxonomy/names` | `{"taxids": [...]}` | `{"names": [[{name, name_class, unique_name}, ...] or null]}` |
-| `POST /taxonomy/children` | `{"taxid": 561, "descendants": false, "rank": null, "limit": 100000}` | `{"taxid", "taxa": [{taxid, name, rank, parent}] or null, "truncated"}` |
-| `POST /taxonomy/lookup` | `{"names": ["E. coli", ...]}` | `{"results": [{"query", "matches": [{taxid, name, name_class, scientific_name, rank}]}]}` |
-| `POST /taxonomy/search` | `{"query": "escherichia c", "fuzzy": false, "rank": null, "limit": 20}` | `{"hits": [{taxid, name, name_class, scientific_name, rank, score}]}`; `limit` at most 100 |
+| `nodes` | `{"ids": [...]}` | `{"nodes": {id: record}}` |
+| `ancestors` | `{"ids": [...]}` | `{"lineages": {id: [id, ...root first]}, "nodes": {id: record}}`: every node once, since lineages share most of theirs |
+| `children` | `{"ids": [...]}` | `{"children": {id: [record]}}`; ids without children are left out |
+| `names` | `{"ids": [...]}` | `{"names": {id: [[name, class], ...]}}`; the node's own name first, class `"name"` |
+| `search` | `{"text": "escherichia c", "rank": null, "fuzzy": false, "limit": 10}` | `{"hits": [record]}`: names equal to the text (any case), then starting with it, then (`fuzzy`) similar ones; one hit per node; `limit` at most 100. Fuzzy search on a taxonomy saved without its index is a `400` |
+| `genomes` | `{"keys": [...]}` | `{"genomes": {key: node id}}`; a key is the accession's number (`GCF_000005845.2` is `000005845`) |
+| `genomes_under` | `{"id": "561"}` | `{"keys": [...], "truncated": false}`; at most 500 000 keys, more is `truncated` |
 
-`/taxonomy/search` is the autocomplete. A `query` of letters completes names (`name` is the matched name,
-`name_class` its class, `scientific_name` the taxon's own name, `score` 1.0 for an exact match;
-`fuzzy` tolerates typos). A `query` of **digits only** completes the taxid instead: the exact
-taxid first, then those that start with the digits, shorter ids first (`"56"` gives 56, 561, 562,
-563, ...), with `name_class` `"taxid"` and `fuzzy` ignored. An old taxid that was merged answers
-with its replacement (`name_class` `"merged taxid"`, `name` the id you typed). Each hit is one taxon;
-fetch the full record with `/taxonomy/nodes`.
+## Export
 
-A node record has `taxid`, `parent`, `rank`, `name`, `unique_name`, `embl_code`, `division_id`,
-`genetic_code_id`, `mito_genetic_code_id`, `plastid_genetic_code_id`,
-`hydrogenosome_genetic_code_id`, `hidden`, `hidden_subtree_root`, `specified_species`, `comments`
-(and `merged_from` when it was merged).
+`GET /{taxonomy}/rows/nodes`, `names`, `aliases` or `genomes` stream one JSON value per line: node
+records, `[node, name, class]`, `[old id, new id or null]` and `[key, node]`. They are what
+`Taxonomy.subset`, `prune`, `add`, `stats`, `write` and `save` need when the taxonomy is remote.
+`--no-export` answers `403`.
 
 ## Errors
 
 | Status | When |
 |---|---|
-| `400` | bad input: a body that is not a JSON object, a missing or malformed field, an empty or oversized list, a name over 200 characters, a `limit` that is not a positive integer |
-| `404` | an unknown path |
+| `400` | bad input: a body that is not a JSON object, a missing or malformed field, an empty or oversized list, an id over 200 characters, a `limit` that is not a positive integer, fuzzy search without an index |
+| `403` | `rows` with `--no-export` |
+| `404` | an unknown path or taxonomy |
 | `405` | the wrong method |
 | `413` | a body over 1 MiB |
 | `429` | rate limited (`--rate-limit`); with `Retry-After` in seconds; a valid token skips it |
-| `503` | the taxonomy file is missing, unreadable or of another layout |
 
 ## Access tokens
 
 A request may carry `Authorization: Bearer <token>`. A token from the server's
 `--privileged-token-file` skips the rate limit; anything else is treated as no token. The response
-to a request that carried a token has `X-Token-Valid: true` or `false`.
+to a request that carries a token has `X-Token-Valid: true` or `false`, so a client can warn about a
+mistyped or rotated token (the Python client does).

@@ -1,4 +1,6 @@
-"""Taxonomy and Taxon on small trees: lineage, consensus, translation, copies, export."""
+"""Taxonomy and Taxon on small trees: lineage, consensus, translation, copies, export.
+
+Every test runs on the three backends (memory, SQLite file, server) and must give the same answers."""
 
 from __future__ import annotations
 
@@ -13,26 +15,23 @@ DATA = Path(__file__).parent / "data"
 
 
 @pytest.fixture(scope="module")
-def ncbi():
-    return omnitax.load("ncbi", files=[DATA / "ncbi"])
+def ncbi(backend):
+    return backend("ncbi:current")
 
 
 @pytest.fixture(scope="module")
-def gtdb():
-    files = [DATA / "gtdb" / n for n in ("bac120_taxonomy_r232.tsv", "ar53_taxonomy_r232.tsv")]
-    return omnitax.load("gtdb", "232", files=files)
+def ncbi_linked(backend):
+    return backend("ncbi:linked")
 
 
 @pytest.fixture(scope="module")
-def ncbi_linked(ncbi):
-    links = omnitax.loaders.gtdb_links("232", files=[DATA / "gtdb" / f"{k}_metadata_r232.tsv" for k in ("bac120", "ar53")])
-    return ncbi.with_genomes(links)
+def gtdb(backend):
+    return backend("gtdb:232")
 
 
 @pytest.fixture(scope="module")
-def tree():
-    """root > A (a1, a2), B (b1), U (unclassified)"""
-    return omnitax.load("custom", files=[DATA / "custom.tsv"])
+def tree(backend):
+    return backend("custom:t")
 
 
 # -- taxa ---------------------------------------------------------------------
@@ -66,6 +65,12 @@ def test_closest_and_formal(ncbi) -> None:
     assert informal.closest(["class"]) is None
 
 
+def test_names(ncbi, tree) -> None:
+    assert ncbi[562].names == [("Escherichia coli", "name"), ("E. coli", "common name"), ("Bacterium coli", "synonym")]
+    assert ncbi["12"].names[0] == ("Escherichia coli", "name") and ncbi[2].names[1] == ("eubacteria", "genbank common name")
+    assert tree["a1"].names == [("Alpha one", "name")]
+
+
 def test_tree_walks(ncbi) -> None:
     assert ncbi[561].parent.id == "2" and ncbi[1].parent is None
     assert {t.id for t in ncbi[561].children} == {"562", "564", "999"}
@@ -81,6 +86,20 @@ def test_search(ncbi) -> None:
     assert [t.id for t in ncbi.search("escherichia", limit=2)] == ["561", "562"]
     assert ncbi.search("escherichia colli") == []
     assert [t.id for t in ncbi.search("escherichia colli", fuzzy=True)][:1] == ["562"]
+
+
+def test_search_ranks_exact_then_prefix_and_dedupes(ncbi) -> None:
+    assert [t.id for t in ncbi.search("Escherichia coli", limit=3)] == ["562", "83333"]  # exact first, then names that start with it
+    assert [t.id for t in ncbi.search("escherichia coli")].count("562") == 1  # one hit per taxon
+    assert [t.id for t in ncbi.search("bacterium coli")] == ["562"]  # a synonym finds the node
+    assert [t.id for t in ncbi.search("e", rank="species")] == ["562", "564", "999"]
+    assert ncbi.search("") != [] and ncbi.search("zzz") == []
+
+
+def test_fuzzy_search_tolerates_typos(ncbi) -> None:
+    assert ncbi.search("escherichia colli", fuzzy=True)[0].id == "562"
+    assert ncbi.search("homo sapeins", fuzzy=True)[0].id == "9606"
+    assert [t.id for t in ncbi.search("escherichia colli", fuzzy=True, rank="species")][:1] == ["562"]
 
 
 def test_uninformative(ncbi, gtdb) -> None:
@@ -171,6 +190,8 @@ def test_unversioned_and_versioned_accessions(ncbi_linked, gtdb) -> None:
     assert ncbi_linked.genome("GCA_000005845.1").id == "83333"
     assert ncbi_linked.genome("RS_GCF_000005845.2") == ncbi_linked.genome("000005845")
     assert ncbi_linked.genome("GCF_999") is None
+    assert ncbi_linked.genome("GCA_000000005.1").id == "562"  # its taxid 12 was merged into 562
+    assert ncbi_linked.genome("GCA_000000006") is None  # no taxid
 
 
 # -- copies -------------------------------------------------------------------

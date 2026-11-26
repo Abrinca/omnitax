@@ -19,7 +19,7 @@ nav = [
   ] },
   { "Commands" = [
     { "build" = "commands/build.md" },
-    { "lookup" = "commands/lookup.md" },
+    { "query" = "commands/query.md" },
     { "serve" = "commands/serve.md" },
   ] },
   { "Reference" = [

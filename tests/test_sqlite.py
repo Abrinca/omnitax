@@ -1,0 +1,121 @@
+"""The SQLite file: several taxonomies in one, replacing, failed writes, layouts, threads."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from pathlib import Path
+
+import pytest
+
+import omnitax
+from omnitax import Taxonomy
+from conftest import DATA, gtdb_links, load_gtdb
+
+
+def test_save_and_open_several_taxonomies(ncbi_file: Path) -> None:
+    labels = [e["label"] for e in omnitax.taxonomies(ncbi_file)]
+    assert labels == ["custom:t", "gtdb:232", "ncbi:current", "ncbi:linked"]
+    entry = next(e for e in omnitax.taxonomies(ncbi_file) if e["label"] == "ncbi:current")
+    assert entry["nodes"] == 13 and entry["aliases"] == 2 and entry["fuzzy"] is True
+    assert omnitax.open(ncbi_file, "gtdb")["g__Escherichia"].name == "Escherichia"  # a bare kind
+    assert omnitax.open(ncbi_file, "ncbi:current").version == "current"
+    assert omnitax.open(ncbi_file, "ncbi").version == "linked"  # no numbers to compare: the one added last
+
+
+def test_bare_kind_picks_the_newest_version(tmp_path: Path) -> None:
+    path = tmp_path / "t.sqlite"
+    for version in ("214.1", "220", "95"):
+        Taxonomy.from_rows(omnitax.load("custom", files=[DATA / "custom.tsv"]).store.rows(), "gtdb", version).save(path)
+    assert omnitax.open(path, "gtdb").version == "220"
+    with pytest.raises(KeyError, match="several taxonomies"):
+        omnitax.open(path)
+    with pytest.raises(KeyError, match="no taxonomy 'silva'"):
+        omnitax.open(path, "silva")
+
+
+def test_saving_again_replaces_that_taxonomy_only(tmp_path: Path) -> None:
+    path = tmp_path / "t.sqlite"
+    custom = omnitax.load("custom", "t", files=[DATA / "custom.tsv"])
+    custom.save(path)
+    load_gtdb().save(path)
+    custom.add("new", "A").save(path)
+    assert [e["label"] for e in omnitax.taxonomies(path)] == ["custom:t", "gtdb:232"]
+    assert "new" in omnitax.open(path, "custom:t") and "s__Escherichia coli" in omnitax.open(path, "gtdb:232")
+    with sqlite3.connect(path) as db:  # nothing of the old copy is left behind
+        assert db.execute("SELECT count(*) FROM node WHERE taxonomy NOT IN (SELECT id FROM taxonomy)").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM name WHERE taxonomy NOT IN (SELECT id FROM taxonomy)").fetchone()[0] == 0
+
+
+def test_a_failed_write_leaves_the_file_as_it_was(tmp_path: Path) -> None:
+    path = tmp_path / "t.sqlite"
+    custom = omnitax.load("custom", "t", files=[DATA / "custom.tsv"])
+    custom.save(path)
+
+    def broken():
+        yield from custom.store.rows().nodes
+        raise RuntimeError("the source broke")
+
+    rows = lambda: custom.store.rows()._replace(nodes=broken())  # noqa: E731
+    from omnitax.dbwrite import write_taxonomy
+
+    with pytest.raises(RuntimeError, match="broke"):
+        write_taxonomy(path, rows(), "custom", "t")  # replacing
+    assert len(omnitax.open(path, "custom:t").stats()["ranks"]) == 3 and omnitax.open(path, "custom:t")["a1"].name == "Alpha one"
+    with pytest.raises(RuntimeError, match="broke"):
+        write_taxonomy(path, rows(), "custom", "other")  # adding
+    assert [e["label"] for e in omnitax.taxonomies(path)] == ["custom:t"]
+    fresh = tmp_path / "fresh.sqlite"
+    with pytest.raises(RuntimeError, match="broke"):
+        write_taxonomy(fresh, rows(), "custom", "t")  # a new file leaves nothing
+    assert list(tmp_path.glob("fresh*")) == []
+
+
+def test_other_files_are_refused(tmp_path: Path) -> None:
+    junk = tmp_path / "junk.sqlite"
+    junk.write_bytes(b"not a database at all")
+    old = tmp_path / "old.sqlite"
+    with sqlite3.connect(old) as db:
+        db.execute("CREATE TABLE info (key TEXT, value TEXT)")
+    for path in (junk, old):
+        with pytest.raises(ValueError, match="not an omnitax file"):
+            omnitax.open(path)
+    with pytest.raises(ValueError, match="not an omnitax file"):
+        omnitax.load("custom", files=[DATA / "custom.tsv"]).save(old)
+    with pytest.raises(FileNotFoundError, match="not found"):
+        omnitax.open(tmp_path / "missing.sqlite")
+
+
+def test_no_fuzzy_index(tmp_path: Path) -> None:
+    path = tmp_path / "t.sqlite"
+    omnitax.load("ncbi", files=[DATA / "ncbi"]).save(path, fuzzy=False)
+    tax = omnitax.open(path)
+    assert tax.search("escherichia")[0].id == "561"
+    with pytest.raises(ValueError, match="no fuzzy-search index"):
+        tax.search("escherichia colli", fuzzy=True)
+
+
+def test_reads_are_thread_safe_and_see_a_replaced_file(tmp_path: Path) -> None:
+    path = tmp_path / "t.sqlite"
+    omnitax.load("ncbi", files=[DATA / "ncbi"]).save(path)
+    tax = omnitax.open(path)
+    answers: list[str] = []
+    threads = [threading.Thread(target=lambda: answers.append(tax["562"].lineage()[-1].name)) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert answers == ["Escherichia coli"] * 8
+    assert tax.get("my") is None
+    tax.add("my", 1).save(tmp_path / "other.sqlite")  # replace the file by renaming another over it
+    (tmp_path / "other.sqlite").replace(path)
+    assert omnitax.open(path).get("my") is not None
+
+
+def test_genomes_resolve_merged_and_drop_unknown_taxids(tmp_path: Path) -> None:
+    path = tmp_path / "t.sqlite"
+    ncbi = omnitax.load("ncbi", files=[DATA / "ncbi"], assemblies=[("GCF_1.1", "12"), ("GCF_2.1", "777"), ("GCF_3.1", "nope"), ("GCF_4.1", "562")])
+    ncbi.save(path)
+    saved = omnitax.open(path)
+    assert [saved.genome(f"GCF_{i}").id if saved.genome(f"GCF_{i}") else None for i in (1, 2, 3, 4)] == ["562", None, None, "562"]
+    assert omnitax.taxonomies(path)[0]["genomes"] == 2 and gtdb_links()

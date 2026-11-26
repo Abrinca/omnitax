@@ -1,74 +1,63 @@
 # Database
 
-`omnitax build` writes one SQLite file. Its layout is versioned: `info.schema` is `1`, and
-`TaxDb` refuses a file of another version with a message to rebuild it. The file is opened
-read-only (`mode=ro`, `query_only`), one connection per thread, and a file that was replaced by a
-new build (another inode or mtime) is reopened on the next call.
+`omnitax build` and `Taxonomy.save` write one SQLite file that holds any number of taxonomies, each
+addressed as `kind:version`. The layout is versioned (`PRAGMA user_version` is `2`); a file of
+another layout, or any other SQLite file, is refused with a message. Files are opened read-only
+(`mode=ro`, `query_only`), one connection per thread, and a file replaced by renaming another over it
+is reopened on the next call.
 
 ## Tables
 
+Every table is keyed by `taxonomy`, the row id in `taxonomy`.
+
 ```sql
-CREATE TABLE node (
-    taxid INTEGER PRIMARY KEY,
-    parent INTEGER NOT NULL,            -- the root is its own parent
-    rank TEXT NOT NULL,
-    name TEXT,                          -- the scientific name
-    unique_name TEXT,                   -- "Bacteria <bacteria>" where NCBI makes it unique
-    embl_code TEXT,
-    division_id INTEGER,
-    genetic_code_id INTEGER,
-    mito_genetic_code_id INTEGER,
-    plastid_genetic_code_id INTEGER,
-    hydrogenosome_genetic_code_id INTEGER,
-    genbank_hidden INTEGER,
-    hidden_subtree_root INTEGER,
-    specified_species INTEGER,
-    comments TEXT
-);
-CREATE TABLE name_class (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
-CREATE TABLE name (
-    id INTEGER PRIMARY KEY,
-    taxid INTEGER NOT NULL,
-    name TEXT NOT NULL,
-    name_lc TEXT NOT NULL,              -- casefolded, for exact and prefix lookups
-    class_id INTEGER NOT NULL
-);
-CREATE TABLE unique_name (
-    name_lc TEXT NOT NULL,
-    taxid INTEGER NOT NULL,
-    unique_name TEXT NOT NULL,
-    name_id INTEGER NOT NULL
-);
-CREATE TABLE merged (old INTEGER PRIMARY KEY, new INTEGER NOT NULL) WITHOUT ROWID;
-CREATE TABLE deleted (taxid INTEGER PRIMARY KEY) WITHOUT ROWID;
-CREATE TABLE division (id INTEGER PRIMARY KEY, code TEXT, name TEXT);
-CREATE TABLE genetic_code (
-    id INTEGER PRIMARY KEY,
-    abbreviation TEXT,
-    name TEXT,
-    amino_acids TEXT,
-    starts TEXT
-);
-CREATE TABLE info (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE taxonomy (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,   -- ids are never reused
+    kind TEXT NOT NULL, version TEXT NOT NULL,  -- UNIQUE (kind, version)
+    sources TEXT NOT NULL,                  -- JSON list of URLs or paths
+    built TEXT NOT NULL, fuzzy INTEGER NOT NULL,
+    nodes INTEGER, names INTEGER, aliases INTEGER, genomes INTEGER);
+CREATE TABLE attrs (taxonomy INTEGER, id INTEGER, json TEXT,       -- one row per distinct attribute set
+    PRIMARY KEY (taxonomy, id)) WITHOUT ROWID;
+CREATE TABLE node (taxonomy INTEGER, id TEXT, parent TEXT,         -- parent is NULL for a root
+    rank TEXT NOT NULL, name TEXT NOT NULL,
+    attrs INTEGER,                                                  -- attrs.id, NULL when there are none
+    PRIMARY KEY (taxonomy, id)) WITHOUT ROWID;
+CREATE TABLE name (id INTEGER PRIMARY KEY, taxonomy INTEGER, node TEXT,
+    name TEXT, class TEXT, lc TEXT);                                -- lc: lower case, for exact and prefix search
+CREATE TABLE alias (taxonomy INTEGER, old TEXT, new TEXT,           -- new is NULL for a deleted id
+    PRIMARY KEY (taxonomy, old)) WITHOUT ROWID;
+CREATE TABLE genome (taxonomy INTEGER, key TEXT, node TEXT,         -- key: the accession's number
+    PRIMARY KEY (taxonomy, key)) WITHOUT ROWID;
+CREATE INDEX node_by_parent ON node (taxonomy, parent);
+CREATE INDEX name_by_lc ON name (taxonomy, lc);
+CREATE INDEX name_by_node ON name (taxonomy, node);
+CREATE INDEX genome_by_node ON genome (taxonomy, node);
 ```
 
-Indexes: `node(parent)`, `name(taxid)`, `name(name_lc)`, `unique_name(name_lc)`.
+- `name` holds **every** name of a node, its own first (class `name`), then synonyms, common
+  names and the like, so one index serves exact, prefix and synonym search. Attributes live in
+  `attrs` once per distinct set: NCBI has thousands of sets for three million nodes, and a reader
+  loads them in one query.
+- `alias` maps merged ids to their replacement and deleted ids to `NULL`. Genomes whose node was
+  merged are moved on saving; genomes of unknown or deleted nodes are dropped.
+- A genome key is the digits of `GCF_000005845.2` / `GCA_000005845.1` (`RS_`, `GB_` prefixes, the
+  version and the database are ignored), so one genome has one key across taxonomies.
 
 ## Fuzzy-search index
 
-Unless built with `--no-fuzzy`, the file also holds the tables behind fuzzy search: `name_words`
-(an FTS5 index of the names of the searchable classes: scientific name, synonym, genbank synonym,
-equivalent name, common name, genbank common name, blast name), `name_vocab`, `word` (the
-vocabulary: words of three letters or more that are not only digits) and `word_trigram` (an FTS5
-trigram index of those words). `info.fuzzy` says whether they exist.
+With `fuzzy` (the default) each taxonomy also gets three tables named after its id `N`: `ftN` (an
+FTS5 index of the words of all names except authorities and the like), `fwN` (the vocabulary of
+those words) and `fgN` (a trigram index of the vocabulary). A fuzzy query corrects each of its words
+against the vocabulary (shared trigrams, then edit distance), finds the names that contain the
+corrected words and ranks them by similarity to the whole query. `Taxonomy.save(path, fuzzy=False)`
+leaves them out.
 
-## `info`
+## Writing
 
-`info` holds `schema`, `source` (the taxdump URL, or the file name of a local one), `source_date`
-(the taxdump's modification date), `built_at`, `fuzzy`, and the counts `taxa`, `names`, `merged`
-and `deleted`. `TaxDb.info()` returns these, with the `division` and `genetic_code` tables added as
-`divisions` and `genetic_codes`.
-
-## What is not kept
-
-NCBI's `inherited` flags (the values are already filled in), citations, hosts and type material.
+`write_taxonomy` (behind `Taxonomy.save` and `omnitax build`) adds a taxonomy in **one transaction**:
+a taxonomy of the same `kind:version` is deleted in the same transaction, so a failure leaves the
+file as it was, and readers see the old or the new taxonomy, never half of one. A file that does
+not exist yet is written next to its path (`.part`, without a journal, much faster) and renamed into
+place, so a failed first build leaves nothing. Replacing frees pages but does not shrink the file;
+run `sqlite3 FILE VACUUM` to reclaim them.

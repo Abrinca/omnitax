@@ -1,8 +1,17 @@
 # Python API
 
-This page has two parts: the **new taxonomy API** (any kind of taxonomy, in memory), and, further
-down, the [file and server API](#file-and-server-api-ncbi-only) of the current NCBI-only release, which
-phase B of the [design](../project/design.md) replaces.
+A taxonomy is a `Taxonomy` whatever its kind (NCBI, GTDB, SILVA, Greengenes, Open Tree, your own) and
+wherever it lives: parsed into memory, in a SQLite file, or on a server. The same code runs on all
+three and gets the same answers.
+
+```python
+import omnitax
+
+tax = omnitax.load("gtdb", "232")                            # parse into memory
+tax = omnitax.open("taxonomies.sqlite", "ncbi")              # a file
+tax = omnitax.connect(url="https://...", taxonomy="ncbi")    # a server
+tax.save("taxonomies.sqlite")                                # memory -> file
+```
 
 ## Loading taxonomies
 
@@ -20,8 +29,22 @@ omnitax.load("ncbi", cache_dir="~/.cache/omnitax")   # keep (and reuse) the down
 ```
 
 Downloads stream through `httpx` and are discarded after parsing unless `cache_dir` is given.
-`files` take plain, `.gz` and tar archives (or a directory).  The `omnitax.load` function returns a
-read-only `Taxonomy` (`omnitax.core.Taxonomy`).
+`files` take plain, `.gz` and tar archives (or a directory).  `omnitax.load` returns a
+read-only `Taxonomy` in memory.
+
+**Load or build a file?** Memory is the simplest and needs no file, but a parsed taxonomy costs memory
+and parse time on every start. Measured on the full releases (see also [`build`](../commands/build.md)):
+
+| | parse | peak memory |
+|---|---|---|
+| GTDB 232 (247 k nodes, 0.9 M genomes) | 12 s | 0.4 GB |
+| SILVA, Greengenes | under 30 s | under 0.1 GB |
+| NCBI (3.0 M nodes, 4.2 M names) | 30 s | 1.5 GB |
+| Open Tree 3.7.3 (4.5 M nodes) | 40 s | 3 GB |
+
+Small taxonomies: load them. NCBI, Open Tree, or anything you open often: build a file once with
+`omnitax build` or `tax.save(path)` and `omnitax.open` it, which takes milliseconds and almost no
+memory, or serve it with `omnitax serve` to share it between processes and machines.
 
 ## Taxa
 
@@ -33,6 +56,7 @@ t.lineage(ranks=omnitax.STANDARD_RANKS)   # one slot per rank, None where missin
 t.at("genus")                        # this node or its ancestor of that rank, or None
 t.closest(ranks=["species", "genus"], formal=True)   # nearest one; formal skips "Escherichia sp. X"
 t.leaves(), t.descendants()
+t.names                              # [(name, class)]: its own name, then synonyms, common names, ...
 ncbi.many(["562", "12", "nope"])     # one batch; merged ids give the current node, unknown gives None
 ncbi.search("escherichia coli", rank="species", fuzzy=True, limit=5)
 ```
@@ -75,107 +99,45 @@ small.write("tax.tsv", columns=["id", "rank", "name_lineage"], ranks=omnitax.STA
 ```
 
 `write` columns: `id`, `parent`, `rank`, `name`, `lineage`, `name_lineage`, `rank_lineage`, `leaves`,
-`children`; `.gz` paths are compressed.  Writing to SQLite arrives in phase B.
+`children`; `.gz` paths are compressed. `small.save(path)` writes a taxonomy into a SQLite file.
 
----
-
-# File and server API (NCBI only)
-
-The rest of this page documents the current NCBI-only API (`omnitax.connect`, `omnitax.Taxonomy`),
-kept until phase B replaces it.
+## Files
 
 ```python
-import omnitax
+omnitax.taxonomies("taxonomies.sqlite")   # [{'label': 'ncbi:current', 'nodes': ..., 'genomes': ..., 'built': ...}, ...]
+tax = omnitax.open("taxonomies.sqlite", "ncbi")        # newest version of a kind
+tax = omnitax.open("taxonomies.sqlite", "gtdb:232")    # a version; no name needs a file with just one taxonomy
+tax.save("taxonomies.sqlite")                           # add (or replace) kind:version, all or nothing
+tax.save("taxonomies.sqlite", fuzzy=False)             # without the fuzzy-search index
+tax.close()                                             # or: with omnitax.open(...) as tax:
+```
 
-tax = omnitax.connect(db="taxdump.sqlite")                    # a file, no server
-tax = omnitax.connect(socket="/run/user/1000/omnitax.sock")   # a local server
-tax = omnitax.connect(url="https://omnitax.example.org")      # a remote one
+One file holds any number of taxonomies, so translation between them needs just one file. `save` of
+a taxonomy that is already in the file replaces it in one transaction; a failed save leaves the
+file as it was. Reads are thread safe. [Database layout](../reference/database.md).
+
+## Connecting
+
+```python
+tax = omnitax.connect(db="taxonomies.sqlite")                   # a file, no server
+tax = omnitax.connect(socket="/run/user/1000/omnitax.sock")     # a local server
+tax = omnitax.connect(url="https://omnitax.example.org", taxonomy="gtdb:232")   # a remote one
 tax = omnitax.connect()   # $OMNITAX_DB, else $OMNITAX_URL, else $OMNITAX_SOCKET, else the default socket
 ```
 
-`omnitax.connect` is `omnitax.Taxonomy.connect`. Give at most one of `db`, `url` and `socket`.
-Without any, the environment decides, in this order:
+Give at most one of `db`, `url` and `socket`. Without any, the environment decides, in this order:
+`$OMNITAX_DB`, `$OMNITAX_URL`, `$OMNITAX_SOCKET`, then `$XDG_RUNTIME_DIR/omnitax.sock`
+(`/tmp/omnitax-$UID.sock` without it); an empty variable counts as unset. `taxonomy` (default
+`$OMNITAX_TAXONOMY`) names the taxonomy as in `open`, and can be left out when there is only one.
 
-1. `$OMNITAX_DB`, a taxonomy file;
-2. `$OMNITAX_URL`, a server base URL;
-3. `$OMNITAX_SOCKET`, a Unix socket;
-4. the default socket, `$XDG_RUNTIME_DIR/omnitax.sock` (`/tmp/omnitax-$UID.sock` when
-   `XDG_RUNTIME_DIR` is not set).
-
-A `Taxonomy` is a context manager (`with omnitax.connect(...) as tax:`); `close()` releases the file
-or the connection.
-
-## Taxa
-
-```python
-t = tax.taxid(562)
-t.name, t.rank, t.parent_taxid            # 'Escherichia coli', 'species', 561
-t.genetic_code_id                         # 11
-t.mito_genetic_code_id                    # 0 (unspecified)
-t.genetic_code()                          # {'id': 11, 'name': 'Bacterial, Archaeal and Plant Plastid', 'amino_acids': ..., 'starts': ...}
-t.parent, t.children(), t.lineage()       # Taxon objects, lineage from the root down
-t.at_rank("genus")                        # <Taxon 561 Escherichia (genus)>
-t.descendants("species", limit=1000)
-t.names()                                 # synonyms, common names, authorities, ...
-t.division_code                           # 'BCT'
-
-tax.by_name("E. coli")                    # exact name of any class, case-insensitive
-tax.lookup(["human", "mouse"])            # many names at once: {name: [Match, ...]}
-tax.taxids([562, 9606, 12])               # many taxids in one request; None where unknown
-tax.search("escherichia c")               # names starting with ...
-tax.search("escherichia colli", fuzzy=True, rank="species")   # tolerates typos
-tax.search("56")                          # digits complete the taxid: 56, 561, 562, 563, ...
-```
-
-- A taxid that NCBI merged gives its replacement, with `.merged_from` set to the id you asked for.
-  A deleted or unknown taxid is `None` from `tax.get()` and `tax.taxids()` and raises
-  `TaxonNotFound` (a `KeyError`) from `tax.taxid()`.
-- Taxa are fetched in batches and cached, so walking a tree costs few requests.
-  `connect(cache=False)` turns the cache off.
-- The three backends answer identically.
 - A `token=` (or `$OMNITAX_TOKEN`) is sent as a bearer token, which lifts the server's
-  [rate limit](../commands/serve.md#rate-limit) if the server knows it. `timeout=` and `retries=`
-  (how often a `429` or `503` is retried after its `Retry-After`) apply to servers.
-
-## Genetic codes
-
-`genetic_code_id` and the mitochondrial, plastid and hydrogenosome ids come straight from NCBI's
-`nodes.dmp`, already filled in for every taxon from its ancestors. `tax.genetic_codes()` holds the
-tables (`1` Standard, `2` Vertebrate Mitochondrial, `11` Bacterial, ...) with amino acids and start
-codons. A mitochondrial code of `0` means NCBI gives none.
-
-## Autocomplete
-
-`search()` is built for a search box. Letters complete names (prefix, or `fuzzy=True` for typos);
-**digits complete the taxid**: `search("56")` gives the taxon 56 and then 561, 562, 563, ... (shorter
-ids first), and an old merged taxid such as `12` answers with its replacement. Each `Match` has the
-matched `name`, its `name_class` (`"scientific name"`, `"synonym"`, `"common name"`, `"taxid"`, ...), a
-`score` and the whole `Taxon`.
-
-## Fuzzy search
-
-Each query word is corrected against the vocabulary of all names, then the names that contain the
-corrected words are ranked by their similarity to the whole query, best first, one hit per taxon
-(`score` 0 to 1). It answers in tens of milliseconds. The file must be built with the fuzzy index
-(the default; `--no-fuzzy` leaves it out).
-
-## Lower level
-
-- `omnitax.taxdb.TaxDb(path)` reads a file and returns plain `dict` and `list` values: the
-  [wire format](../reference/http-api.md). `omnitax.taxdb.build_taxdb(...)` builds the file.
-- `omnitax.client.connect(...)` is the HTTP transport (a Unix socket or a URL), with
-  `Taxonomy.from_client(client)` on top.
-- `omnitax.server.taxonomy_routes()` returns the Starlette routes of `/taxonomy/*`. Mount them in your
-  own app and put a `TaxDb` in `app.state.taxdb`:
-
-```python
-from starlette.applications import Starlette
-from omnitax.server import taxonomy_routes
-from omnitax.taxdb import TaxDb
-
-app = Starlette(routes=[*taxonomy_routes(), ...])
-app.state.taxdb = TaxDb("taxdump.sqlite")
-```
-
-- `omnitax.server.create_app(path, rate_limit=None, trusted_proxies=(), privileged_tokens=())` builds
-  the standalone app of `omnitax serve`.
+  [rate limit](../commands/serve.md#rate-limit) if the server knows it; a token the server rejects
+  gives a warning. `timeout=` and `retries=` (how often a `429` or `503` is retried after its
+  `Retry-After`) apply to servers.
+- A remote taxonomy costs one request per batch, never one per node: `tax.many(ids)`,
+  `tax.consensus(ids)` and `tax.lca(ids)` are a few requests however many ids they take (batches
+  over the server's limit are split). Walking a tree node by node is slower than on a file; prefer
+  the batched calls, or `tax.subset(...)` into memory and work there.
+- `omnitax.client.connect(...)` is the HTTP transport (a Unix socket or a URL) and
+  `omnitax.remote.RemoteStore` the store on top of it; `omnitax.sqlite.SqliteStore` is the file's.
+  All implement the `Store` protocol of `omnitax.store`.

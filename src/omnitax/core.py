@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import gzip
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from itertools import batched, chain
 from typing import Any
 
@@ -73,6 +73,11 @@ class Taxon:
         return self.name
 
     @property
+    def names(self) -> list[tuple[str, str]]:
+        """``(name, class)``: its own name (class ``"name"``), then synonyms, common names, ..."""
+        return self.taxonomy.store.names([self.id]).get(self.id, [])
+
+    @property
     def parent(self) -> Taxon | None:
         return self.taxonomy.get(self._rec.parent) if self._rec.parent else None
 
@@ -119,6 +124,16 @@ class Taxonomy:
     @classmethod
     def from_rows(cls, rows: Rows, kind: str = "custom", version: str | None = None, sources=()) -> Taxonomy:
         return cls(MemoryStore(rows), kind, version, sources)
+
+    def close(self) -> None:
+        """Release the file or connection behind the store."""
+        self.store.close()
+
+    def __enter__(self) -> Taxonomy:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
 
     def __repr__(self) -> str:
         return f"Taxonomy({self.kind}:{self.version})" if self.version else f"Taxonomy({self.kind})"
@@ -302,6 +317,13 @@ class Taxonomy:
         """With more ``(accession, node id)`` pairs, e.g. GTDB's genome to NCBI taxid links."""
         rows = self.store.rows()
         return self._derive(rows._replace(genomes=chain(rows.genomes, genomes)))
+
+    def save(self, path: str, *, fuzzy: bool = True, log: Callable[[str], None] | None = None) -> None:
+        """Add this taxonomy to a SQLite file as ``kind:version``, replacing that taxonomy if the
+        file has it; all or nothing.  ``fuzzy`` adds the fuzzy-search index."""
+        from .dbwrite import write_taxonomy
+
+        write_taxonomy(path, self.store.rows(), self.kind, self.version, self.sources, fuzzy=fuzzy, log=log)
 
     # -- reports ------------------------------------------------------------
 

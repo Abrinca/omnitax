@@ -24,7 +24,7 @@ def test_import_omnitax_loads_no_third_party_package() -> None:
         print(omnitax.__version__, loaded)
         """
     )
-    assert out == "0.1.0 []"
+    assert out == "0.2.0 []"
 
 
 def test_the_client_side_needs_no_server_packages() -> None:
@@ -34,8 +34,7 @@ def test_the_client_side_needs_no_server_packages() -> None:
         import sys
         for name in ("starlette", "uvicorn", "anyio"):
             sys.modules[name] = None
-        from omnitax import Taxonomy
-        import omnitax.client, omnitax.cli
+        import omnitax, omnitax.client, omnitax.cli, omnitax.remote
         print("ok")
         """
     )
@@ -48,7 +47,7 @@ def test_a_file_needs_no_httpx_either() -> None:
         import sys
         sys.modules["httpx"] = None
         import omnitax
-        from omnitax.taxdb import TaxDb
+        import omnitax.sqlite, omnitax.dbwrite, omnitax.api
         print("ok")
         """
     )

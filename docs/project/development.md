@@ -22,27 +22,34 @@ uvx zensical build --clean --strict   # what CI runs: broken links fail the buil
 
 ## Tests
 
-The tests build a small synthetic taxdump (`tests/conftest.py`): nine taxa, a merged and a deleted
-taxid, divisions and genetic codes. Nothing is downloaded.
+The tests use tiny hand-written files in the real formats (`tests/data/`: a NCBI taxdump, GTDB
+taxonomy and metadata, SILVA, Greengenes, Open Tree, a custom table). Nothing is downloaded by default.
 
 | File | Covers |
 |---|---|
-| `test_taxdb.py` | the build, `TaxDb` queries, and the `Taxonomy` and `Taxon` objects over a file |
-| `test_server.py` | the `/taxonomy/*` endpoints and the standalone app in process: errors, rate limit, tokens, mounting, and the remote backend giving the file's answers |
+| `test_core.py` | `Taxonomy` and `Taxon`: lineage, ranks, consensus, translation, copies, export, search. **Every test runs on the memory store, the SQLite store and the remote store** (`conftest.backend`), which must answer identically |
+| `test_loaders.py` | every file format |
+| `test_sqlite.py` | several taxonomies in one file, replacing, failed writes, other layouts, threads |
+| `test_server.py` | the endpoints and the standalone app in process: errors, limits, rate limit, tokens, mounting; `RemoteStore` batching |
 | `test_client.py` | the transport: base URLs, address precedence, path prefixes, retries, tokens |
-| `test_address_cases.py` | `omnitax lookup` address resolution from a table of cases |
-| `test_cli.py` | `build` and `lookup` in process; `serve` as a real subprocess on a Unix socket and TCP |
-| `test_imports.py` | `import omnitax` loads no third-party package; the client side needs no server packages |
+| `test_address_cases.py` | address resolution from a table of cases |
+| `test_cli.py` | every command in process; `serve` as a real subprocess on a Unix socket and TCP |
+| `test_download.py` | the resumable download, against a local HTTP server |
+| `test_imports.py` | `import omnitax` loads no third-party package |
+| `test_network.py` | opt-in: loads each real default source (`uv run pytest -m network`) |
 
 ## Source layout
 
 | Module | Holds |
 |---|---|
-| `taxdb.py` | the SQLite builder and the `TaxDb` reader (standard library only) |
-| `taxonomy.py` | `Taxonomy`, `Taxon`, `Match`, the backend protocol, the file and remote backends |
+| `core.py` | `Taxonomy`, `Taxon`: every algorithm, against the store protocol |
+| `store.py` | `Rec`, `Rows`, the `Store` protocol, genome keys, taxonomy picking |
+| `memory.py`, `sqlite.py`, `remote.py` | the three stores |
+| `dbwrite.py` | the SQLite schema and `write_taxonomy` |
+| `loaders.py` | file formats, default versions and URLs, `load` |
+| `api.py` | `open`, `connect`, `taxonomies`, address resolution |
 | `client.py` | the `httpx` transport |
-| `server.py` | `taxonomy_routes()`, `create_app()`, the middleware and `serve()` |
-| `limits.py` | the rate limiter, client identity and token helpers (standard library only) |
-| `paths.py` | the default socket path, socket path and `HOST:PORT` parsing |
-| `_download.py` | the resumable taxdump download |
+| `server.py` | the endpoints, `taxonomy_routes()`, `create_app()`, middleware, `serve()` |
+| `limits.py`, `paths.py` | rate limiter, tokens; socket and `HOST:PORT` helpers |
+| `_download.py` | the resumable download |
 | `cli.py` | the `omnitax` command |

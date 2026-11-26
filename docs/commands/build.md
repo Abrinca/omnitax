@@ -1,43 +1,86 @@
 # build
 
 ```text
-omnitax build -o FILE [--taxdump FILE] [--cache-dir DIR] [--no-fuzzy] [--force] [-q]
+omnitax build -o FILE SPEC... [--file KIND=PATH]... [--cache-dir DIR] [--no-fuzzy]
+              [--columns COLS] [--sep SEP] [--header] [-q]
 ```
 
-Builds the **taxonomy file**: one indexed SQLite file with every taxon of NCBI's
-`new_taxdump.tar.gz`. [`omnitax serve`](serve.md) answers [`/taxonomy/*`](../reference/http-api.md)
-from it, and [`omnitax lookup`](lookup.md) and the [Python objects](../guides/python-api.md) read it
-directly, without a server.
+Adds taxonomies to a SQLite file (created if it does not exist). One file holds any number; the
+[query commands](query.md), [`omnitax serve`](serve.md) and
+[`omnitax.open`](../guides/python-api.md#files) read it. The files are parsed as a stream straight
+into the file, so a build needs far less memory than loading the taxonomy.
+
+A `SPEC` is `kind[:version][+modifier]...`:
+
+| SPEC | Source |
+|---|---|
+| `ncbi` | NCBI `new_taxdump` (current) |
+| `gtdb`, `gtdb:226`, ... | GTDB releases 232 (default), 226, 220, 214.1, 207, 202, 95, 89, 86.2, 83, 80 |
+| `silva:ssu_138.2`, `silva:lsu_138.2` | SILVA taxonomy |
+| `greengenes`, `greengenes:2022.10` | Greengenes 2024.09 (default) and 2022.10 |
+| `ott`, `ott:3.6` | Open Tree taxonomy 3.7.3 (default) and 3.6 |
+| `custom:NAME` | your own table, from `--file custom=PATH` |
 
 | Option | Default | Meaning |
 |---|---|---|
-| `-o`, `--output FILE` | required | the SQLite file to write; written next to it and renamed into place, so a running server never sees a half-written file |
-| `--taxdump FILE` | download | a local `new_taxdump.tar.gz` instead of downloading the current one |
-| `--cache-dir DIR` | next to `--output` | where the download is unpacked; deleted afterwards |
-| `--no-fuzzy` | off | skip the fuzzy-search index (about 15 % of the file) |
-| `--force` | off | replace an existing output file |
+| `-o`, `--output FILE` | required | the SQLite file |
+| `--file KIND=PATH` | download | a local file instead of a download; repeatable (`--file gtdb=bac120.tsv.gz --file gtdb=ar53.tsv.gz`). Plain, `.gz`, tarballs and directories work |
+| `--cache-dir DIR` | temporary | keep downloads there and reuse them (delete a file to refresh it) |
+| `--no-fuzzy` | off | skip the fuzzy-search index (about 12 % of an NCBI file) |
+| `--columns`, `--sep`, `--header` | `id,parent,rank,name`, tab, no | `custom`: the columns of the table (`id` and `parent` are required; name any others `-`), its separator, whether it has a header |
 | `-q`, `--quiet` | off | no progress output |
 
-A build takes about 30 s on a laptop (plus the 160 MB download) and the file is about 1 GB
-(3 million taxa, 4.8 million names). It keeps:
+A taxonomy with the same `kind:version` is **replaced** in one transaction: a failed build leaves the
+file as it was, a first build that fails leaves nothing, and a running server serves the old or the
+new taxonomy, never half of one.
 
-- every node: rank, parent, GenBank division, the **genetic code** and the mitochondrial, plastid
-  and hydrogenosome genetic codes, the hidden flags, the EMBL code and NCBI's comment;
-- every name with its class (scientific name, synonym, common name, authority, ...) and the
-  unique name NCBI gives to ambiguous ones (`Bacteria <bacteria>`);
-- the merged and deleted taxids, so an old taxid resolves to its replacement;
-- the division and genetic code tables (`1` Standard, `11` Bacterial, ... with amino acids and
-  start codons).
+```bash
+omnitax build -o taxonomies.sqlite ncbi gtdb:232 silva
+omnitax build -o taxonomies.sqlite --file custom=tree.tsv custom:mytree
+omnitax build -o taxonomies.sqlite --file gtdb=bac120.tsv.gz --file gtdb=ar53.tsv.gz gtdb:232
+```
 
-It does not keep NCBI's `inherited` flags (the values are already filled in), citations, hosts or
-type material. The layout is described in the [database reference](../reference/database.md).
+## Genomes and translation
+
+Genomes link taxonomies: GTDB's own files name the genome (`RS_GCF_000005845.2`) of each species;
+NCBI's assembly summaries name its taxid. Two modifiers of `ncbi` add them as genomes of NCBI:
+
+- `ncbi+assemblies`: NCBI's RefSeq and GenBank assembly summaries (about 2.5 million genomes;
+  streamed, not stored unless `--cache-dir` is given).
+- `ncbi+gtdb:232`: the NCBI taxid of every genome of GTDB 232, from GTDB's metadata files (two
+  downloads of about 100 MB; `--file gtdb-links=PATH` for local copies). It is much smaller than the
+  assembly summaries, and it covers exactly the genomes GTDB knows.
+
+Both can be combined (`ncbi+assemblies+gtdb:232`). With genomes in both, `omnitax translate`
+and `Taxonomy.translate` go from GTDB to NCBI and back, and between GTDB releases:
+
+```bash
+omnitax build -o taxonomies.sqlite gtdb:232 ncbi+gtdb:232
+omnitax translate --db taxonomies.sqlite -t gtdb:232 --to ncbi "s__Escherichia coli"
+```
+
+## Size and time
+
+Measured on the full current releases (peak memory of `omnitax build` about 1.1 GB for every NCBI
+build, since the nodes of the taxdump are read once into memory for their scientific names):
+
+| `omnitax build` | time | file |
+|---|---|---|
+| `ncbi` (3.0 M nodes, 4.2 M names, with fuzzy index) | 59 s | 1.15 GB |
+| `ncbi --no-fuzzy` | 44 s | 1.00 GB |
+| `ncbi+assemblies` (2.5 M genomes, incl. download) | 3 min | 1.34 GB |
+| `gtdb:232 ncbi+gtdb:232` (0.9 M genome links, incl. downloads) | 2 min 43 s | 1.40 GB |
+
+Times include downloads from a fast connection.
 
 ## Keeping it current
 
-NCBI updates the taxdump daily. Rebuild whenever you want to follow it:
+NCBI updates the taxdump daily. Rebuild whenever you want to follow it (`--cache-dir` keeps GTDB's
+and the others' downloads; delete the NCBI one):
 
 ```bash
-omnitax build -o /srv/omnitax/taxdump.sqlite --force
+omnitax build -o /srv/omnitax/taxonomies.sqlite ncbi
 ```
 
-A running server reads the new file on its next request, with no restart.
+A running server serves the new taxonomy from its next request on, with no restart. Replacing frees
+pages but does not shrink the file; `sqlite3 FILE VACUUM` reclaims them.
