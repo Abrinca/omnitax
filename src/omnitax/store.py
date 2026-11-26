@@ -44,7 +44,8 @@ _ACCESSION = re.compile(r"GC[AF]_(\d+)")
 
 
 def genome_key(accession: str) -> str:
-    """The identity of a genome: ``GCF_000005845.2``, ``GCA_000005845.1``, ``RS_GCF_000005845.2``
+    """The identity of a genome (stores keep only these keys; the public methods that take
+    accessions, ``Taxonomy.genome``, ``with_genomes``, ``save``, normalise them with this): ``GCF_000005845.2``, ``GCA_000005845.1``, ``RS_GCF_000005845.2``
     and ``000005845`` are the same genome.  Other accessions lose only a ``.version``."""
     match = _ACCESSION.search(accession)
     return match[1] if match else re.sub(r"\.\d+$", "", accession)
@@ -56,8 +57,9 @@ class Store(Protocol):
 
     def nodes(self, ids: Sequence[str]) -> dict[str, Rec]: ...
 
-    def ancestors(self, ids: Sequence[str]) -> dict[str, list[Rec]]:
-        """Lineage of each id, root first, the node itself last."""
+    def ancestors(self, ids: Sequence[str], attrs: bool = True) -> dict[str, list[Rec]]:
+        """Lineage of each id, root first, the node itself last.  ``attrs=False`` says the
+        caller will not read ``Rec.attrs``, so a remote store may leave them out of the answer."""
         ...
 
     def children(self, ids: Sequence[str]) -> dict[str, list[Rec]]:

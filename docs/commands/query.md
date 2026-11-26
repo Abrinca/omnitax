@@ -22,7 +22,7 @@ reported on stderr and makes the exit status 1.
   (`escherichia colli`); `--rank species` keeps one rank.
 - **`translate`**: the node of another taxonomy of the same file or server that holds the same
   genomes: `--to gtdb:232`, with the consensus rule of the [Python API](../guides/python-api.md#lca-consensus-translation)
-  (`--threshold`, default 0.5, or `--top`). Needs genomes in both taxonomies (see
+  (`--threshold`, default 0.9, or `--top`; not both). Needs genomes in both taxonomies (see
   [`build`](build.md#genomes-and-translation)).
 
 ```bash

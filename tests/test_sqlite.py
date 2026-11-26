@@ -47,6 +47,18 @@ def test_saving_again_replaces_that_taxonomy_only(tmp_path: Path) -> None:
         assert db.execute("SELECT count(*) FROM name WHERE taxonomy NOT IN (SELECT id FROM taxonomy)").fetchone()[0] == 0
 
 
+def test_replacing_vacuums_the_file(tmp_path: Path) -> None:
+    path = tmp_path / "t.sqlite"
+    big = omnitax.load("ncbi", files=[DATA / "ncbi"])
+    for i in range(500):
+        big = big.add(f"n{i}", "562", name=f"node number {i}")
+    big.save(path)
+    grown = path.stat().st_size
+    omnitax.load("ncbi", files=[DATA / "ncbi"]).save(path)  # same kind:version, far smaller
+    assert path.stat().st_size < grown / 2
+    assert "n1" not in omnitax.open(path) and "562" in omnitax.open(path)
+
+
 def test_a_failed_write_leaves_the_file_as_it_was(tmp_path: Path) -> None:
     path = tmp_path / "t.sqlite"
     custom = omnitax.load("custom", "t", files=[DATA / "custom.tsv"])

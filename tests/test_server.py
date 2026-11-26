@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from starlette.applications import Starlette
 from starlette.routing import Mount
@@ -35,6 +37,9 @@ class TestEndpoints:
         assert nodes["12"][0] == "562" and "nope" not in nodes  # merged: the current node, under the id asked
         lineage = post("ancestors", {"ids": ["562", "564"]})
         assert lineage["lineages"]["562"] == ["1", "2", "561", "562"] and set(lineage["nodes"]) == {"1", "2", "561", "562", "564"}
+        assert lineage["nodes"]["562"][4]["genetic_code"] == 11
+        bare = post("ancestors", {"ids": ["562"], "attrs": False})
+        assert bare["lineages"] == {"562": ["1", "2", "561", "562"]} and all(r[4] is None for r in bare["nodes"].values())
         assert sorted(r[0] for r in post("children", {"ids": ["561"]})["children"]["561"]) == ["562", "564", "999"]
         assert post("names", {"ids": [562]})["names"]["562"][1] == ["E. coli", "common name"]
         hits = post("search", {"text": "escherichia colli", "fuzzy": True, "limit": 2})["hits"]
@@ -61,6 +66,7 @@ class TestEndpoints:
             ("search", {"text": "a", "limit": 0}, 400),
             ("search", {"text": "a", "fuzzy": "yes"}, 400),
             ("genomes", {"keys": "x"}, 400),
+            ("ancestors", {"ids": ["1"], "attrs": "no"}, 400),
             ("genomes_under", {}, 400),
         ],
     )
@@ -187,6 +193,23 @@ class TestRemoteStore:
         assert tax.lca(["562", "564", "999"]).id == "561"
         assert len(posts) == 3 + 3  # the lineages of three ids in two requests, then the node found
         tax.close()
+
+    def test_consensus_asks_for_no_attrs_but_lineages_keep_them(self, ncbi_file) -> None:
+        client = client_for_app(create_app(ncbi_file))
+        bodies: list[dict] = []
+        send = client._client.send
+
+        def spy(request, **kw):
+            if request.url.path.endswith("/ancestors"):
+                bodies.append(json.loads(request.content))
+            return send(request, **kw)
+
+        client._client.send = spy
+        tax = api._wrap(RemoteStore(client, "ncbi:current"))
+        tax.consensus(["562", "564"])
+        assert bodies[-1]["attrs"] is False
+        assert tax["562"].lineage()[-1].attrs["genetic_code"] == 11 and bodies[-1]["attrs"] is True
+        assert tax.consensus(["999"], formal=True).id == "561"  # the lift reads attrs
 
     def test_too_many_genomes_for_the_server_to_list(self, ncbi_file, monkeypatch) -> None:
         monkeypatch.setattr(server, "MAX_GENOMES", 1)

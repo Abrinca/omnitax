@@ -67,7 +67,7 @@ Merged and deleted ids are aliases: `ncbi["12"].id == "562"`.
 
 ```python
 ncbi.lca(["562", "564"])                                       # strict LCA
-ncbi.consensus({"562": 60, "564": 40})                          # deepest node holding > 50% of the weight
+ncbi.consensus({"562": 60, "564": 40}, threshold=0.5)             # deepest node holding > 50% of the weight (default 0.9)
 ncbi.consensus(ids, threshold=0.7, exclude=ncbi.uninformative)  # unclassified/environmental ids do not vote
 ncbi.consensus(ids, top=0.95)                                   # multitax's top_perc, then the LCA
 ncbi.consensus(ids, ranks=omnitax.STANDARD_RANKS, formal=True)  # lifted to a standard rank
@@ -80,8 +80,33 @@ releases of one taxonomy):
 links = omnitax.loaders.gtdb_links("232")          # (accession, NCBI taxid) from GTDB's metadata
 ncbi = omnitax.load("ncbi", assemblies=links)       # or assemblies=True for NCBI's own assembly summaries
 gtdb.translate("g__Escherichia", ncbi)              # -> NCBI node
-ncbi.translate("562", gtdb, threshold=0.5)          # options are those of consensus
+ncbi.translate("562", gtdb, threshold=0.5)          # default 0.9; options are those of consensus
 ncbi.genome("GCF_000005845.2")                      # versioned or not, GCA or GCF
+```
+
+`threshold` (default **0.9**) is the share of the weight a node must strictly exceed; `top` is the
+alternative rule, and giving both is a `ValueError`. 0.9 is the elbow of precision against resolution
+in the [benchmark](https://github.com/Abrinca/omnitax/blob/main/benchmarks/README.md): leaving a whole
+species out, 0.5 places 68 % of genomes correctly, 0.9 places 91 % (mostly at family or above, 17 % at
+genus or below). Use a lower threshold to resolve deeper at the cost of precision.
+
+Accessions are accepted raw everywhere (`GCF_000005845.2`, `GCA_000005845`, `RS_GCF_000005845.2`,
+versioned or not): `genome`, `with_genomes`, `save` and the loaders turn them into genome keys
+(`omnitax.store.genome_key`, the digits) and the stores only ever see keys.
+
+### A nearest-taxon walk
+
+With `ranks=`, `consensus` returns `None` when the result and its ancestors have none of the ranks.
+That is the signal to try a larger clade:
+
+```python
+def place(gtdb_taxon, ncbi, gtdb):
+    """The NCBI taxon, at a standard rank, of the smallest GTDB clade that agrees on one."""
+    for clade in reversed(gtdb_taxon.lineage()):            # species, genus, family, ...
+        hit = gtdb.translate(clade, ncbi, ranks=omnitax.STANDARD_RANKS, formal=True)
+        if hit is not None:
+            return hit
+    return None
 ```
 
 ## Copies and exports

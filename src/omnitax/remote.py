@@ -40,9 +40,9 @@ class RemoteStore:
     def nodes(self, ids: Sequence[str]) -> dict[str, Rec]:
         return {i: _rec(w) for a in self._post("nodes", "ids", ids) for i, w in a["nodes"].items()}
 
-    def ancestors(self, ids: Sequence[str]) -> dict[str, list[Rec]]:
+    def ancestors(self, ids: Sequence[str], attrs: bool = True) -> dict[str, list[Rec]]:
         out = {}
-        for answer in self._post("ancestors", "ids", ids):
+        for answer in self._post("ancestors", "ids", ids, attrs=attrs):
             recs = {i: _rec(w) for i, w in answer["nodes"].items()}
             out.update({i: [recs[j] for j in chain] for i, chain in answer["lineages"].items()})
         return out

@@ -2,8 +2,8 @@
 
 One file holds any number of taxonomies, each addressed by ``kind:version``.  Every
 table is keyed by the row id of its ``taxonomy``.  Adding a taxonomy that exists
-replaces it, all in one transaction, so a failed write leaves the file as it was; a
-file that does not exist yet is written aside and renamed into place.
+replaces it, all in one transaction, so a failed write leaves the file as it was (and a replacement is
+followed by a VACUUM, so the file shrinks); a file that does not exist yet is written aside and renamed into place.
 """
 
 from __future__ import annotations
@@ -148,9 +148,11 @@ def write_taxonomy(
         db.execute("BEGIN IMMEDIATE")
         _run(db, SCHEMA)
         db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        replaced = False
         for (old,) in db.execute("SELECT id FROM taxonomy WHERE kind = ? AND version = ?", (kind, version)).fetchall():
             say(f"replacing {kind}:{version}")
             _drop(db, old)
+            replaced = True
         tid = db.execute(
             "INSERT INTO taxonomy (kind, version, sources, built, fuzzy) VALUES (?,?,?,?,?)",
             (kind, version, json.dumps(list(sources)), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), int(fuzzy)),
@@ -184,6 +186,9 @@ def write_taxonomy(
         counts = [db.execute(f"SELECT count(*) FROM {t} WHERE taxonomy = ?", (tid,)).fetchone()[0] for t in ("name", "alias", "genome")]
         db.execute("UPDATE taxonomy SET nodes=?, names=?, aliases=?, genomes=? WHERE id=?", (nodes, *counts, tid))
         db.execute("COMMIT")
+        if replaced:  # the old copy's pages would stay in the file for ever
+            say("vacuum")
+            db.execute("VACUUM")
         entry = db.execute("SELECT kind, version, sources, built, fuzzy, nodes, names, aliases, genomes FROM taxonomy WHERE id=?", (tid,)).fetchone()
     except BaseException:
         if db.in_transaction:

@@ -48,7 +48,7 @@ from .limits import (
 )
 from .paths import SOCKET_MODE
 from .sqlite import SqliteStore, list_taxonomies
-from .store import Rec, pick
+from .store import NO_ATTRS, Rec, pick
 
 log = logging.getLogger("uvicorn.error")
 
@@ -172,10 +172,13 @@ def _nodes(store: SqliteStore, body: dict[str, Any]) -> Any:
 
 
 def _ancestors(store: SqliteStore, body: dict[str, Any]) -> Any:
-    lineages = store.ancestors(_strings(body, "ids"))  # every node once: lineages share most of theirs
+    attrs = body.get("attrs", True)
+    if not isinstance(attrs, bool):
+        raise RequestError("'attrs' must be true or false")
+    lineages = store.ancestors(_strings(body, "ids"), attrs)  # every node once: lineages share most of theirs
     return {
         "lineages": {i: [r.id for r in chain] for i, chain in lineages.items()},
-        "nodes": {r.id: _wire(r) for chain in lineages.values() for r in chain},
+        "nodes": {r.id: _wire(r) if attrs else _wire(r._replace(attrs=NO_ATTRS)) for chain in lineages.values() for r in chain},
     }
 
 

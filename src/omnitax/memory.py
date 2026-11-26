@@ -44,7 +44,7 @@ class MemoryStore:
     def nodes(self, ids: Sequence[str]) -> dict[str, Rec]:
         return {i: rec for i in ids if (rec := self._get(i))}
 
-    def ancestors(self, ids: Sequence[str]) -> dict[str, list[Rec]]:
+    def ancestors(self, ids: Sequence[str], attrs: bool = True) -> dict[str, list[Rec]]:
         out: dict[str, list[Rec]] = {}
         for i in ids:
             rec = self._get(i)

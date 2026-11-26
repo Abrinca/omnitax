@@ -22,6 +22,10 @@ STANDARD_RANKS = ("domain", "phylum", "class", "order", "family", "genus", "spec
 #: Ids that carry no taxonomic information and should not vote in a consensus.
 UNINFORMATIVE = {"ncbi": ("12908", "28384", "48479")}  # unclassified, other, environmental samples
 
+#: Share of the weight a consensus node must exceed unless told otherwise: the elbow of precision
+#: against resolution in benchmarks/README.md.
+DEFAULT_THRESHOLD = 0.9
+
 COLUMNS = ("id", "parent", "rank", "name", "lineage", "name_lineage", "rank_lineage", "leaves", "children")
 
 type Ids = str | int | Taxon | Iterable[str | int | Taxon]
@@ -177,7 +181,8 @@ class Taxonomy:
         return [self._taxon(r) for r in self.store.search(text, rank, fuzzy, limit)]
 
     def genome(self, accession: str) -> Taxon | None:
-        """The node of a genome; ``GCF_000005845.2``, ``GCA_000005845`` and ``RS_GCF_000005845.1`` are one."""
+        """The node of a genome, by any accession: ``GCF_000005845.2``, ``GCA_000005845`` and
+        ``RS_GCF_000005845.1`` are one genome (see :func:`omnitax.store.genome_key`)."""
         node = self.store.genomes([genome_key(accession)]).get(genome_key(accession))
         return self.get(node) if node else None
 
@@ -193,7 +198,7 @@ class Taxonomy:
     def consensus(
         self,
         nodes: Mapping[Any, float] | Iterable[Any],
-        threshold: float = 0.5,
+        threshold: float | None = None,
         *,
         top: float | None = None,
         exclude: Ids = (),
@@ -202,17 +207,22 @@ class Taxonomy:
     ) -> Taxon | None:
         """The node that best summarizes ``nodes`` (ids, or ``{id: weight}``).
 
-        ``threshold=t``: the deepest node that strictly more than ``t`` of the weight has
-        as ancestor-or-self (``1.0``: the strict LCA).  ``top=p``: the most common nodes
-        until they cover ``p`` of the weight, then their LCA.  Nodes in or below
-        ``exclude`` and unknown ids do not vote.  ``ranks``/``formal`` lift the answer
-        to :meth:`Taxon.closest`.
+        ``threshold=t`` (default 0.9): the deepest node that strictly more than ``t`` of the
+        weight has as ancestor-or-self (``1.0``: the strict LCA).  ``top=p``: the most common
+        nodes (ties: the deeper, then the smaller id) until they cover ``p`` of the weight, then
+        their LCA.  Giving both is an error.  Nodes in or below ``exclude`` and unknown ids do
+        not vote.  ``ranks``/``formal`` lift the answer to :meth:`Taxon.closest`, which is
+        ``None`` when nothing at or above the result has one of the ``ranks``: the signal to
+        try a larger clade.
         """
+        if threshold is not None and top is not None:
+            raise ValueError("give threshold or top, not both")
+        threshold = DEFAULT_THRESHOLD if threshold is None else threshold
         if isinstance(nodes, Mapping):
             weights: Mapping[str, float] = {_id(k): w for k, w in nodes.items()}
         else:
             weights = Counter(_ids(nodes))
-        lineages = self.store.ancestors(list(weights))
+        lineages = self.store.ancestors(list(weights), attrs=False)  # only ids vote
         skip = {r.id for r in self.store.nodes(_ids(exclude)).values()}
         votes: dict[str, tuple[list[str], float]] = {}  # leaf id -> lineage ids, weight
         for key, weight in weights.items():
@@ -221,7 +231,7 @@ class Taxonomy:
                 votes[ids[-1]] = (ids, votes.get(ids[-1], (ids, 0))[1] + weight)
         if top is not None:
             total, kept, covered = sum(w for _, w in votes.values()), [], 0.0
-            for ids, weight in sorted(votes.values(), key=lambda v: -v[1]):
+            for ids, weight in sorted(votes.values(), key=lambda v: (-v[1], -len(v[0]), v[0][-1])):
                 kept.append((ids, weight))
                 covered += weight
                 if covered >= top * total:
@@ -255,10 +265,11 @@ class Taxonomy:
         return best[2] if best else None
 
     def translate(
-        self, node: str | int | Taxon, other: Taxonomy, *, threshold: float = 0.5, top: float | None = None, **options: Any
+        self, node: str | int | Taxon, other: Taxonomy, *, threshold: float | None = None, top: float | None = None, **options: Any
     ) -> Taxon | None:
         """``node`` as a node of ``other``: the consensus (see :meth:`consensus`) of the nodes
-        of ``other`` that hold the genomes below ``node``.  Needs genomes in both taxonomies."""
+        of ``other`` that hold the genomes below ``node`` (``threshold`` defaults to 0.9).  Needs
+        genomes in both taxonomies."""
         genomes = other.store.genomes(self.store.genomes_under(self[node].id))
         return other.consensus(Counter(genomes.values()), threshold, top=top, **options)
 
@@ -267,7 +278,7 @@ class Taxonomy:
     def subset(self, ids: Ids, descendants: bool = False) -> Taxonomy:
         """The nodes ``ids`` with their ancestors (and with ``descendants`` everything below)."""
         start = self.store.nodes(_ids(ids))
-        keep = {r.id for chain_ in self.store.ancestors(list(start)).values() for r in chain_}
+        keep = {r.id for chain_ in self.store.ancestors(list(start), attrs=False).values() for r in chain_}
         if descendants:
             keep |= {r.id for r, _ in self._descend(list(start.values()))}
         return self._derive(self._filtered(keep))
@@ -362,7 +373,7 @@ class Taxonomy:
             nodes = (r for r in self.store.rows().nodes if ranks is None or r.rank in ranks)
             for batch in batched(nodes, 1000):
                 ids = [r.id for r in batch]
-                lineages = self.store.ancestors(ids) if any("lineage" in c for c in columns) else {}
+                lineages = self.store.ancestors(ids, attrs=False) if any("lineage" in c for c in columns) else {}
                 kids = self.store.children(ids) if "children" in columns else {}
                 for rec in batch:
                     line = lineages.get(rec.id, [])

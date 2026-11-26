@@ -72,7 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--standard", action="store_true", help="one line per standard rank (domain ... species) instead")
         if name == "translate":
             command.add_argument("--to", required=True, metavar="NAME", help="the taxonomy to translate into, in the same file or server")
-            command.add_argument("--threshold", type=float, default=0.5, help="the deepest node holding more than this share of the genomes [0.5]")
+            command.add_argument("--threshold", type=float, default=None, help="the deepest node holding more than this share of the genomes [0.9]")
             command.add_argument("--top", type=float, metavar="SHARE", help="instead: the LCA of the most common nodes covering this share")
         _address_options(command)
 

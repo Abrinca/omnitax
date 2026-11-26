@@ -9,7 +9,7 @@ import omnitax
 
 tax = omnitax.open("taxonomies.sqlite", "ncbi")
 tax["562"].lineage(ranks=omnitax.STANDARD_RANKS)       # domain ... species, None where missing
-tax.consensus({"562": 6, "564": 4}, exclude=tax.uninformative)   # majority rule over taxids
+tax.consensus({"562": 6, "564": 4}, threshold=0.5, exclude=tax.uninformative)   # majority rule over taxids
 tax.translate("562", omnitax.open("taxonomies.sqlite", "gtdb:232"))   # NCBI -> GTDB, through genomes
 ```
 

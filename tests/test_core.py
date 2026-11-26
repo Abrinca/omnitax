@@ -119,17 +119,17 @@ def test_lca(tree, ncbi) -> None:
 
 def test_consensus_threshold_60_40(tree) -> None:
     votes = {"a1": 60, "a2": 40}
-    assert tree.consensus(votes).id == "a1"  # 60 > 50
+    assert tree.consensus(votes, 0.5).id == "a1"  # 60 > 50
     assert tree.consensus(votes, 0.6).id == "A"  # 60 is not more than 60
     assert tree.consensus(votes, 1.0).id == "A"  # strict LCA
 
 
 def test_consensus_sums_siblings(tree) -> None:
     votes = {"a1": 3, "a2": 3, "b1": 4}
-    assert tree.consensus(votes).id == "A"  # together a1 and a2 hold 60%
+    assert tree.consensus(votes, 0.5).id == "A"  # together a1 and a2 hold 60%
     assert tree.consensus(votes, 0.6).id == "root"
-    assert tree.consensus({"a1": 5, "b1": 5}).id == "root"  # 50% is not more than 50%
-    assert tree.consensus(["a1", "a1", "a2"]).id == "a1"  # repeated ids count
+    assert tree.consensus({"a1": 5, "b1": 5}, 0.5).id == "root"  # 50% is not more than 50%
+    assert tree.consensus(["a1", "a1", "a2"], 0.5).id == "a1"  # repeated ids count
 
 
 def test_consensus_top(tree) -> None:
@@ -140,16 +140,37 @@ def test_consensus_top(tree) -> None:
     assert tree.consensus({"a1": 3, "a2": 3, "b1": 4}, top=0.4).id == "b1"
 
 
+def test_top_ties_do_not_depend_on_the_input_order(tree) -> None:
+    import itertools
+
+    votes = [("a1", 2), ("a2", 2), ("b1", 2), ("U", 2)]  # four equal weights: ties decide
+    answers = {tree.consensus(dict(order), top=0.25).id for order in itertools.permutations(votes)}
+    assert answers == {"a1"}  # the smallest id among the equally deep
+    deeper = {tree.consensus(dict(order), top=0.25).id for order in itertools.permutations([("A", 1), ("a1", 1)])}
+    assert deeper == {"a1"}  # the deeper wins a tie
+
+
+def test_threshold_and_top_exclude_each_other_and_the_default_is_0_9(tree) -> None:
+    with pytest.raises(ValueError, match="not both"):
+        tree.consensus(["a1"], threshold=0.5, top=0.9)
+    assert tree.consensus({"a1": 91, "a2": 9}).id == "a1" and tree.consensus({"a1": 90, "a2": 10}).id == "A"
+
+
+def test_ranks_give_none_when_nothing_has_one(tree) -> None:
+    assert tree.consensus(["a1", "b1"], ranks=["species"]) is None  # their LCA is the root
+    assert tree.consensus(["a1", "a2"], ranks=["genus"]).id == "A"
+
+
 def test_consensus_exclude_and_unknown(tree, ncbi) -> None:
     assert tree.consensus({"a1": 1, "U": 5}, exclude=["U"]).id == "a1"
-    assert tree.consensus({"a1": 1, "U": 5}).id == "U"
+    assert tree.consensus({"a1": 1, "U": 5}, 0.5).id == "U"
     assert tree.consensus(["U"], exclude="U") is None
     assert tree.consensus(["nope"]) is None and tree.consensus({}) is None
     assert ncbi.consensus({562: 1, 12908: 9}, exclude=ncbi.uninformative).id == "562"
 
 
 def test_consensus_lifts_to_ranks_and_formal(ncbi) -> None:
-    assert ncbi.consensus([83333, 83333, 562]).id == "83333"
+    assert ncbi.consensus([83333, 83333, 562], 0.5).id == "83333"
     assert ncbi.consensus([83333], ranks=STANDARD_RANKS).id == "562"
     assert ncbi.consensus([999], ranks=["species", "genus"], formal=True).id == "561"
     assert ncbi.consensus([999], formal=True).id == "561"
@@ -182,6 +203,13 @@ def test_translate_both_directions(ncbi_linked, gtdb) -> None:
 def test_translate_between_versions_of_one_taxonomy(gtdb) -> None:
     other = gtdb.add("g__Esch", "f__Enterobacteriaceae", rank="genus")  # the same genomes, grouped elsewhere
     assert gtdb.translate("g__Escherichia", other).id == "g__Escherichia"
+
+
+def test_accessions_are_accepted_raw_everywhere(ncbi, backend) -> None:
+    linked = ncbi.with_genomes([("RS_GCF_000009999.3", "562"), ("GCA_000008888", "564")])
+    assert linked.genome("GCF_000009999").id == "562" and linked.genome("GCA_000009999.1").id == "562"
+    assert linked.genome("RS_GCA_000008888.7").id == "564"
+    assert linked.translate("561", linked, threshold=0.4) is not None
 
 
 def test_unversioned_and_versioned_accessions(ncbi_linked, gtdb) -> None:

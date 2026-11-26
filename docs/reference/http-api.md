@@ -47,7 +47,7 @@ node, under the id you asked for.
 | Endpoint | Request | Answer |
 |---|---|---|
 | `nodes` | `{"ids": [...]}` | `{"nodes": {id: record}}` |
-| `ancestors` | `{"ids": [...]}` | `{"lineages": {id: [id, ...root first]}, "nodes": {id: record}}`: every node once, since lineages share most of theirs |
+| `ancestors` | `{"ids": [...], "attrs": true}` | `{"lineages": {id: [id, ...root first]}, "nodes": {id: record}}`: every node once, since lineages share most of theirs. `"attrs": false` leaves the records' `attrs` out (`null`); clients send it when they only need ids, as for a consensus (about 5 times smaller on NCBI) |
 | `children` | `{"ids": [...]}` | `{"children": {id: [record]}}`; ids without children are left out |
 | `names` | `{"ids": [...]}` | `{"names": {id: [[name, class], ...]}}`; the node's own name first, class `"name"` |
 | `search` | `{"text": "escherichia c", "rank": null, "fuzzy": false, "limit": 10}` | `{"hits": [record]}`: names equal to the text (any case), then starting with it, then (`fuzzy`) similar ones; one hit per node; `limit` at most 100. Fuzzy search on a taxonomy saved without its index is a `400` |

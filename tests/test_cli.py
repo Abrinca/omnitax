@@ -177,7 +177,7 @@ class TestServe:
                     assert (tax.kind, tax.version) == ("ncbi", "current")
                     assert [t.id for t in tax["562"].lineage()] == [t.id for t in local["562"].lineage()] == ["1", "2", "561", "562"]
                     assert tax.search("escherichia colli", fuzzy=True)[0].id == "562"
-                    assert tax.consensus({"562": 6, "564": 4}).id == "562" and tax["562"].names == local["562"].names
+                    assert tax.consensus({"562": 6, "564": 4}, 0.5).id == "562" and tax["562"].names == local["562"].names
                     assert tax.subset(["562"]).stats()["nodes"] == 4  # rows() over the wire
 
     def test_translate_between_two_taxonomies_of_one_server(self, server) -> None:

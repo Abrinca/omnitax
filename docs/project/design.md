@@ -62,11 +62,11 @@ tax.many(ids)                  # batched lookup
 tax.search("escherichia", rank="genus", fuzzy=True)
 tax.genome("GCF_000005845.2")  # accession → Taxon (versioned or not)
 tax.lca(ids)                   # = consensus(ids, threshold=1.0)
-tax.consensus(ids_or_weights, threshold=0.5, exclude=tax.uninformative)
+tax.consensus(ids_or_weights, threshold=0.9, exclude=tax.uninformative)
 tax.stats()
 
 other = omnitax.open("taxonomy.sqlite", "gtdb:232")
-tax.translate("562", other, threshold=0.5)   # through shared genomes
+tax.translate("562", other, threshold=0.9)   # through shared genomes
 tax.translate("562", other, top=0.95)        # multitax's top_perc heuristic
 
 small = tax.subset(["g__Escherichia"], descendants=True)  # → new in-memory Taxonomy
@@ -130,24 +130,38 @@ nothing is ever half-edited.  `save()` writes a taxonomy into a SQLite file.
 One function covers all of them.  Given weighted nodes (a node may appear with
 the number of genomes behind it):
 
-* `threshold=t` (default 0.5): the deepest node that strictly more than `t` of
+* `threshold=t` (default 0.9): the deepest node that strictly more than `t` of
   the weight has as ancestor-or-self.  `threshold=1.0` is the strict LCA.
-  This is the majority rule used by CAT/BAT.
-* `top=p`: multitax's heuristic: keep the most common nodes until they cover
-  `p` of the weight, then take their LCA.
+  With `t=0.5` this is the majority rule used by CAT/BAT.
+* `top=p`: multitax's heuristic: keep the most common nodes (ties: the deeper,
+  then the smaller id, so the input order never matters) until they cover `p`
+  of the weight, then take their LCA.  Giving both `threshold` and `top` is a
+  `ValueError`.
 * `exclude`: subtrees whose members do not vote (for NCBI: *unclassified
   sequences*, *other sequences*, *environmental samples*;
   `tax.uninformative`).
 * `ranks`/`formal`: lift the result to the nearest ancestor-or-self with a
   listed rank, optionally skipping informally named species
-  (NCBI `specified_species = 0`).
+  (NCBI `specified_species = 0`).  The result is `None` when nothing at or
+  above the consensus has one of the ranks: the signal, in a nearest-taxon walk
+  over ever larger clades, to try the next one.
 
 Translation from taxonomy A to B maps a node of A to the genomes under it, the
 genomes to their nodes in B (accessions matched with or without version), and
 runs the consensus on those.  The same mechanism converts between GTDB
-releases.  Which rule works best is measured, not argued: a leave-out
-benchmark (GTDB genomes with known NCBI taxid) reports precision against depth
-for each rule and parameter.
+releases.  Accessions are normalised to genome keys (`genome_key`: the digits
+of `GCF_000005845.2`) inside the stores; every public method that takes
+accessions (`genome`, `with_genomes`, `save`, loaders) accepts raw ones,
+`RS_GCF_…`, `GCA_…`, versioned or not.
+
+Which rule works best is measured, not argued.  The leave-out benchmark
+([benchmarks/README.md](https://github.com/Abrinca/omnitax/blob/main/benchmarks/README.md):
+GTDB r232 genomes with known NCBI taxid, placed into NCBI, standard ranks) shows
+that `threshold` beats `top` at equal precision (it never answers "none", and
+resolves deeper), and that 0.5 is too eager: leaving out a whole species,
+precision is 68 % at 0.5, 81 % at 0.7, **91 % at 0.9** (mean rank still
+2.6 of 6, 17 % of answers at genus or below), 93 % at 0.95 and 0.99, where
+resolution collapses.  0.9 is the elbow, hence the default.
 
 ## SQLite file
 
@@ -176,7 +190,7 @@ taxonomy for `children`.
 
 Writes: one transaction per taxonomy, replacing an existing `kind:version` inside it.  A new file is
 written as `FILE.part` without a journal and renamed; an existing file keeps its rollback journal
-and takes the lock only for the commit.  Indexes exist before the insert (random inserts, still fast:
+and takes the lock only for the commit, and is `VACUUM`ed afterwards when a taxonomy was replaced.  Indexes exist before the insert (random inserts, still fast:
 NCBI in about 35 s).
 
 ## Server
@@ -191,8 +205,10 @@ keys; a client that gets `truncated` refuses and says to translate locally) and
 `Rows` has four independent iterables; `--no-export` refuses them).  Algorithms run in the client.
 
 `ancestors` answers `{lineages: {id: [ids]}, nodes: {id: record}}`: every node once, since lineages
-share most of theirs, which is a clear win over omitting attributes (1000 random NCBI taxids: see
-the measurements in the changelog notes below).  The protocol is unchanged: `Rec`s with attrs.
+share most of theirs.  `ancestors(ids, attrs=True)` takes an internal flag: algorithms that only need
+ids (consensus, subset, the lineage columns of `write`) pass `attrs=False` and a remote store leaves
+the attributes out of the wire (1000 random NCBI taxids: 1.0 MB with, about 0.18 MB without);
+`Taxon.lineage` and `closest` keep them.  Local stores ignore the flag.
 
 Rate limit, trusted proxies, privileged tokens, Unix socket mode and clean-up are the first
 omnitax's, unchanged; the limit now covers every endpoint except `/` and `/health`.
@@ -220,11 +236,6 @@ omnitax's, unchanged; the limit now covers every endpoint except `/` and `/healt
   `cache_dir` (an existing file is reused; delete it to refresh).  There is no
   separate `output` option.  Assembly summaries are streamed and never stored
   unless `cache_dir` is given.
-* `top=p` takes the most common nodes until they cover `p`, then their LCA, as
-  multitax does.  On real data (all GTDB genomes of *Escherichia* to NCBI) it
-  climbs high (`top=0.95` gave *Bacteria*) since a few stray genomes belong to
-  the 95%; the threshold rule is the one to prefer, which the planned
-  benchmark should confirm.
 * Memory: parsing NCBI (3.0M nodes) peaks at 1.5 GB, OTT (4.5M) at about 3 GB.
   Nodes are tuples sharing interned ids and one attribute dict per distinct
   attribute set.

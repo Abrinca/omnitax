@@ -59,5 +59,6 @@ leaves them out.
 a taxonomy of the same `kind:version` is deleted in the same transaction, so a failure leaves the
 file as it was, and readers see the old or the new taxonomy, never half of one. A file that does
 not exist yet is written next to its path (`.part`, without a journal, much faster) and renamed into
-place, so a failed first build leaves nothing. Replacing frees pages but does not shrink the file;
-run `sqlite3 FILE VACUUM` to reclaim them.
+place, so a failed first build leaves nothing. After a **replacement** the file is
+`VACUUM`ed, so it shrinks to what it holds (this needs free disk space of about the file's size and
+holds the write lock for a while; adding a new taxonomy needs neither).

@@ -132,7 +132,7 @@ class SqliteStore:
             pending = {asked: moved[current] for asked, current in missing.items() if current in moved}
         return found
 
-    def ancestors(self, ids: Sequence[str]) -> dict[str, list[Rec]]:
+    def ancestors(self, ids: Sequence[str], attrs: bool = True) -> dict[str, list[Rec]]:
         start = self.nodes(ids)
         known = {rec.id: rec for rec in start.values()}
         frontier = {r.parent for r in known.values() if r.parent} - known.keys()

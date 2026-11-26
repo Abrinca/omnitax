@@ -82,5 +82,6 @@ and the others' downloads; delete the NCBI one):
 omnitax build -o /srv/omnitax/taxonomies.sqlite ncbi
 ```
 
-A running server serves the new taxonomy from its next request on, with no restart. Replacing frees
-pages but does not shrink the file; `sqlite3 FILE VACUUM` reclaims them.
+A running server serves the new taxonomy from its next request on, with no restart. When a build replaced a
+taxonomy, the file is `VACUUM`ed afterwards so it does not keep the old copy's pages; that needs free
+disk space of about the file's size.
