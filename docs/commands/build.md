@@ -10,7 +10,7 @@ Adds taxonomies to a SQLite file (created if it does not exist). One file holds 
 [`omnitax.open`](../guides/python-api.md#files) read it. The files are parsed as a stream straight
 into the file, so a build needs little memory (`omnitax.load` does the same into a temporary file, see [the Python guide](../guides/python-api.md#loading-taxonomies); `omnitax build` is `load(..., path=FILE)`).
 
-A `SPEC` is `kind[:version][+modifier]...`:
+A `SPEC` is `kind[:version][+modifier]...`. **Each taxonomy is one spec**, and its modifiers combine with `+`: `ncbi+assemblies+gtdb:232` is NCBI with both kinds of genome links. Two specs of the same taxonomy (`ncbi+assemblies ncbi+gtdb:232`, or `ncbi ncbi:current`) are refused before anything is downloaded, because the second would replace the first and the file would lose its links. The kinds:
 
 | SPEC | Source |
 |---|---|
@@ -40,7 +40,7 @@ files; with `--file`, pass them too).
 | `-q`, `--quiet` | off | no progress output (downloads, steps, counts); warnings stay |
 | `--log-level LEVEL` | `info` | the library logs to the `omnitax` logger and the command prints it: `info` the steps and the genome links per source, `warning` also the number of genomes the sources disagree on, `debug` examples of them |
 
-A taxonomy with the same `kind:version` is **replaced** in one transaction: a failed build leaves the
+A taxonomy with the same `kind:version` is **replaced** in one transaction (the build says so, and when the old one had link sources, which of them and how many links, as a warning: a rebuild of `ncbi` alone drops the genome links an earlier `ncbi+assemblies` had): a failed build leaves the
 file as it was, a first build that fails leaves nothing, and a running server serves the old or the
 new taxonomy, never half of one.
 

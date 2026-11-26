@@ -29,6 +29,21 @@ def _main(capsys, *argv: str) -> tuple[int, list[list[str]], str]:
 
 
 class TestBuild:
+    def test_two_specs_of_one_taxonomy_are_refused_before_anything_happens(self, tmp_path, capsys) -> None:
+        out = tmp_path / "t.sqlite"
+        for specs, suggestion in ((["ncbi+assemblies", "gtdb:232", "ncbi+gtdb:232"], "ncbi+assemblies+gtdb:232"), (["gtdb", "gtdb:232"], "gtdb"), (["ncbi", "ncbi:current"], "ncbi")):
+            code, _, err = _main(capsys, "build", "-o", str(out), "-q", *specs)
+            assert code == 1 and "is given 2 times" in err and f"did you mean {suggestion}?" in err and not out.exists()
+
+    def test_replacing_a_taxonomy_says_what_it_had(self, tmp_path, capsys) -> None:
+        out = tmp_path / "t.sqlite"
+        build = ["build", "-o", str(out), f"--file=ncbi={DATA / 'ncbi'}", "--file", f"gtdb-links={DATA / 'gtdb' / 'bac120_metadata_r232.tsv'}", "--no-fuzzy"]
+        assert _main(capsys, *build, "ncbi:current+gtdb:232")[0] == 0
+        code, _, err = _main(capsys, *build, "-q", "ncbi:current")  # a second run, without the links
+        assert code == 0 and "replacing ncbi:current (it had the links of gtdb:232: " in err
+        code, _, err = _main(capsys, *build, "-q", "ncbi:current")
+        assert "replacing" not in err  # nothing it had is lost now: an info, not shown with -q
+
     def test_build_adds_taxonomies_and_replaces_by_label(self, tmp_path, capsys) -> None:
         out = tmp_path / "t.sqlite"
         gtdb = [f"--file=gtdb={DATA / 'gtdb' / n}" for n in ("bac120_taxonomy_r232.tsv", "ar53_taxonomy_r232.tsv")]
@@ -39,7 +54,7 @@ class TestBuild:
         assert omnitax.open(out, "ncbi").link("GCF_000005845.2").taxon.id == "83333"  # the links are genomes of NCBI
         assert omnitax.taxonomies(out)[1]["links"] == 6  # the metadata lists seven genomes, one has no taxid
         assert cli.main(["build", "-q", "-o", str(out), f"--file=ncbi={DATA / 'ncbi'}", "--no-fuzzy", "ncbi:current"]) == 0
-        assert capsys.readouterr().err == "" and omnitax.taxonomies(out)[1]["fuzzy"] is False and omnitax.taxonomies(out)[1]["links"] == 0
+        assert capsys.readouterr().err.startswith("omnitax: replacing ncbi:current (it had the links of gtdb:232: 6") and omnitax.taxonomies(out)[1]["fuzzy"] is False and omnitax.taxonomies(out)[1]["links"] == 0
 
     def test_representatives_and_urls(self, tmp_path, capsys) -> None:
         out = tmp_path / "t.sqlite"
@@ -301,3 +316,35 @@ class TestServe:
         assert result.returncode == 1 and "not found" in result.stderr
         env = {k: v for k, v in os.environ.items() if k != "OMNITAX_DB"}
         assert "no taxonomy file" in _run("serve", "--socket", str(tmp_path / "s"), check=False, env=env).stderr
+
+
+class TestFileErrors:
+    def test_a_directory_or_a_file_that_is_not_ours_is_a_clear_error(self, tmp_path, capsys) -> None:
+        text = tmp_path / "notes.txt"
+        text.write_text("not a database\n")
+        code, _, err = _main(capsys, "list", "--db", str(tmp_path))
+        assert code == 1 and f"{tmp_path} is not a file" in err and "disk I/O" not in err
+        code, _, err = _main(capsys, "list", "--db", str(text))
+        assert code == 1 and "is not an omnitax file" in err
+        code, _, err = _main(capsys, "lookup", "--db", str(tmp_path / "missing.sqlite"), "562")
+        assert code == 1 and "not found" in err
+        code, _, err = _main(capsys, "build", "-o", str(tmp_path), "-q", "gtdb:232", "--file", f"gtdb={DATA / 'gtdb' / 'bac120_taxonomy_r232.tsv'}")
+        assert code == 1 and "is a directory" in err
+
+    def test_a_file_given_as_an_argument_is_hinted_as_db(self, tmp_path, capsys) -> None:
+        out = tmp_path / "t.sqlite"
+        assert _main(capsys, "build", "-o", str(out), "-q", f"--file=ncbi={DATA / 'ncbi'}", "ncbi:current")[0] == 0
+        with pytest.raises(SystemExit) as raised:
+            cli.main(["list", str(out)])
+        assert raised.value.code == 2 and f"did you mean --db {out}?" in capsys.readouterr().err
+        with pytest.raises(SystemExit):
+            cli.main(["list", "nonsense"])
+        assert "did you mean" not in capsys.readouterr().err  # only for a file that exists
+
+    def test_help_leads_with_db_and_says_it_reads_a_local_file(self, capsys) -> None:
+        for command in ("list", "lookup", "translate", "export-taxdump", "annotate"):
+            with pytest.raises(SystemExit):
+                cli.main([command, "--help"])
+            out = capsys.readouterr().out
+            usage = out.split("\n\n")[0]
+            assert usage.index("--db FILE") < min(usage.index(o) for o in ("--socket", "--url", "-t NAME")) and "no server needed" in out

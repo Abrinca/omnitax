@@ -121,6 +121,17 @@ def _drop(db: sqlite3.Connection, tid: int) -> None:
     db.execute("DELETE FROM taxonomy WHERE id = ?", (tid,))
 
 
+def _replace(db: sqlite3.Connection, kind: str, version: str) -> bool:
+    """Drop the taxonomy ``kind:version`` if the file has it, and say so (a warning when it had links, which only what the new rows bring replaces)."""
+    found = db.execute("SELECT id FROM taxonomy WHERE kind = ? AND version = ?", (kind, version)).fetchall()
+    for (old,) in found:
+        had = db.execute("SELECT label, links FROM link_source WHERE taxonomy = ? ORDER BY id", (old,)).fetchall()
+        what = f" (it had the links of {', '.join(f'{label}: {count:,}' for label, count in had)}; only what the new rows have is kept)" if had else ""
+        log.log(logging.WARNING if had else logging.INFO, "replacing %s:%s%s", kind, version, what)
+        _drop(db, old)
+    return bool(found)
+
+
 class _Attrs:
     """The attribute sets of nodes and links, one JSON document per distinct set (a row of ``attrs``, shared by whoever has it)."""
 
@@ -240,6 +251,8 @@ def write_taxonomy(
     twice by one source is a ``ValueError``, and so is a source of links of two kinds.  Progress goes to the ``omnitax`` logger (INFO)."""
     version = version or ""
     path = Path(path)
+    if path.is_dir():
+        raise IsADirectoryError(f"{path} is a directory: give the SQLite file to write")
     new = not path.exists()
     target = path.with_name(path.name + ".part") if new else path
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -260,11 +273,7 @@ def write_taxonomy(
         _run(db, TABLES)
         db.execute("CREATE TEMP TABLE IF NOT EXISTS name_stage (seq INTEGER PRIMARY KEY, taxonomy INTEGER, node TEXT, name TEXT, class TEXT, lc TEXT, pref INTEGER, rank TEXT)")
         db.execute(f"PRAGMA user_version = {LAYOUT}")
-        replaced = False
-        for (old,) in db.execute("SELECT id FROM taxonomy WHERE kind = ? AND version = ?", (kind, version)).fetchall():
-            log.info("replacing %s:%s", kind, version)
-            _drop(db, old)
-            replaced = True
+        replaced = _replace(db, kind, version)
         tid = db.execute(
             "INSERT INTO taxonomy (kind, version, built, fuzzy, meta) VALUES (?,?,?,?,?)",
             (kind, version, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), int(fuzzy), json.dumps(dict(rows.meta))),

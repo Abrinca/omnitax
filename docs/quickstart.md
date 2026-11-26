@@ -3,7 +3,7 @@
 ## 1. Build a file
 
 ```bash
-omnitax build -o taxonomies.sqlite ncbi gtdb:232 ncbi+gtdb:232
+omnitax build -o taxonomies.sqlite ncbi+gtdb:232 gtdb:232
 ```
 
 This downloads the taxonomies (about 500 MB) and adds them to one SQLite file. The third spec gives NCBI the genomes of GTDB 232, so the two can be translated. See [`build`](commands/build.md).

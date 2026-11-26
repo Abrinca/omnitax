@@ -62,6 +62,8 @@ def connect(path: str | os.PathLike[str]) -> sqlite3.Connection:
         identity = path.stat().st_ino
     except OSError as error:
         raise FileNotFoundError(f"taxonomy file {path} not found") from error
+    if not path.is_file():
+        raise IsADirectoryError(f"{path} is not a file: a taxonomy file made by `omnitax build` is expected")
     connections = _local.__dict__.setdefault("connections", {})
     if (entry := connections.get(path)) and entry[0] == identity:
         return entry[1]

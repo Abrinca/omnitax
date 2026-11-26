@@ -41,7 +41,7 @@ def _share(text: str) -> float | Literal[False]:
 def _address_options(parser: argparse.ArgumentParser) -> None:
     where = parser.add_argument_group("where the taxonomies are [default: $OMNITAX_DB, $OMNITAX_URL, $OMNITAX_SOCKET, the default socket]")
     one = where.add_mutually_exclusive_group()
-    one.add_argument("--db", metavar="FILE", help="a taxonomy file")
+    one.add_argument("--db", metavar="FILE", help="a taxonomy file on this machine, as made by `omnitax build`: read directly, no server needed")
     one.add_argument("--socket", metavar="PATH", help="Unix socket of a server")
     one.add_argument("--tcp", metavar="HOST:PORT", help="address of a server")
     one.add_argument("--url", metavar="URL", help="base URL of a server, http:// or https://, with an optional path prefix")
@@ -74,6 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     for name, text in (("list", "list the taxonomies"), ("lookup", "taxa by id or exact name"), ("lineage", "lineages of taxa"), ("search", "taxa by the start of a name"), ("translate", "a taxon in another taxonomy, through shared genomes"), ("link", "a taxon by link: a genome accession (default), a sequence accession, or an id of another taxonomy")):
         command = sub.add_parser(name, help=text, description=text[0].upper() + text[1:] + ".")
+        _address_options(command)  # first, so that --db FILE leads the usage
         if name == "list":
             command.add_argument("--json", action="store_true", help="the full entries as JSON, with the provenance of every source file (URL or path, size, sha256, whether it matched the publisher's checksum)")
         if name in ("lookup", "lineage", "translate", "link"):
@@ -106,19 +107,19 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "translate":
             command.add_argument("--via", action="append", metavar="KIND", help="go through links of this kind only (genome, seq, ncbi, ...); repeat for several [every kind the two taxonomies share]")
             command.add_argument("--to-source", action="append", metavar="LABEL", help="as --source, for the taxonomy translated into")
-        _address_options(command)
 
     export = sub.add_parser("export-taxdump", help="write a taxonomy as NCBI-style taxdump files", description="Writes nodes.dmp, names.dmp, merged.dmp, delnodes.dmp and taxid.map (link key to taxid) of one taxonomy into DIRECTORY, for Kraken2, KMCP, ganon or TaxonKit. Ids that are numbers (NCBI) stay; others are made as TaxonKit's create-taxdump makes them (the ids of gtdb-taxdump).")
+    _address_options(export)
     export.add_argument("directory", metavar="DIRECTORY")
     export.add_argument("--ids", choices=("auto", "keep", "hash"), default="auto", help="auto: keep ids that are all numbers, else hash them as TaxonKit does [auto]")
     export.add_argument("--genome-nodes", action=argparse.BooleanOptionalAction, default=None, help="make the genomes no-rank nodes under their species, named by assembly number, as gtdb-taxdump does [for GTDB]")
     export.add_argument("--kind", default=GENOME, metavar="KIND", help="the kind of link keys in taxid.map: genome, seq, ... [genome]")
     export.add_argument("--source", action="append", metavar="LABEL", help="only the links of this source in taxid.map; repeat for several [all of the kind]")
     export.add_argument("--rank", action="append", default=[], metavar="FROM=TO", help="write a rank under another name, e.g. domain=superkingdom (hashed ids write that one anyway); repeatable")
-    _address_options(export)
 
     annotate = sub.add_parser("annotate", help="add taxa to the rows of a table", description="Reads a delimited table (FILE or standard input), takes the taxa named by one of its columns, appends columns about them (the lineage, a rank, ...) and writes the table (standard output, or -o).")
-    annotate.add_argument("file", nargs="?", metavar="FILE", help="[default: standard input]")
+    _address_options(annotate)
+    annotate.add_argument("file", nargs="?", metavar="FILE", help="the table [default: standard input]")
     annotate.add_argument("--column", default="1", metavar="NAME|N", help="the column with the taxa: its header name, or its number from 1 [1]")
     annotate.add_argument("--by", choices=BY, default="id", help="what the column holds: id (merged ids work), name (exact; homonyms are ambiguous), link (keys of --kind: genome accessions, ...) [id]")
     annotate.add_argument("--add", default="id,name,rank", metavar="COLUMNS", help=f"columns to append, comma separated: {', '.join(COLUMNS)}, or a rank of the taxonomy such as genus or species [id,name,rank]")
@@ -130,7 +131,6 @@ def build_parser() -> argparse.ArgumentParser:
     annotate.add_argument("--gca-gcf", action="store_true", help="for --by link, genomes: GCA_ and GCF_ accessions of one number are one genome")
     annotate.add_argument("--source", action="append", metavar="LABEL", help="for --by link: use only this link source; repeat for several, best first")
     annotate.add_argument("-o", "--output", metavar="FILE", help="[default: standard output]")
-    _address_options(annotate)
 
     serve = sub.add_parser("serve", help="serve a taxonomy file over HTTP (needs the 'server' extra)", description="Serve every taxonomy of FILE on a Unix socket (the default, or --socket), on --tcp HOST:PORT, or on both.")
     serve.add_argument("file", nargs="?", metavar="FILE", help="[default: $OMNITAX_DB]")
@@ -177,6 +177,7 @@ def cmd_build(args: argparse.Namespace) -> int:
             kind, _, path = entry.partition("=")
             where[kind].append(path)
     log = _log_to_stderr("warning" if args.quiet else args.log_level)
+    loaders.check_specs(args.specs)  # before anything is downloaded
     progress = None if args.quiet else ProgressPrinter(sys.stderr)
     for spec in args.specs:
         kind, version, options = loaders.parse_spec(spec)
@@ -359,7 +360,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args, extra = parser.parse_known_args(argv)
+    if extra:
+        files = [e for e in extra if not e.startswith("-") and os.path.isfile(e)]
+        parser.error(f"unrecognized arguments: {' '.join(extra)}" + (f" (did you mean --db {files[0]}? A taxonomy file is given with --db, not as an argument)" if files else ""))
     commands = {"build": cmd_build, "list": cmd_list, "lookup": cmd_lookup, "lineage": cmd_lineage, "search": cmd_search, "translate": cmd_translate, "link": cmd_link, "annotate": cmd_annotate, "export-taxdump": cmd_export_taxdump, "serve": cmd_serve}
     try:
         return int(commands[args.command](args))

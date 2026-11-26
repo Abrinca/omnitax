@@ -38,7 +38,7 @@ Python 3.12 or newer.
 ## Use
 
 ```bash
-omnitax build -o taxonomies.sqlite ncbi gtdb:232 ncbi+gtdb:232    # downloads about 500 MB, takes minutes
+omnitax build -o taxonomies.sqlite ncbi+gtdb:232 gtdb:232    # downloads about 500 MB, takes minutes
 omnitax lookup --db taxonomies.sqlite -t ncbi 562 "Homo sapiens"
 omnitax translate --db taxonomies.sqlite -t gtdb:232 --to ncbi "s__Escherichia coli"
 ```

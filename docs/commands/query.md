@@ -63,7 +63,7 @@ omnitax translate --db taxonomies.sqlite -t gtdb:232 --to ncbi --ranks gtdb --ex
 
 | Option | Meaning |
 |---|---|
-| `--db FILE` | a taxonomy file |
+| `--db FILE` | a taxonomy file on this machine, as `omnitax build` makes it: read directly, **no server needed**. It is an option, not an argument: `omnitax list taxonomies.sqlite` is refused with a hint (`did you mean --db taxonomies.sqlite?`). A directory or another kind of file is an error that says so |
 | `--socket PATH` | the Unix socket of a server |
 | `--tcp HOST:PORT` | the address of a server |
 | `--url URL` | the base URL of a server, `http://` or `https://`, optionally with a path prefix |

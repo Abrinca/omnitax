@@ -504,6 +504,22 @@ def parse_spec(spec: str) -> tuple[str, str | None, dict[str, Any]]:
     return kind, version or None, options
 
 
+def check_specs(specs: Sequence[str]) -> None:
+    """Refuse specs that make the same taxonomy (the same kind and version, the default version resolved): the second would replace the first in a file,
+    so ``ncbi+assemblies`` and ``ncbi+gtdb:232`` must be one spec, ``ncbi+assemblies+gtdb:232``.  Nothing is read or downloaded."""
+    seen: dict[tuple[str, str | None], list[str]] = {}
+    for spec in specs:
+        kind, version, _ = parse_spec(spec)
+        default = SPECS[kind].versions[0] if kind in SPECS and SPECS[kind].versions else "current" if kind == "ncbi" else None
+        seen.setdefault((kind, version or default), []).append(spec)
+    for (kind, version), same in seen.items():
+        if len(same) > 1:
+            heads = {s.split("+")[0] for s in same}
+            modifiers = [m for s in same for m in s.split("+")[1:]]
+            combined = "+".join([min(heads, key=len), *dict.fromkeys(modifiers)])
+            raise ValueError(f"{kind}{':' + version if version else ''} is given {len(same)} times ({', '.join(same)}): each taxonomy is one spec, and the modifiers combine with +; did you mean {combined}?")
+
+
 def _dump_date(version: str | None, date: str | None) -> str | None:
     """The version of an NCBI dump is its date; a date asked for must be the dump's, a label is a label."""
     if version in (None, "current"):

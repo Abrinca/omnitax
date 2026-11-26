@@ -1,0 +1,7 @@
+r		no rank	root
+A	r	genus	Alpha
+A	r	genus	AlphaDup
+B	NOPE	genus	Dangling
+X	Y	no rank	cx
+Y	X	no rank	cy
+short	r
