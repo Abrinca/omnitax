@@ -19,6 +19,7 @@ from .paths import check_socket_path, default_socket_path, parse_tcp
 from .store import MATCHES
 
 PROG = "omnitax"
+LOG_LEVELS = ["critical", "error", "warning", "info", "debug"]
 
 
 def _address_options(parser: argparse.ArgumentParser) -> None:
@@ -45,11 +46,12 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--file", action="append", default=[], metavar="KIND=PATH", help="use a local file instead of downloading (repeatable; KIND is a kind, or gtdb-links for the GTDB metadata)")
     build.add_argument("--url", action="append", default=[], metavar="KIND=URL", help="download from this URL instead of the default (repeatable)")
     build.add_argument("--cache-dir", metavar="DIR", help="keep downloads here and reuse them [default: temporary]")
-    build.add_argument("--no-fuzzy", action="store_true", help="skip the fuzzy-search index (about 12%% of an NCBI file)")
+    build.add_argument("--no-fuzzy", action="store_true", help="skip the word index: fuzzy, substring and word-start search (about 12%% of an NCBI file)")
     build.add_argument("--columns", default="id,parent,rank,name", help="custom: the columns of the file [id,parent,rank,name]")
     build.add_argument("--sep", default="\t", help="custom: the column separator [tab]")
     build.add_argument("--header", action="store_true", help="custom: the file has a header line")
-    build.add_argument("-q", "--quiet", action="store_true")
+    build.add_argument("-q", "--quiet", action="store_true", help="no progress, only warnings")
+    build.add_argument("--log-level", default="info", choices=LOG_LEVELS, help="[info]; debug names examples of genomes the sources disagree on")
 
     for name, text in (("list", "list the taxonomies"), ("lookup", "taxa by id or exact name"), ("lineage", "lineages of taxa"), ("search", "taxa by the start of a name"), ("translate", "a taxon in another taxonomy, through shared genomes"), ("genome", "genomes by accession: their taxon and organism name")):
         command = sub.add_parser(name, help=text, description=text[0].upper() + text[1:] + ".")
@@ -57,8 +59,9 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("queries", nargs="+", metavar={"lookup": "ID_OR_NAME", "genome": "ACCESSION"}.get(name, "ID"))
         if name == "search":
             command.add_argument("text", metavar="TEXT")
-            command.add_argument("--match", choices=MATCHES, default="prefix", help="exact: the whole name; prefix: names that start with TEXT; substring: that contain it; fuzzy: that resemble it [prefix]")
+            command.add_argument("--match", choices=MATCHES, default="prefix", help="exact: the whole name; prefix: names that start with TEXT, or a word of them does; substring: that contain it; fuzzy: that resemble it [prefix]")
             command.add_argument("--rank", metavar="RANK")
+            command.add_argument("--class", dest="name_class", action="append", metavar="CLASS", help="look only in names of this class (name is the scientific one; repeatable) [all, authorities only for exact]")
             command.add_argument("--limit", type=int, default=10, metavar="N")
         if name == "lineage":
             command.add_argument("--standard", action="store_true", help="one line per standard rank (domain ... species) instead")
@@ -71,6 +74,9 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--top", type=float, metavar="SHARE", help="instead: the LCA of the most common nodes covering this share")
         if name in ("translate", "genome"):
             command.add_argument("--gca-gcf", action="store_true", help="GCA_ and GCF_ accessions of one number are one genome [two]")
+            command.add_argument("--source", action="append", metavar="LABEL", help="use only the genome links of this source; repeat for several, best first [all; they must agree]")
+        if name == "translate":
+            command.add_argument("--to-source", action="append", metavar="LABEL", help="as --source, for the taxonomy translated into")
         _address_options(command)
 
     serve = sub.add_parser("serve", help="serve a taxonomy file over HTTP (needs the 'server' extra)", description="Serve every taxonomy of FILE on a Unix socket (the default, or --socket), on --tcp HOST:PORT, or on both.")
@@ -78,7 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--socket", metavar="PATH", help="[default, without --tcp: $XDG_RUNTIME_DIR/omnitax.sock]")
     serve.add_argument("--tcp", metavar="HOST:PORT", help="also (or only) listen on TCP")
     serve.add_argument("--no-export", action="store_true", help="refuse to stream whole taxonomies (the rows endpoints)")
-    serve.add_argument("--log-level", default="info", choices=["critical", "error", "warning", "info", "debug"])
+    serve.add_argument("--log-level", default="info", choices=LOG_LEVELS)
     return parser
 
 
@@ -87,6 +93,18 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _say(message: str) -> None:
     print(f"{PROG}: {message}", file=sys.stderr)
+
+
+def _log_to_stderr(level: str) -> logging.Logger:
+    """Where the library's ``omnitax`` logger goes when the command line runs it."""
+    logger = logging.getLogger("omnitax")
+    if not logger.handlers:
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter(f"{PROG}: %(message)s"))
+        logger.addHandler(handler)
+        logger.propagate = False
+    logger.setLevel(level.upper())
+    return logger
 
 
 def _row(*fields: object) -> None:
@@ -104,18 +122,16 @@ def cmd_build(args: argparse.Namespace) -> int:
         for entry in item:
             kind, _, path = entry.partition("=")
             where[kind].append(path)
-    log = None if args.quiet else _say
+    log = _log_to_stderr("warning" if args.quiet else args.log_level)
     progress = None if args.quiet else ProgressPrinter(sys.stderr)
     for spec in args.specs:
         kind, version, options = loaders.parse_spec(spec)
         if kind == "custom":
             options |= {"columns": args.columns.split(","), "sep": args.sep, "header": args.header}
-        if log:
-            log(spec)
+        log.info(spec)
         with loaders.source(kind, version, files[kind] or None, urls=urls[kind] or None, cache_dir=args.cache_dir, progress=progress, link_files=files["gtdb-links"], **options) as (rows, version, sources):
-            entry = write_taxonomy(args.output, rows, kind, version, sources, fuzzy=not args.no_fuzzy, log=log)
-        if log:
-            log(f"wrote {entry['label']} to {args.output}: {entry['nodes']:,} nodes, {entry['names']:,} names, {entry['genomes']:,} genomes")
+            entry = write_taxonomy(args.output, rows, kind, version, sources, fuzzy=not args.no_fuzzy)
+        log.info(f"wrote {entry['label']} to {args.output}: {entry['nodes']:,} nodes, {entry['names']:,} names, {entry['genomes']:,} genome links")
     return 0
 
 
@@ -134,15 +150,16 @@ def cmd_list(args: argparse.Namespace) -> int:
         client = api.client_for(kind, where, timeout=args.timeout, retries=args.retries)
         with client:
             entries = client.get("taxonomies")["taxonomies"]
-    _row("taxonomy", "nodes", "names", "aliases", "genomes", "fuzzy", "built")
+    _row("taxonomy", "nodes", "names", "aliases", "genomes", "genome_sources", "fuzzy", "built")
     for e in entries:
-        _row(e["label"], e["nodes"], e["names"], e["aliases"], e["genomes"], str(e["fuzzy"]).lower(), e["built"])
+        sources = ",".join(f"{label}={count}" for label, count in e["genome_sources"].items())
+        _row(e["label"], e["nodes"], e["names"], e["aliases"], e["genomes"], sources, str(e["fuzzy"]).lower(), e["built"])
     return 0
 
 
-def _taxon_row(taxon: Taxon, *front: object) -> None:
+def _taxon_row(taxon: Taxon, *front: object, back: tuple = ()) -> None:
     parent = taxon.parent
-    _row(*front, taxon.id, taxon.name, taxon.rank, parent.id if parent else None)
+    _row(*front, taxon.id, taxon.name, taxon.rank, parent.id if parent else None, *back)
 
 
 def cmd_lookup(args: argparse.Namespace) -> int:
@@ -175,10 +192,10 @@ def cmd_lineage(args: argparse.Namespace) -> int:
 
 def cmd_search(args: argparse.Namespace) -> int:
     with _connect(args) as tax:
-        _row("id", "name", "rank", "parent")
-        hits = tax.search(args.text, rank=args.rank, match=args.match, limit=args.limit)
-        for taxon in hits:
-            _taxon_row(taxon)
+        _row("id", "name", "rank", "parent", "matched", "class")
+        hits = tax.search(args.text, rank=args.rank, match=args.match, limit=args.limit, classes=args.name_class, details=True)
+        for hit in hits:
+            _taxon_row(hit.taxon, back=(hit.name, hit.name_class))
     return 0 if hits else 1
 
 
@@ -186,14 +203,14 @@ def cmd_genome(args: argparse.Namespace) -> int:
     from .core import Genome
 
     with _connect(args) as tax:
-        found = tax.genomes(args.queries, args.gca_gcf)
-        _row("accession", "found", "id", "name", "rank", "organism")
+        found = tax.genomes(args.queries, args.gca_gcf, args.source)
+        _row("accession", "found", "source", "id", "name", "rank", "organism")
         for query in args.queries:
             match found.get(query):
-                case Genome(accession, taxon, organism):
-                    _row(query, accession, taxon.id, taxon.name, taxon.rank, organism)
-                case [*stored]:
-                    _say(f"ambiguous: {query} is {', '.join(stored)}")
+                case Genome(accession, taxon, organism, source):
+                    _row(query, accession, source, taxon.id, taxon.name, taxon.rank, organism)
+                case [*links]:
+                    _say(f"ambiguous: {query} is " + ", ".join(f"{g.accession} [{g.source}] at {g.node}" for g in links))
                 case _:
                     _say(f"not found: {query}")
     return 0 if all(isinstance(found.get(q), Genome) for q in args.queries) else 1
@@ -204,7 +221,7 @@ def cmd_translate(args: argparse.Namespace) -> int:
     with _connect(args) as tax, _connect(args, args.to) as other:
         _row("id", "name", "to_id", "to_name", "to_rank", *(("support", "total") if args.details else ()))
         for query in args.queries:
-            result = tax.translate(query, other, weight=args.weight, cap=args.cap, gca_gcf=args.gca_gcf, threshold=args.threshold, top=args.top, details=args.details)
+            result = tax.translate(query, other, weight=args.weight, cap=args.cap, gca_gcf=args.gca_gcf, sources=args.source, other_sources=args.to_source, threshold=args.threshold, top=args.top, details=args.details)
             target = result.taxon if args.details else result
             extra = (f"{result.support:.4g}", f"{result.total:.4g}") if args.details else ()
             _row(query, tax[query].name, *((target.id, target.name, target.rank) if target else (None, None, None)), *extra)
@@ -219,13 +236,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     path = args.file or os.environ.get("OMNITAX_DB")
     if not path:
         raise ValueError("no taxonomy file given (FILE or $OMNITAX_DB)")
-    logger = logging.getLogger("omnitax")
-    if not logger.handlers:
-        handler = logging.StreamHandler(sys.stderr)
-        handler.setFormatter(logging.Formatter(f"{PROG}: %(message)s"))
-        logger.addHandler(handler)
-        logger.propagate = False
-    logger.setLevel(getattr(logging, args.log_level.upper()))
+    logger = _log_to_stderr(args.log_level)
     tcp = parse_tcp(args.tcp) if args.tcp is not None else None
     socket_path = check_socket_path(args.socket or default_socket_path()) if args.socket is not None or tcp is None else None
     catalog = Catalog(path, export=not args.no_export)

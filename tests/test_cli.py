@@ -71,6 +71,14 @@ class TestQueries:
         code, rows, _ = _main(capsys, "list")
         assert code == 0 and rows[0][:2] == ["taxonomy", "nodes"]
         assert {r[0]: r[1] for r in rows[1:]}["ncbi:current"] == "13" and "gtdb:232" in [r[0] for r in rows[1:]]
+        assert {r[0]: r[5] for r in rows[1:]}["multi:t"] == "A=3,B=3" and {r[0]: r[5] for r in rows[1:]}["ncbi:current"] == ""
+
+    def test_genome_sources_on_the_command_line(self, capsys) -> None:
+        code, rows, err = _main(capsys, "genome", "-t", "multi:t", "GCF_000000002.1", "GCF_000000001.1")
+        assert code == 1 and rows[1][:4] == ["GCF_000000001.1", "GCF_000000001.1", "A", "X"] and "ambiguous: GCF_000000002.1 is GCF_000000002.1 [A] at X, GCF_000000002.1 [B] at Y" in err
+        assert _main(capsys, "genome", "-t", "multi:t", "--source", "B", "--source", "A", "GCF_000000002.1")[1][1][3] == "Y"
+        base = ["translate", "-t", "multi:t", "--to", "tgt:t", "--weight", "genome", "--threshold", "0.5", "--details"]
+        assert _main(capsys, *base, "--source", "B", "Y")[1][1][2] == "U" and _main(capsys, *base, "Y")[1][1][2] == ""
 
     def test_lookup_by_id_alias_and_name(self, capsys) -> None:
         code, rows, _ = _main(capsys, "lookup", "562", "12", "Homo sapiens", "e. coli")
@@ -111,22 +119,25 @@ class TestQueries:
 
     def test_search_matches(self, capsys) -> None:
         assert [r[0] for r in _main(capsys, "search", "coli", "--match", "substring")[1][1:]] == ["562", "83333"]
-        assert _main(capsys, "search", "coli")[0] == 1 and _main(capsys, "search", "e. coli", "--match", "exact")[1][1][0] == "562"
+        assert _main(capsys, "search", "zzz")[0] == 1 and _main(capsys, "search", "e. coli", "--match", "exact")[1][1][0] == "562"
+        _, rows, _ = _main(capsys, "search", "eubacteria", "--class", "genbank common name")
+        assert rows[0][-2:] == ["matched", "class"] and rows[1] == ["2", "Bacteria", "domain", "1", "eubacteria", "genbank common name"]
+        assert _main(capsys, "search", "eubacteria", "--class", "name")[0] == 1 and _main(capsys, "search", "x", "--class", "nope")[0] == 1
 
     def test_genome_and_translate_details(self, capsys) -> None:
         code, rows, _ = _main(capsys, "genome", "-t", "ncbi:linked", "GCF_000005845.2", "GCA_000000001", "GCF_999")
-        assert code == 1 and rows[1] == ["GCF_000005845.2", "GCF_000005845.2", "83333", "Escherichia coli K-12", "no rank", "Escherichia coli str. K-12 substr. MG1655"]
-        assert rows[2][1:] == ["GCA_000000001.1", "562", "Escherichia coli", "species", "Escherichia coli"]  # the version was left out
+        assert code == 1 and rows[1] == ["GCF_000005845.2", "GCF_000005845.2", "gtdb:232", "83333", "Escherichia coli K-12", "no rank", "Escherichia coli str. K-12 substr. MG1655"]
+        assert rows[2][1:] == ["GCA_000000001.1", "gtdb:232", "562", "Escherichia coli", "species", "Escherichia coli"]  # the version was left out
         base = ["translate", "-t", "src:t", "--to", "dst:t", "--threshold", "0.5", "--weight", "genome", "--details"]
         code, rows, _ = _main(capsys, *base, "G")
         assert rows[0][-2:] == ["support", "total"] and rows[1] == ["G", "G", "T1", "T1", "species", "8", "11"]
 
     def test_genome_versions_ambiguity_and_sources(self, capsys) -> None:
         code, rows, err = _main(capsys, "genome", "-t", "gen:t", "GCF_000000002", "GCF_000000001", "GCF_000000004.1")
-        assert code == 1 and rows[1][:3] == ["GCF_000000002", "GCF_000000002.1", "B"]
-        assert "ambiguous: GCF_000000001 is GCF_000000001.1, GCF_000000001.2" in err and "not found: GCF_000000004.1" in err
+        assert code == 1 and rows[1][:4] == ["GCF_000000002", "GCF_000000002.1", "taxonomy", "B"]
+        assert "ambiguous: GCF_000000001 is GCF_000000001.1 [taxonomy] at B, GCF_000000001.2 [taxonomy] at C" in err and "not found: GCF_000000004.1" in err
         code, rows, _ = _main(capsys, "genome", "-t", "gen:t", "--gca-gcf", "GCF_000000004.1")
-        assert code == 0 and rows[1][:3] == ["GCF_000000004.1", "GCA_000000004.1", "B"]
+        assert code == 0 and rows[1][:4] == ["GCF_000000004.1", "GCA_000000004.1", "taxonomy", "B"]
         base = ["translate", "-t", "gen:t", "--to", "gen2:t", "--weight", "genome", "--threshold", "0.9", "B"]
         assert _main(capsys, *base)[1][1][2] == "X" and _main(capsys, *base, "--gca-gcf")[1][1][2] == "R2"
 

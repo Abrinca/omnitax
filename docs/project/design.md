@@ -102,10 +102,11 @@ id asked); `meta` is an attribute, not a call:
 | `nodes(ids)` | `{id: Rec}` |
 | `ancestors(ids)` | `{id: [Rec]}`, root first, the node last |
 | `children(ids)` | `{id: [Rec]}` |
-| `search(text, rank, match, limit)` | `[Rec]`: exact, then (by `match`) prefix, substring or fuzzy |
+| `search(text, rank, match, limit, classes)` | `[Hit(rec, name, name_class)]`: exact, then (by `match`) prefix, word start, substring or fuzzy |
+| `names(ids)` | `{id: [(name, class)]}`, the best first |
 | `of_rank(rank)` | every `Rec` of a rank, streamed |
 | `genomes(bases)` | `{versionless accession: [GenomeRow]}`: every stored version, with node and organism |
-| `genomes_under(id)` | `{accession: node id}` at and below a node |
+| `genomes_under(id)` | `[(accession, node id, source)]` at and below a node |
 | `rows()` | everything |
 
 A node of a taxonomy with several top nodes (GTDB, SILVA, Greengenes) hangs
@@ -125,15 +126,29 @@ for an accession with a version, the genomes of that version (only the other sou
 *ambiguous* (not found; `genomes()` lists the candidates) and none is unknown.  A versionless query
 therefore finds the genome if one version is stored, a query for a version that is not stored falls
 back to the only stored one.  `gca_gcf=True` makes `GCA_` and `GCF_` accessions of one number the same
-genome, by default they are two.  A taxonomy lists a genome once: a repeat, within `Rows` or through
-`with_genomes`, is a `ValueError` (the build of `ncbi+assemblies+gtdb:232` keeps the first of a
-repeated accession, as the two sources overlap).  Translation is a join on accessions.  GTDB's
+genome, by default they are two.  Translation is a join on accessions.  GTDB's
 metadata files carry the NCBI taxid of each genome; rather than a second kind
 of link, these are *genomes of the NCBI taxonomy*: `gtdb_links(version)`
-yields `(accession, ncbi taxid)`, and `load("ncbi", assemblies=links)` (or
+yields `(accession, ncbi taxid, organism, source)`, and `load("ncbi", assemblies=links)` (or
 `ncbi.with_genomes(links)`) adds them, merged taxids resolved.  `assemblies=True`
 streams NCBI's RefSeq and GenBank assembly summaries instead.  No special
 cross-taxonomy machinery: one table shape, one join, either direction.
+
+**Genome sources.**  The links of one taxonomy can come from several sources (NCBI with `ncbi-assemblies`,
+which NCBI keeps current, and `gtdb:232`, a snapshot of release time) and may disagree.  Every link has a
+`source` label (`GenomeRow.source`; the default is `taxonomy`, a loader's own links; `with_genomes(links, source=)`
+labels added ones), the file keeps the labels in the order they were built (`store.genome_sources`; the `genome` table has the
+label's number), and **nothing is dropped at build time**: a source that lists an accession twice is an error, different
+sources may list it, on different nodes.  `genome(acc, sources=)`, `genomes` and `translate(sources=, other_sources=)`
+take `sources`: a label, a list of labels in order of precedence, or `None` for all.  A lookup in *all*
+sources (`None`) finds the genome when they agree on the node and is *ambiguous* when they disagree: the
+candidates (`GenomeRow`, with their sources) are listed exactly as the versions of an ambiguous accession, one
+mechanism (`match_genome`).  With a list the first source that has the genome wins.  `translate` always
+resolves by precedence (the list, else the order of the build) so a genome votes once, with the node of its first
+source; a genome whose first link lies outside the subtree of the node being translated is not in that subtree
+(a second lookup, only for links of a later source).  `sources` is for the taxonomy translated from, `other_sources` for the
+one translated into.  The build logs the links per source at INFO and, at WARNING, the number of accessions the sources
+put on different nodes (examples at DEBUG): `omnitax build` shows how far GTDB's snapshot is behind.
 
 ### Read-only views, copying edits
 
@@ -212,11 +227,40 @@ turns the votes into the object): `support` is the weight at or below the *final
 `(Taxon, weight)`, heaviest first; for `translate` that is multitax's `translate(counts=True)`.  The default
 return stays the taxon, so nothing is built (no extra lookup) unless asked.
 
-**Search** has one parameter, `match`: `exact`, `prefix` (default), `substring`, `fuzzy`; each finds what
-the one before finds and then more, each node once, best first, so they nest cleanly (replacing `fuzzy=`).
-On SQLite, substring uses the vocabulary trigram index to expand each word of three letters or more to the
-words that contain it, the word index to find names with those words, and `instr` to check the rest;
-shorter words (or a taxonomy saved without the index) are scanned.
+**Search** is autocomplete (the tables are in the [Python guide](../guides/python-api.md#taxa)).  `match`: `exact`,
+`prefix` (default), `substring`, `fuzzy`, each finding what the one before finds and then more; the *kinds of
+match* inside them are tiers, tried in this order until `limit` nodes are found: equal; starts with; a later word
+starts with (`sapiens`); an abbreviated binomial (`e. coli`: first word starts with `e`, second with `coli`); for
+`substring` contains; for `fuzzy` resembles.  Inside a tier, names are ordered by `name_pref`: class (the node's own
+name, then synonyms and common names, then `includes`, `in-part` and `type material`; authorities only match
+exactly), then length, then standard rank first, then alphabetically, then node id; a node appears once, by its
+best name, and the answer says which (`Hit`, `Match`).  Names and queries pass through one `normalize` (case, diacritics,
+whitespace, `_` `-` brackets as blanks, quotes dropped, `×` as `x`), so what the user types and what is stored
+compare alike; the trailing space of a query is kept because it ends a word.  `classes` restricts the name classes
+and `rank` the rank, both inside the query; unknown ones are errors, the stores list what they have (`ranks`,
+`name_classes`).  Why the pieces are what they are:
+
+* A file keeps its names **in rank order**: the id of a name row is its rank, so "the best 10" is "the first 10 by
+  id" and any index that yields ids in order needs no sort.  `write_taxonomy` stages the names and inserts them sorted
+  by `(pref, lc, node, seq)`; `MemoryStore` sorts by the same key, so the three stores answer alike
+  (`tests/test_stores.py` compares them on adversarial names).
+* *Starts with*: a prefix with fewer than 3000 names (counted, capped, on `name_by_lc`) is read from that index and
+  sorted; a longer one (`e`, `esc`) reads the names of the taxonomy by id, that is in order of rank (or, with a
+  `rank`, those of that rank through `name_by_rank`), checks `lc` of each and stops at `limit`.  The matches of a
+  prefix with at least 3000 names are at least 1 in 1600 of the 4.8 million NCBI names, so a letter reads
+  hundreds of rows and the work is bounded by the limit and the density, not by the millions of names of `e`; nothing is
+  sorted.  *Word start* and *abbreviation* read the word index (`ft`, FTS5, yields rowids in order) for the first
+  word of the text and check each name (`instr(lc, ' ' || text)`), also in order of rank, stopping at `limit`.
+  `CROSS JOIN` fixes the join order (SQLite otherwise starts at the names and matches the index for each of them: minutes).
+  Word start, abbreviation and substring need the fuzzy index (the word index): a file built with `--no-fuzzy` has exact
+  matches and prefixes.
+* Authorities (1.16 million NCBI names such as `Homo sapiens Linnaeus, 1758`) are left out of the word index and of
+  default searches: they drown the real names (`escherichia` found *Leclercia* through "Escherich's ...").  An exact
+  match still finds them and `classes=["authority"]` asks for them (prefix and exact only).
+* Substring on SQLite needs a word of three letters or more (the trigram index narrows the names); otherwise there is
+  nothing to narrow by, a scan per keystroke is not acceptable, and it behaves as `prefix`.
+* Fuzzy search is a different method in memory (`difflib` on names) and in a file (words and trigrams), so the stores
+  agree on the other three modes and are only alike on fuzzy.
 
 **Genomes** may carry an organism name (NCBI assembly summaries, GTDB `ncbi_organism_name`).  `genome()`
 returns `Genome(accession, taxon, organism)` (`None` when unknown or ambiguous); `genomes(accessions)` is
@@ -231,7 +275,7 @@ nodes of the clade's rank; `details=True` gives that set with weights.
 **Metadata** (`Rows.meta`, `Taxonomy.meta`, the `meta` column of the `taxonomy` table, `GET
 /{taxonomy}/meta`): NCBI's division and genetic code tables, with ids as strings (JSON); a node's attrs
 hold the ids, so a genetic code is `tax.meta["genetic_codes"][str(t.attrs["genetic_code"])]`.  No NCBI
-specific property on `Taxon`: it stays generic.  SQLite layout version 4 (genome accessions, `base`).
+specific property on `Taxon`: it stays generic.  SQLite layout version 5 (genome accessions and sources, names in rank order).
 
 **Not done:** multitax's `latest` column of `write`: for a node of the taxonomy it is the node itself
 (merged ids are aliases, which `many` resolves), so the column would only repeat `id`.
@@ -247,9 +291,9 @@ name is fine for a file with one).  Every table is keyed by the taxonomy's row i
 | `taxonomy` | id, kind, version, sources, built, fuzzy, counts, meta (JSON) |
 | `attrs` | taxonomy, id, JSON: one row per *distinct* attribute set |
 | `node` | taxonomy, id, parent, rank, name, attrs (an `attrs.id`) |
-| `name` | taxonomy, node, name, class, lowercase name: **every** name, the node's own first (class `name`) |
+| `name` | taxonomy, node, name, class, normalised name (`lc`), rank of the node: **every** name, in rank order |
 | `alias` | taxonomy, old id, new id (NULL: deleted) |
-| `genome` | taxonomy, accession (upper case, no `RS_`/`GB_`), base (without version), node, organism (optional) |
+| `genome` | taxonomy, accession (upper case, no `RS_`/`GB_`), source (number), base (without version), node, organism (optional) |
 
 Deviations from the first sketch: attributes are interned in `attrs` (NCBI's attribute JSON
 would have been 400 MB of 1.1 GB; now it is a few thousand rows), and `name` holds the primary names

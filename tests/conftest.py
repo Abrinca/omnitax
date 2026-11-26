@@ -62,10 +62,31 @@ def genome_trees() -> dict[str, Taxonomy]:
     def tree(kind: str, nodes: list[tuple], genomes: list[tuple]) -> Taxonomy:
         return Taxonomy.from_rows(Rows([Rec(i, p, "no rank", i) for i, p in nodes], genomes=genomes), kind, "t")
 
+    def link(source: str, *pairs: tuple[str, str]) -> list[tuple]:
+        return [(acc, node, None, source) for acc, node in pairs]
+
     return {
+        "multi": tree(  # two sources: A and B agree on GCF_1 and disagree on GCF_2; GCF_3 is A's alone, GCF_4 B's
+            "multi", [("R", None), ("X", "R"), ("Y", "R"), ("Z", "R")],
+            link("A", ("GCF_000000001.1", "X"), ("GCF_000000002.1", "X"), ("GCF_000000003.1", "X")) + link("B", ("GCF_000000001.1", "X"), ("GCF_000000002.1", "Y"), ("GCF_000000004.1", "Z")),
+        ),
+        "tgt": tree("tgt", [("T", None), ("U", "T"), ("V", "T")], [("GCF_000000001.1", "U"), ("GCF_000000002.1", "U"), ("GCF_000000003.1", "U"), ("GCF_000000004.1", "V")]),
         "gen": tree("gen", [("R", None), ("B", "R"), ("C", "R")], [("GCF_000000001.1", "B"), ("GCF_000000001.2", "C"), ("GCF_000000002.1", "B"), ("GCA_000000003.1", "B"), ("GCF_000000003.1", "C"), ("GCA_000000004.1", "B")]),
         "gen2": tree("gen2", [("R2", None), ("X", "R2"), ("Y", "R2")], [("GCF_000000002.2", "X"), ("GCA_000000003.1", "X"), ("GCF_000000004.1", "Y"), ("GCF_000000001.7", "Y"), ("GCF_000000001.8", "X")]),
     }
+
+
+def name_tree() -> Taxonomy:
+    """Names that make autocomplete hard: classes, homonyms, hyphens, brackets, apostrophes, diacritics, a hybrid sign."""
+    from omnitax.store import Rec, Rows
+
+    nodes = [("1", None, "no rank", "life"), ("2", "1", "species", "Homo sapiens"), ("3", "1", "genus", "Homo"), ("4", "2", "subspecies", "Homo sapiens neanderthalensis"),
+             ("5", "1", "species", "Mentha x piperita"), ("6", "1", "no rank", "Gram-negative bacteria"), ("7", "1", "species", "Saccharomyces cerevisiae"),
+             ("8", "1", "species", "Müller"), ("9", "1", "genus", "Morus"), ("10", "1", "genus", "Morus"), ("11", "1", "species", "[Clostridium] scindens"),
+             ("12", "1", "species", "Candidatus Pelagibacter ubique"), ("13", "1", "species", "Escherichia coli"), ("14", "13", "strain", "Escherichia coli K-12")]
+    names = [("2", "human", "common name"), ("2", "Homo sapiens Linnaeus, 1758", "authority"), ("7", "baker's yeast", "common name"), ("9", "Morus <bird>", "unique name"),
+             ("10", "Morus <angiosperm>", "unique name"), ("14", "Escherichia coli str. K-12", "equivalent name"), ("13", "E. coli", "synonym"), ("13", "Escherichia coli (Migula 1895) Castellani and Chalmers 1919", "authority")]
+    return Taxonomy.from_rows(Rows([Rec(i, p, r, n) for i, p, r, n in nodes], names), "names", "t")
 
 
 def multitax_trees() -> dict[str, Taxonomy]:
@@ -94,7 +115,7 @@ def ncbi_file(tmp_path_factory) -> Path:
     Taxonomy(ncbi.with_genomes(gtdb_links()).store, "ncbi", "linked").save(path)
     load_gtdb().save(path)
     omnitax.load("custom", "t", files=[DATA / "custom.tsv"]).save(path)
-    for tree in (*weight_trees().values(), *genome_trees().values()):
+    for tree in (*weight_trees().values(), *genome_trees().values(), name_tree()):
         tree.save(path)
     return path
 

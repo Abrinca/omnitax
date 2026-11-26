@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 from pathlib import Path
@@ -11,11 +12,12 @@ from conftest import DATA, gtdb_links, load_gtdb
 
 import omnitax
 from omnitax import Taxonomy
+from omnitax.dbwrite import write_taxonomy
 
 
 def test_save_and_open_several_taxonomies(ncbi_file: Path) -> None:
     labels = [e["label"] for e in omnitax.taxonomies(ncbi_file)]
-    assert labels == ["custom:unit", "custom:t", "dst:t", "gen:t", "gen2:t", "gtdb:mt", "gtdb:v1", "gtdb:v2", "gtdb:232", "ncbi:mt", "ncbi:current", "ncbi:linked", "plain:t", "src:t"]
+    assert labels == ["custom:unit", "custom:t", "dst:t", "gen:t", "gen2:t", "gtdb:mt", "gtdb:v1", "gtdb:v2", "gtdb:232", "multi:t", "names:t", "ncbi:mt", "ncbi:current", "ncbi:linked", "plain:t", "src:t", "tgt:t"]
     entry = next(e for e in omnitax.taxonomies(ncbi_file) if e["label"] == "ncbi:current")
     assert entry["nodes"] == 13 and entry["aliases"] == 2 and entry["fuzzy"] is True
     assert omnitax.open(ncbi_file, "gtdb")["g__Escherichia"].name == "Escherichia"  # a bare kind
@@ -131,6 +133,18 @@ def test_genomes_resolve_merged_and_drop_unknown_taxids(tmp_path: Path) -> None:
     saved = omnitax.open(path)
     assert [saved.genome(f"GCF_{i}").taxon.id if saved.genome(f"GCF_{i}") else None for i in (1, 2, 3, 4)] == ["562", None, None, "562"]
     assert omnitax.taxonomies(path)[0]["genomes"] == 2 and gtdb_links()
+
+
+def test_building_logs_the_sources_and_warns_about_disagreements(tmp_path: Path, caplog) -> None:
+    ncbi = omnitax.load("ncbi", files=[DATA / "ncbi"])
+    rows = ncbi.store.rows()._replace(genomes=[("GCF_1.1", "562", None, "a"), ("GCF_2.1", "561", None, "a"), ("GCF_1.1", "564", None, "b"), ("GCF_2.1", "561", None, "b")])
+    with caplog.at_level(logging.DEBUG, logger="omnitax"):
+        entry = write_taxonomy(tmp_path / "t.sqlite", rows, "ncbi", "x")
+    assert entry["genome_sources"] == {"a": 2, "b": 2} and entry["genomes"] == 4
+    messages = [(r.levelname, r.getMessage()) for r in caplog.records]
+    assert ("INFO", "genomes from a: 2") in messages and ("INFO", "genomes from b: 2") in messages
+    assert ("WARNING", "the sources disagree on the node of 1 genomes (the first source wins in translations)") in messages
+    assert ("DEBUG", "disagreement: GCF_1.1 a=562, b=564") in messages
 
 
 def test_empty_taxonomy_in_memory_and_in_a_file(tmp_path: Path) -> None:

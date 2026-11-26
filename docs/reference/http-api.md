@@ -39,7 +39,7 @@ string); lists hold at most `max_batch` (1000) entries.
 version is an integer that changes with the wire format; `RemoteStore` refuses a server whose version is
 not its own (strict equality). An entry has `id`,
 `label` (`kind:version`), `kind`, `version`, `sources`, `built`, `fuzzy`, `nodes`, `names`,
-`aliases`, `genomes`.
+`aliases`, `genomes` (links), `genome_sources` (`{label: links}`, in the order they were built), `ranks` and `name_classes` (`{rank: nodes}`, `{class: names}`, most first).
 
 ## Records
 
@@ -54,16 +54,16 @@ node, under the id you asked for.
 | `ancestors` | `{"ids": [...], "attrs": true}` | `{"lineages": {id: [id, ...root first]}, "nodes": {id: record}}`: every node once, since lineages share most of theirs. `"attrs": false` leaves the records' `attrs` out (`null`); clients send it when they only need ids, as for a consensus (about 5 times smaller on NCBI) |
 | `children` | `{"ids": [...]}` | `{"children": {id: [record]}}`; ids without children are left out |
 | `names` | `{"ids": [...]}` | `{"names": {id: [[name, class], ...]}}`; the node's own name first, class `"name"` |
-| `search` | `{"text": "escherichia c", "rank": null, "match": "prefix", "limit": 10}` | `{"hits": [record]}`: names equal to the text (any case); for `match` `"prefix"` then names starting with it, `"substring"` names containing it, `"fuzzy"` similar ones (`"exact"`: only the first); one hit per node; `limit` at most 100. Fuzzy search on a taxonomy saved without its index is a `400` |
-| `genomes` | `{"bases": ["GCF_000005845"]}` | `{"genomes": {base: [[accession, node id, organism or null], ...]}}`: a base is an accession without its version (upper case, no `RS_`/`GB_`), the answer lists every stored version of it; unknown bases are left out. Choosing among versions is the client's job (see the [design](../project/design.md#genome-links-between-taxonomies)) |
-| `genomes_under` | `{"id": "561"}` | `{"genomes": {accession: node id}, "truncated": false}`; at most 500 000 genomes, more is `truncated` |
+| `search` | `{"text": "escherichia c", "rank": null, "match": "prefix", "limit": 10, "classes": null}` | `{"hits": [[id, parent, rank, name, attrs, matched name, name class], ...]}`: a record followed by the name that matched and its class; best first, one hit per node, `limit` at most 100. What matches and how it is ranked is in the [Python guide](../guides/python-api.md#taxa); `classes` is a list of name classes to look in (`null`: all for `"exact"`, all but `authority` otherwise), `text` is at most 200 characters, empty text gives no hits. A `rank` or class the taxonomy does not have, and fuzzy search on a taxonomy saved without its index, are a `400` |
+| `genomes` | `{"bases": ["GCF_000005845"]}` | `{"genomes": {base: [[accession, node id, organism or null, source], ...]}}`: a base is an accession without its version (upper case, no `RS_`/`GB_`), the answer lists every stored version and source of it; unknown bases are left out. Choosing among versions is the client's job (see the [design](../project/design.md#genome-links-between-taxonomies)) |
+| `genomes_under` | `{"id": "561"}` | `{"genomes": [[accession, node id, source], ...], "truncated": false}`; at most 500 000 links, more is `truncated` |
 
 `meta` answers the tables of the taxonomy (NCBI: `divisions`, `genetic_codes`; `{}` for others).
 
 ## Export
 
 `GET /{taxonomy}/rows/nodes`, `names`, `aliases` or `genomes` stream one JSON value per line: node
-records, `[node, name, class]`, `[old id, new id or null]` and `[accession, node, organism or null]`;
+records, `[node, name, class]`, `[old id, new id or null]` and `[accession, node, organism or null, source]`;
 `GET /{taxonomy}/rank/{rank}` the node records of one rank (URL-encode a rank with a space). They are what
 `Taxonomy.subset`, `prune`, `add`, `stats`, `write` and `save` need when the taxonomy is remote.
 `--no-export` answers `403`.

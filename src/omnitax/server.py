@@ -26,7 +26,6 @@ import logging
 import os
 import time
 from collections.abc import Callable, Iterable, Iterator
-from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +38,7 @@ from starlette.routing import Route
 
 from . import __version__
 from .sqlite import SqliteStore, list_taxonomies, pick
-from .store import API_VERSION, MATCHES, to_wire
+from .store import API_VERSION, MATCHES, MAX_QUERY, to_wire
 
 log = logging.getLogger("uvicorn.error")
 
@@ -97,7 +96,7 @@ async def _body(request: Request) -> dict[str, Any]:
 def _text(value: Any, what: str, empty: bool = False) -> str:
     if isinstance(value, int) and not isinstance(value, bool):
         value = str(value)
-    if not isinstance(value, str) or len(value) > 200 or not (value or empty):
+    if not isinstance(value, str) or len(value) > MAX_QUERY or not (value or empty):
         raise RequestError(f"{what} must be a short string")
     return value
 
@@ -165,8 +164,13 @@ def _search(store: SqliteStore, body: dict[str, Any]) -> Any:
         raise RequestError("'text' and 'rank' must be strings")
     if match not in MATCHES or not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         raise RequestError(f"'match' is one of {', '.join(MATCHES)} and 'limit' a positive integer")
-    hits = store.search(_text(text, "'text'", empty=True), None if rank is None else _text(rank, "'rank'"), match, min(limit, MAX_SEARCH))
-    return {"hits": [to_wire(r) for r in hits]}
+    classes = body.get("classes")
+    if classes is not None:
+        classes = _strings(body, "classes")
+    if (rank is not None and rank not in store.ranks) or any(c not in store.name_classes for c in classes or ()):
+        raise RequestError(f"unknown rank or name class (there are ranks {', '.join(store.ranks)} and name classes {', '.join(store.name_classes)})")
+    hits = store.search(_text(text, "'text'", empty=True), rank, match, min(limit, MAX_SEARCH), classes)
+    return {"hits": [[*to_wire(hit.rec), hit.name, hit.name_class] for hit in hits]}
 
 
 def _genomes(store: SqliteStore, body: dict[str, Any]) -> Any:
@@ -175,7 +179,7 @@ def _genomes(store: SqliteStore, body: dict[str, Any]) -> Any:
 
 def _genomes_under(store: SqliteStore, body: dict[str, Any]) -> Any:
     found = store.genomes_under(_text(body.get("id"), "'id'"), MAX_GENOMES)
-    return {"genomes": dict(islice(found.items(), MAX_GENOMES)), "truncated": len(found) > MAX_GENOMES}
+    return {"genomes": found[:MAX_GENOMES], "truncated": len(found) > MAX_GENOMES}
 
 
 def _ndjson(items: Iterable[Any], wire: Callable[[Any], Any]) -> StreamingResponse:

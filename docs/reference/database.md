@@ -1,7 +1,7 @@
 # Database
 
 `omnitax build` and `Taxonomy.save` write one SQLite file that holds any number of taxonomies, each
-addressed as `kind:version`. The layout is versioned (`PRAGMA user_version` is `4`); a file of
+addressed as `kind:version`. The layout is versioned (`PRAGMA user_version` is `5`); a file of
 another layout, or any other SQLite file, is refused with a message. Files are opened read-only
 (`mode=ro`, `query_only`), one connection per thread, and a file replaced by renaming another over it
 is reopened on the next call.
@@ -17,30 +17,40 @@ CREATE TABLE taxonomy (
     sources TEXT NOT NULL,                  -- JSON list of URLs or paths
     built TEXT NOT NULL, fuzzy INTEGER NOT NULL,
     nodes INTEGER, names INTEGER, aliases INTEGER, genomes INTEGER,
-    meta TEXT NOT NULL DEFAULT '{}');                -- JSON tables about the taxonomy (NCBI: divisions, genetic codes)
+    meta TEXT NOT NULL DEFAULT '{}',                -- JSON tables about the taxonomy (NCBI: divisions, genetic codes)
+    genome_sources TEXT NOT NULL DEFAULT '{}',      -- JSON {label: links}, in the order the sources were built
+    name_from INTEGER, name_to INTEGER,             -- the ids of the taxonomy's names (they are in rank order)
+    ranks TEXT NOT NULL DEFAULT '{}',               -- JSON {rank: nodes}
+    name_classes TEXT NOT NULL DEFAULT '{}');       -- JSON {class: names}
 CREATE TABLE attrs (taxonomy INTEGER, id INTEGER, json TEXT,       -- one row per distinct attribute set
     PRIMARY KEY (taxonomy, id)) WITHOUT ROWID;
 CREATE TABLE node (taxonomy INTEGER, id TEXT, parent TEXT,         -- parent is NULL for a root
     rank TEXT NOT NULL, name TEXT NOT NULL,
     attrs INTEGER,                                                  -- attrs.id, NULL when there are none
     PRIMARY KEY (taxonomy, id)) WITHOUT ROWID;
-CREATE TABLE name (id INTEGER PRIMARY KEY, taxonomy INTEGER, node TEXT,
-    name TEXT, class TEXT, lc TEXT);                                -- lc: lower case, for exact and prefix search
+CREATE TABLE name (id INTEGER PRIMARY KEY, taxonomy INTEGER, node TEXT,  -- the ids of a taxonomy are in rank order
+    name TEXT, class TEXT, lc TEXT,                                 -- lc: normalize(name), for exact and prefix search
+    rank TEXT);                                                     -- the rank of the node
 CREATE TABLE alias (taxonomy INTEGER, old TEXT, new TEXT,           -- new is NULL for a deleted id
     PRIMARY KEY (taxonomy, old)) WITHOUT ROWID;
 CREATE TABLE genome (taxonomy INTEGER, accession TEXT,              -- upper case, without RS_/GB_, with the version
+    source INTEGER,                                                 -- the label's position in taxonomy.genome_sources
     base TEXT,                                                      -- the accession without its version
     node TEXT, organism TEXT,
-    PRIMARY KEY (taxonomy, accession)) WITHOUT ROWID;
+    PRIMARY KEY (taxonomy, accession, source)) WITHOUT ROWID;
 CREATE INDEX node_by_parent ON node (taxonomy, parent);
 CREATE INDEX name_by_lc ON name (taxonomy, lc);
+CREATE INDEX name_by_rank ON name (taxonomy, rank);
 CREATE INDEX name_by_node ON name (taxonomy, node);
 CREATE INDEX genome_by_node ON genome (taxonomy, node);
 CREATE INDEX genome_by_base ON genome (taxonomy, base);
 ```
 
-- `name` holds **every** name of a node, its own first (class `name`), then synonyms, common
-  names and the like, so one index serves exact, prefix and synonym search. Attributes live in
+- `name` holds **every** name of a node (class `name` for its own, then synonyms, common names, `unique name`s such as
+  `Morus <bird>`, authorities, ...) in the order of rank (see the [design](../project/design.md#consensus-lca-and-translation) on search):
+  the id of a name is its rank, best first, so the best names of a prefix are the first ids, and `names()` is
+  `ORDER BY id`. `lc` is the name as `omnitax.store.normalize` makes it (case folded, diacritics removed, `-` `_` brackets as
+  blanks, quotes dropped); queries are normalised alike. One index (`name_by_lc`) serves exact and prefix search. Attributes live in
   `attrs` once per distinct set: NCBI has thousands of sets for three million nodes, and a reader
   loads them in one query.
 - `alias` maps merged ids to their replacement and deleted ids to `NULL`. Genomes whose node was
@@ -48,14 +58,16 @@ CREATE INDEX genome_by_base ON genome (taxonomy, base);
   deleted nodes are dropped.
 - A genome is stored under its full accession (`GCF_000005845.2`; GTDB's `RS_`/`GB_` prefix is removed, the
   case is upper), so the versions of an assembly and its `GCA_` and `GCF_` accessions are different genomes.
-  Writing the same accession twice is an error (the write fails, the file stays as it was). `base` is the
+  A source lists an accession once, several sources may list it (on different nodes, too); writing the same accession
+  twice for one source is an error (the write fails, the file stays as it was). `base` is the
   accession without its version, for looking up all versions of a number; how a query picks among them is
   one rule in `omnitax.store.match_genome`, not part of the file.
 
 ## Fuzzy-search index
 
 With `fuzzy` (the default) each taxonomy also gets three tables named after its id `N`: `ftN` (an
-FTS5 index of the words of all names except authorities and the like), `fwN` (the vocabulary of
+FTS5 index of the words of all names except authorities, in the order of rank: it yields names best first, which is
+how word starts, long prefixes and substrings are answered), `fwN` (the vocabulary of
 those words) and `fgN` (a trigram index of the vocabulary). A fuzzy query corrects each of its words
 against the vocabulary (shared trigrams, then edit distance), finds the names that contain the
 corrected words and ranks them by similarity to the whole query. `Taxonomy.save(path, fuzzy=False)`

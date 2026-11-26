@@ -24,8 +24,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
-from .core import STANDARD_RANKS, Taxonomy
-from .store import GenomeRow, Rec, Rows, genome_key
+from .core import Taxonomy
+from .store import STANDARD_RANKS, GenomeRow, Rec, Rows
 
 ROOT = Rec("root", None, "root", "root")  # taxonomies with several top nodes get this one on top
 
@@ -134,13 +134,14 @@ def _ncbi_nodes(files: Files) -> Iterator[Rec]:
 
 
 def ncbi_assemblies(cache_dir: str | Path | None = None) -> Iterator[GenomeRow]:
-    """``(accession, taxid, organism name)`` of every RefSeq and GenBank assembly (streamed, ~1 GB)."""
+    """The genome links of every RefSeq and GenBank assembly (streamed, ~1 GB): ``(accession, taxid,
+    organism name)``, source ``ncbi-assemblies``."""
     for url in NCBI_ASSEMBLIES:
         lines = Files([_fetch(url, cache_dir, None)]).lines(url.rsplit("/", 1)[1]) if cache_dir else _stream_lines(url)
         for line in lines:
             if not line.startswith("#"):
                 fields = line.split("\t", 8)
-                yield GenomeRow(fields[0], fields[5], fields[7])
+                yield GenomeRow(fields[0], fields[5], fields[7], "ncbi-assemblies")
 
 
 def _ncbi_aliases(files: Files) -> Iterator[tuple[str, str | None]]:
@@ -160,11 +161,20 @@ def _ncbi_meta(files: Files) -> dict:
     return meta
 
 
+def _ncbi_names(files: Files) -> Iterator[tuple[str, str, str]]:
+    """The names beyond the scientific one, and the unique names that tell homonyms apart (``Morus <bird>``)."""
+    for f in _dmp(files, "names.dmp"):
+        if not f[3].startswith("scientific name"):
+            yield f[0], f[1], f[3]
+        if f[2]:
+            yield f[0], f[2], "unique name"
+
+
 def _ncbi(files: Files, assemblies: Iterable[tuple] = ()) -> Rows:
     """``assemblies``: ``(accession, taxid[, organism])``, e.g. :func:`ncbi_assemblies` or :func:`gtdb_links`."""
     return Rows(
         _ncbi_nodes(files),
-        ((f[0], f[1], f[3]) for f in _dmp(files, "names.dmp") if not f[3].startswith("scientific name")),
+        _ncbi_names(files),
         _ncbi_aliases(files),
         assemblies,
         _ncbi_meta(files),
@@ -238,15 +248,18 @@ def _gtdb(files: Files, representatives: bool = False) -> Rows:
 def gtdb_links(
     version: str | None = None, files: Sequence[str | Path] = (), cache_dir: str | Path | None = None, progress: Callable | None = None
 ) -> Iterator[GenomeRow]:
-    """``(genome accession, NCBI taxid, organism name)`` from GTDB's metadata files (large downloads).
+    """The genome links ``(genome accession, NCBI taxid, organism name)`` of GTDB's metadata files (large
+    downloads), source ``gtdb:VERSION``.  The taxids are those of the release, a snapshot that may be
+    behind NCBI's own links.
 
     Give them to ``load("ncbi", assemblies=...)`` or ``ncbi.with_genomes(...)`` and GTDB
     and NCBI translate into each other through the genomes."""
+    version = version or next(iter(_GTDB))
     with tempfile.TemporaryDirectory() as tmp:
-        bundle = Files(files or _download_all(_gtdb_urls(version or next(iter(_GTDB)), metadata=True), cache_dir, progress, tmp))
+        bundle = Files(files or _download_all(_gtdb_urls(version, metadata=True), cache_dir, progress, tmp))
         for accession, taxid, organism in _metadata(bundle, bundle.names(), "accession", "ncbi_taxid", "ncbi_organism_name"):
             if taxid and taxid.isdigit():  # "none", "n/a" and empty mean no NCBI genome
-                yield GenomeRow(accession, taxid, organism)
+                yield GenomeRow(accession, taxid, organism, f"gtdb:{version}")
 
 
 def _greengenes(files: Files) -> Rows:
@@ -332,15 +345,6 @@ def parse_spec(spec: str) -> tuple[str, str | None, dict[str, Any]]:
     return kind, version or None, options
 
 
-def _first_of_each(genomes: Iterable[tuple]) -> Iterator[tuple]:
-    """Genomes without the repeats of an accession (the sources of one taxonomy overlap)."""
-    seen: set[str] = set()
-    for genome in genomes:
-        if (key := genome_key(genome[0])) not in seen:
-            seen.add(key)
-            yield genome
-
-
 @contextmanager
 def source(
     kind: str,
@@ -380,7 +384,7 @@ def source(
     if gtdb_version := options.pop("gtdb_links", None):
         genomes.append(gtdb_links(gtdb_version, link_files, cache_dir, progress))
     if genomes:
-        options["assemblies"] = chain(*genomes) if len(genomes) == 1 else _first_of_each(chain(*genomes))
+        options["assemblies"] = chain(*genomes)
     with tempfile.TemporaryDirectory() as tmp:
         paths = [Path(f) for f in files] if files else _download_all(urls, cache_dir, progress, tmp)
         yield spec.parse(Files(paths), **options), version, urls or [str(p) for p in paths]

@@ -49,12 +49,16 @@ def test_parse_spec_rejects_unknown_modifiers(bad) -> None:
         omnitax.loaders.parse_spec(bad)
 
 
-def test_overlapping_genome_sources_keep_the_first_of_each_accession() -> None:
+def test_overlapping_genome_sources_are_all_kept() -> None:
     links = [DATA / "gtdb" / f"{k}_metadata_r232.tsv" for k in ("bac120", "ar53")]
-    with omnitax.loaders.source("ncbi", files=[DATA / "ncbi"], assemblies=[("GCF_000005845.2", "562")], gtdb_links="232", link_files=links) as (rows, _, _):
+    assemblies = [omnitax.store.GenomeRow("GCF_000005845.2", "562", None, "ncbi-assemblies")]
+    with omnitax.loaders.source("ncbi", files=[DATA / "ncbi"], assemblies=assemblies, gtdb_links="232", link_files=links) as (rows, _, _):
         tax = omnitax.Taxonomy.from_rows(rows)
-    assert tax.genome("GCF_000005845.2").taxon.id == "562"  # the assembly listing came first, the GTDB link (83333) is a repeat
-    assert tax.genome("GCF_000000002.1").taxon.id == "564"  # the links add the rest
+    assert tax.store.genome_sources == ["ncbi-assemblies", "gtdb:232"]  # in the order they came
+    assert tax.genome("GCF_000005845.2") is None  # the sources disagree (562 and 83333)
+    assert tax.genome("GCF_000005845.2", sources=["ncbi-assemblies", "gtdb:232"]).taxon.id == "562"
+    assert tax.genome("GCF_000005845.2", sources="gtdb:232").taxon.id == "83333"
+    assert tax.genome("GCF_000000002.1").taxon.id == "564"  # only GTDB has it
 
 
 def test_ncbi_assembly_pairs() -> None:
@@ -78,8 +82,8 @@ def test_gtdb_taxonomy_and_genomes() -> None:
 
 def test_gtdb_links_and_translation() -> None:
     links = list(omnitax.loaders.gtdb_links("232", files=[DATA / "gtdb" / "bac120_metadata_r232.tsv"]))
-    assert ("RS_GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655") in links
-    assert all(taxid.isdigit() for _, taxid, _ in links)
+    assert ("RS_GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655", "gtdb:232") in links
+    assert all(link.node.isdigit() and link.source == "gtdb:232" for link in links)
 
 
 def test_silva() -> None:
@@ -144,7 +148,7 @@ def test_gtdb_links_read_every_metadata_header(name: str, tmp_path: Path) -> Non
     with tarfile.open(tar, "w:gz") as archive:
         archive.add(source, arcname="ar122_metadata_r202.tsv")
     for files in ([source], [gz], [tar]):  # plain, .tsv.gz and .tar.gz releases
-        assert [(a, t) for a, t, _ in omnitax.loaders.gtdb_links("232", files=files)] == VARIANTS[name]
+        assert [(a, t) for a, t, *_ in omnitax.loaders.gtdb_links("232", files=files)] == VARIANTS[name]
 
 
 def test_every_gtdb_release_has_urls_for_both_files() -> None:
@@ -168,7 +172,7 @@ def test_ncbi_assemblies_carry_the_organism(tmp_path: Path) -> None:
     (tmp_path / "assembly_summary_refseq.txt").write_text("## header\n#assembly_accession\t...\n" + "\t".join(columns) + "\n")
     (tmp_path / "assembly_summary_genbank.txt").write_text("\t".join(["GCA_000000001.1", "", "", "", "", "562", "562", "Escherichia coli", "x"]) + "\n")
     rows = list(omnitax.loaders.ncbi_assemblies(cache_dir=tmp_path))
-    assert rows[0] == ("GCF_000005845.2", "511145", "Escherichia coli str. K-12 substr. MG1655") and rows[1].organism == "Escherichia coli"
+    assert rows[0] == ("GCF_000005845.2", "511145", "Escherichia coli str. K-12 substr. MG1655", "ncbi-assemblies") and rows[1].organism == "Escherichia coli"
 
 
 def test_ncbi_division_and_genetic_code_tables_are_kept() -> None:
@@ -229,7 +233,7 @@ def test_ott_synonyms_forwards_and_rank_quirks() -> None:
     assert tax["805080"].parent is None and tax["525972"].rank == "no rank - terminal"  # the root has no parent; ranks are kept as written
     assert (tax["5044012"].id, tax["391495"].id) == ("4603004", "391494")  # forwarded ids
     assert names(tax.search("Haemophilus sp. HK 85", match="exact")) == ["Haemophilus pittmaniae HK 85"]  # an "equivalent name"
-    assert names(tax.search("CCUG 26672", match="substring")) == ["Haemophilus sputorum"] and tax.search("CCUG 26672") == []  # an "includes" synonym
+    assert names(tax.search("CCUG 26672", match="substring")) == ["Haemophilus sputorum"] == names(tax.search("CCUG 26672"))  # an "includes" synonym, by a word of it
     assert len(tax.search("Haemophilus sp. CCUG")) == 5 and {t.id for t in tax.search("Haemophilus sp. CCUG", rank="species")} == {"4622", "4621", "158636", "391494", "788108"}
 
 

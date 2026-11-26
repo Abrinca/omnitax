@@ -9,46 +9,51 @@ followed by a VACUUM, so the file shrinks); a file that does not exist yet is wr
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from itertools import batched
 from pathlib import Path
 
 from .sqlite import SCHEMA_VERSION, list_taxonomies
-from .store import MAX_ALIAS_HOPS, Rows, genome_key, split_accession
+from .store import MAX_ALIAS_HOPS, NOT_INDEXED, STANDARD_RANKS, GenomeRow, Rows, genome_key, name_pref, name_pref_of, normalize, split_accession
+
+log = logging.getLogger("omnitax")  # the library adds no handler; the command line does
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS taxonomy (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, version TEXT NOT NULL,
     sources TEXT NOT NULL, built TEXT NOT NULL, fuzzy INTEGER NOT NULL,
-    nodes INTEGER, names INTEGER, aliases INTEGER, genomes INTEGER, meta TEXT NOT NULL DEFAULT '{}', UNIQUE (kind, version));
+    nodes INTEGER, names INTEGER, aliases INTEGER, genomes INTEGER, meta TEXT NOT NULL DEFAULT '{}',
+    genome_sources TEXT NOT NULL DEFAULT '{}', ranks TEXT NOT NULL DEFAULT '{}', name_classes TEXT NOT NULL DEFAULT '{}', name_from INTEGER, name_to INTEGER, UNIQUE (kind, version));
 CREATE TABLE IF NOT EXISTS attrs (
     taxonomy INTEGER NOT NULL, id INTEGER NOT NULL, json TEXT NOT NULL,
     PRIMARY KEY (taxonomy, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS node (
     taxonomy INTEGER NOT NULL, id TEXT NOT NULL, parent TEXT, rank TEXT NOT NULL,
     name TEXT NOT NULL, attrs INTEGER, PRIMARY KEY (taxonomy, id)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS name (
+CREATE TABLE IF NOT EXISTS name (                               -- the ids of a taxonomy's names are in the order of name_pref(): the best first
     id INTEGER PRIMARY KEY, taxonomy INTEGER NOT NULL, node TEXT NOT NULL,
-    name TEXT NOT NULL, class TEXT NOT NULL, lc TEXT NOT NULL);
+    name TEXT NOT NULL, class TEXT NOT NULL, lc TEXT NOT NULL,  -- lc: the name as normalize() makes it
+    rank TEXT NOT NULL);                                        -- the rank of the node, for filtering
 CREATE TABLE IF NOT EXISTS alias (
     taxonomy INTEGER NOT NULL, old TEXT NOT NULL, new TEXT,
     PRIMARY KEY (taxonomy, old)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS genome (
-    taxonomy INTEGER NOT NULL, accession TEXT NOT NULL, base TEXT NOT NULL, node TEXT NOT NULL, organism TEXT,
-    PRIMARY KEY (taxonomy, accession)) WITHOUT ROWID;
+    taxonomy INTEGER NOT NULL, accession TEXT NOT NULL, source INTEGER NOT NULL, base TEXT NOT NULL, node TEXT NOT NULL, organism TEXT,
+    PRIMARY KEY (taxonomy, accession, source)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS node_by_parent ON node (taxonomy, parent);
 CREATE INDEX IF NOT EXISTS name_by_lc ON name (taxonomy, lc);
+CREATE INDEX IF NOT EXISTS name_by_rank ON name (taxonomy, rank);
+CREATE INDEX IF NOT EXISTS name_by_class ON name (taxonomy, class);
 CREATE INDEX IF NOT EXISTS name_by_node ON name (taxonomy, node);
 CREATE INDEX IF NOT EXISTS genome_by_node ON genome (taxonomy, node);
 CREATE INDEX IF NOT EXISTS genome_by_base ON genome (taxonomy, base);
 """
 
-#: Name classes the fuzzy index leaves out (NCBI's authorities and the like).
-NOT_FUZZY = ("authority", "includes", "in-part", "type material")
-
+_STANDARD = ",".join(f"'{r}'" for r in STANDARD_RANKS)
 BATCH = 50_000
 
 
@@ -61,7 +66,7 @@ def _run(db: sqlite3.Connection, script: str) -> None:
 
 def _fuzzy_index(db: sqlite3.Connection, tid: int) -> None:
     """Per taxonomy: ``ft`` (words of every name), ``fw`` (the vocabulary), ``fg`` (its trigrams)."""
-    skip = ",".join(f"'{c}'" for c in NOT_FUZZY)
+    skip = ",".join(f"'{c}'" for c in NOT_INDEXED)
     _run(
         db,
         f"""
@@ -104,19 +109,32 @@ def _insert_nodes(db: sqlite3.Connection, tid: int, rows: Rows) -> None:
                 ident = known[id(rec.attrs)][1]
             parent = rec.parent if rec.parent and rec.parent != rec.id else None
             node_rows.append((tid, rec.id, parent, rec.rank, rec.name, ident))
-            if rec.name:
-                name_rows.append((tid, rec.id, rec.name, "name", rec.name.lower()))
+            if lc := normalize(rec.name):
+                name_rows.append((tid, rec.id, rec.name, "name", lc, name_pref(lc, "name", rec.rank), rec.rank))
         db.executemany("INSERT OR REPLACE INTO node VALUES (?,?,?,?,?,?)", node_rows)
-        db.executemany("INSERT INTO name (taxonomy, node, name, class, lc) VALUES (?,?,?,?,?)", name_rows)
+        db.executemany("INSERT INTO name_stage (taxonomy, node, name, class, lc, pref, rank) VALUES (?,?,?,?,?,?,?)", name_rows)
     db.executemany("INSERT INTO attrs VALUES (?,?,?)", [(tid, i, text) for text, i in documents.items()])
 
 
-def _insert_genomes(db: sqlite3.Connection, tid: int, rows: Rows) -> None:
+def _sort_names(db: sqlite3.Connection, tid: int) -> None:
+    """The names, staged in the order they came, into ``name`` in the order of their rank (the id is the rank)."""
+    db.execute(
+        "INSERT INTO name (taxonomy, node, name, class, lc, rank) SELECT taxonomy, node, name, class, lc, rank FROM name_stage WHERE taxonomy = ? ORDER BY pref, lc, node, seq",
+        (tid,),
+    )
+    db.execute("DELETE FROM name_stage WHERE taxonomy = ?", (tid,))
+
+
+def _insert_genomes(db: sqlite3.Connection, tid: int, rows: Rows) -> list[str]:
+    """Genome links in, with the label of their source as the number of its first appearance;
+    returns the labels in that order."""
+    labels: dict[str, int] = {}
     for batch in batched(rows.genomes, BATCH):
+        links = [GenomeRow(genome_key(a), node, *more) for a, node, *more in batch]
         try:
-            db.executemany("INSERT INTO genome VALUES (?,?,?,?,?)", [(tid, (key := genome_key(a)), split_accession(key)[0], node, (o or [None])[0] or None) for a, node, *o in batch])
+            db.executemany("INSERT INTO genome VALUES (?,?,?,?,?,?)", [(tid, g.accession, labels.setdefault(g.source, len(labels)), split_accession(g.accession)[0], g.node, g.organism or None) for g in links])
         except sqlite3.IntegrityError as error:
-            raise ValueError("a genome is listed twice (every accession may appear once)") from error
+            raise ValueError("a source lists a genome twice (every accession may appear once per source)") from error
     for _ in range(MAX_ALIAS_HOPS):  # merged ids move to their replacement, a hop at a time (they may chain)
         moved = db.execute(
             "UPDATE genome SET node = (SELECT new FROM alias WHERE alias.taxonomy = genome.taxonomy AND alias.old = genome.node) "
@@ -127,6 +145,23 @@ def _insert_genomes(db: sqlite3.Connection, tid: int, rows: Rows) -> None:
         if not moved:
             break
     db.execute("DELETE FROM genome WHERE taxonomy = ? AND NOT EXISTS (SELECT 1 FROM node WHERE node.taxonomy = genome.taxonomy AND node.id = genome.node)", (tid,))  # unknown and deleted ids
+    return list(labels)
+
+
+def _report_genomes(db: sqlite3.Connection, tid: int, labels: list[str]) -> dict[str, int]:
+    """The links per source, logged, and a warning for accessions the sources put on different nodes."""
+    counts = dict(db.execute("SELECT source, count(*) FROM genome WHERE taxonomy = ? GROUP BY source", (tid,)).fetchall())
+    per_source = {label: counts.get(i, 0) for i, label in enumerate(labels)}
+    for label, count in per_source.items():
+        log.info("genomes from %s: %s", label, f"{count:,}")
+    if len(labels) > 1:
+        sql = "SELECT accession, group_concat(source || '=' || node) FROM genome WHERE taxonomy = ? GROUP BY accession HAVING count(DISTINCT node) > 1"
+        disagree = db.execute(sql, (tid,)).fetchall()
+        if disagree:
+            log.warning("the sources disagree on the node of %s genomes (the first source wins in translations)", f"{len(disagree):,}")
+            for accession, nodes in disagree[:5]:
+                log.debug("disagreement: %s %s", accession, ", ".join(f"{labels[int(s)]}={n}" for s, n in (p.split("=") for p in nodes.split(","))))
+    return per_source
 
 
 def write_taxonomy(
@@ -137,13 +172,11 @@ def write_taxonomy(
     sources: Sequence[str] = (),
     *,
     fuzzy: bool = True,
-    log: Callable[[str], None] | None = None,
 ) -> dict:
     """Add ``rows`` to the file ``path`` as ``kind:version`` (replacing that taxonomy if it is
     there) and return its entry of :func:`omnitax.sqlite.list_taxonomies`.  ``fuzzy`` adds
     the fuzzy-search index (about a third of the size of a taxonomy of names).  A genome listed
-    twice is a ``ValueError``."""
-    say = log or (lambda _: None)
+    twice by one source is a ``ValueError``.  Progress goes to the ``omnitax`` logger (INFO)."""
     version = version or ""
     path = Path(path)
     new = not path.exists()
@@ -162,39 +195,47 @@ def write_taxonomy(
             raise ValueError(f"{path} is not an omnitax file of this version (layout {found}, expected {SCHEMA_VERSION})")
         db.execute("BEGIN IMMEDIATE")
         _run(db, SCHEMA)
+        db.execute("CREATE TEMP TABLE IF NOT EXISTS name_stage (seq INTEGER PRIMARY KEY, taxonomy INTEGER, node TEXT, name TEXT, class TEXT, lc TEXT, pref INTEGER, rank TEXT)")
         db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         replaced = False
         for (old,) in db.execute("SELECT id FROM taxonomy WHERE kind = ? AND version = ?", (kind, version)).fetchall():
-            say(f"replacing {kind}:{version}")
+            log.info("replacing %s:%s", kind, version)
             _drop(db, old)
             replaced = True
         tid = db.execute(
             "INSERT INTO taxonomy (kind, version, sources, built, fuzzy, meta) VALUES (?,?,?,?,?,?)",
             (kind, version, json.dumps(list(sources)), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), int(fuzzy), json.dumps(dict(rows.meta))),
         ).lastrowid
-        say("nodes")
+        log.info("nodes")
         _insert_nodes(db, tid, rows)
-        say("names, aliases")
-        for batch in batched(rows.names, BATCH):
+        log.info("names, aliases")
+        for batch in batched(rows.names, BATCH):  # the names of nodes there are; the node tells the rank
             db.executemany(
-                "INSERT INTO name (taxonomy, node, name, class, lc) VALUES (?,?,?,?,?)",
-                [(tid, n, name, cls, name.lower()) for n, name, cls in batch],
+                "INSERT INTO name_stage (taxonomy, node, name, class, lc, pref, rank) "
+                f"SELECT ?, id, ?, ?, ?, ? + (rank NOT IN ({_STANDARD})), rank FROM node WHERE taxonomy = ? AND id = ?",
+                [(tid, name, cls, lc, name_pref_of(lc, cls), tid, n) for n, name, cls in batch if (lc := normalize(name))],
             )
         for batch in batched(rows.aliases, BATCH):
             db.executemany("INSERT OR REPLACE INTO alias VALUES (?,?,?)", [(tid, old, current) for old, current in batch])
         live = "EXISTS (SELECT 1 FROM node WHERE node.taxonomy = {t}.taxonomy AND node.id = {t}.{c})"
-        db.execute(f"DELETE FROM name WHERE taxonomy = ? AND NOT {live.format(t='name', c='node')}", (tid,))
         db.execute(f"DELETE FROM alias WHERE taxonomy = ? AND {live.format(t='alias', c='old')}", (tid,))
-        say("genomes")
-        _insert_genomes(db, tid, rows)
+        _sort_names(db, tid)
+        log.info("genomes")
+        sources = _report_genomes(db, tid, _insert_genomes(db, tid, rows))
         if fuzzy:
-            say("fuzzy-search index")
+            log.info("fuzzy-search index")
             _fuzzy_index(db, tid)
         counts = [db.execute(f"SELECT count(*) FROM {t} WHERE taxonomy = ?", (tid,)).fetchone()[0] for t in ("node", "name", "alias", "genome")]
-        db.execute("UPDATE taxonomy SET nodes=?, names=?, aliases=?, genomes=? WHERE id=?", (*counts, tid))
+        ranks = dict(db.execute("SELECT rank, count(*) FROM node WHERE taxonomy = ? GROUP BY rank ORDER BY count(*) DESC", (tid,)).fetchall())
+        classes = dict(db.execute("SELECT class, count(*) FROM name WHERE taxonomy = ? GROUP BY class ORDER BY count(*) DESC", (tid,)).fetchall())
+        first, last = db.execute("SELECT min(id), max(id) FROM name WHERE taxonomy = ?", (tid,)).fetchone()
+        db.execute(
+            "UPDATE taxonomy SET nodes=?, names=?, aliases=?, genomes=?, genome_sources=?, ranks=?, name_classes=?, name_from=?, name_to=? WHERE id=?",
+            (*counts, json.dumps(sources), json.dumps(ranks), json.dumps(classes), first, last, tid),
+        )
         db.execute("COMMIT")
         if replaced:  # the old copy's pages would stay in the file for ever
-            say("vacuum")
+            log.info("vacuum")
             db.execute("VACUUM")
     except BaseException:
         if db.in_transaction:

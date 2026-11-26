@@ -66,7 +66,7 @@ def test_closest_and_formal(ncbi) -> None:
 
 def test_names(ncbi, tree) -> None:
     assert ncbi[562].names == [("Escherichia coli", "name"), ("E. coli", "common name"), ("Bacterium coli", "synonym")]
-    assert ncbi["12"].names[0] == ("Escherichia coli", "name") and ncbi[2].names[1] == ("eubacteria", "genbank common name")
+    assert ncbi["12"].names[0] == ("Escherichia coli", "name") and ncbi[2].names[0] == ("Bacteria", "name") and ("Bacteria <bacteria>", "unique name") in ncbi[2].names and ("eubacteria", "genbank common name") in ncbi[2].names
     assert tree["a1"].names == [("Alpha one", "name")]
 
 
@@ -81,7 +81,7 @@ def test_tree_walks(ncbi) -> None:
 def test_search(ncbi) -> None:
     assert [t.id for t in ncbi.search("escherichia coli")][:1] == ["562"]
     assert [t.id for t in ncbi.search("ESCHERICHIA", rank="genus")] == ["561"]
-    assert [t.id for t in ncbi.search("e. coli")] == ["562"]  # a common name
+    assert [t.id for t in ncbi.search("e. coli")] == ["562", "83333"]  # an abbreviated binomial
     assert [t.id for t in ncbi.search("escherichia", limit=2)] == ["561", "562"]
     assert ncbi.search("escherichia colli") == []
 
@@ -90,8 +90,83 @@ def test_search_ranks_exact_then_prefix_and_dedupes(ncbi) -> None:
     assert [t.id for t in ncbi.search("Escherichia coli", limit=3)] == ["562", "83333"]  # exact first, then names that start with it
     assert [t.id for t in ncbi.search("escherichia coli")].count("562") == 1  # one hit per taxon
     assert [t.id for t in ncbi.search("bacterium coli")] == ["562"]  # a synonym finds the node
-    assert [t.id for t in ncbi.search("e", rank="species")] == ["562", "564", "999"]
-    assert ncbi.search("") != [] and ncbi.search("zzz") == []
+    assert [t.id for t in ncbi.search("e", rank="species")] == ["562", "999", "564"]  # shorter names first
+    assert ncbi.search("") == [] and ncbi.search(" \t") == [] and ncbi.search("zzz") == []
+
+
+@pytest.fixture(scope="module")
+def names(backend):
+    return backend("names:t")
+
+
+def found(tax, text, **kw):
+    return [t.id for t in tax.search(text, **kw)]
+
+
+@pytest.mark.parametrize("text", ["Escherichia coli", "escherichia_coli", "Escherichia-coli", "ESCHERICHIA  COLI", "\tescherichia\u00a0coli", "Eschérichia\u200bcoli", "  escherichia coli"])
+def test_search_compares_names_and_text_the_same_way(names, text) -> None:
+    assert found(names, text)[0] == "13" and found(names, text, match="exact") == ["13"]
+
+
+def test_search_ignores_punctuation_diacritics_and_the_hybrid_sign(names) -> None:
+    assert found(names, "bakers yeast") == found(names, "baker's yeast") == ["7"]
+    assert found(names, "Mentha × piperita") == found(names, "mentha x pip") == ["5"]
+    assert found(names, "müller") == found(names, "MULLER", match="exact") == ["8"]
+    assert found(names, "[clost") == found(names, "clostridium scindens") == ["11"] and found(names, "gram negative") == ["6"]
+    assert found(names, "negative") == ["6"]  # a word after a hyphen
+
+
+def test_empty_text_finds_nothing_and_a_trailing_space_ends_the_word(names) -> None:
+    assert found(names, "") == found(names, " \t\u00a0") == found(names, "\U0010ffff") == []
+    assert found(names, "homo") == ["3", "2", "4"]  # the exact name, then what starts with it, shorter first
+    assert found(names, "homo ") == ["2", "4"]  # the next word: not the genus itself
+
+
+def test_search_finds_words_and_abbreviated_binomials(names) -> None:
+    assert found(names, "sapiens") == ["2", "4"] and found(names, "neander") == ["4"]
+    assert found(names, "h. sapiens") == found(names, "h sapiens") == found(names, "h.sapiens") == ["2", "4"]
+    assert found(names, "e. coli") == ["13", "14"] and found(names, "e. coli k") == ["14"] and found(names, "x. coli") == []
+
+
+def test_search_says_which_name_matched(names) -> None:
+    hit = names.search("human", details=True)[0]
+    assert (hit.taxon.id, hit.name, hit.name_class) == ("2", "human", "common name")
+    assert [(m.name, m.name_class) for m in names.search("e. c", details=True)] == [("E. coli", "synonym"), ("Escherichia coli K-12", "name")]  # the name that starts with the text, else the abbreviation
+    homonyms = names.search("morus", details=True)
+    assert sorted(m.taxon.id for m in homonyms) == ["10", "9"] and {m.name for m in homonyms} == {"Morus"}
+    bird = names.search("morus bird", details=True)
+    assert [(m.taxon.id, m.name, m.name_class) for m in bird] == [("9", "Morus <bird>", "unique name")]
+
+
+def test_search_ranks_the_scientific_name_before_synonyms_and_authorities_only_match_exactly(names) -> None:
+    assert found(names, "e. coli", match="exact") == ["13"] and found(names, "escherichia coli (migula 1895) castellani and chalmers 1919", match="exact") == ["13"]
+    assert found(names, "escherichia coli (m") == [] and found(names, "castellani") == []  # authorities are not suggested ...
+    assert found(names, "escherichia coli (m", classes=["authority"]) == ["13"]  # ... unless asked for
+    assert found(names, "escherichia coli", limit=3) == ["13", "14"]
+
+
+def test_search_in_the_classes_asked_for(names) -> None:
+    assert found(names, "human") == ["2"] and found(names, "human", classes=["name"]) == [] and found(names, "human", classes="common name") == ["2"]
+    assert found(names, "e. coli", classes=["synonym"], match="exact") == ["13"] and found(names, "homo", classes=["name"], match="substring") == ["3", "2", "4"]
+    assert found(names, "escherichia", classes=["equivalent name"]) == ["14"]
+    assert found(names, "homo sapiens linnaeus, 1758", match="exact") == ["2"] and found(names, "homo sapiens linnaeus, 1758", match="exact", classes=["name"]) == []
+    assert "authority" in names.name_classes and names.name_classes["name"] == 14 and "species" in names.ranks
+    with pytest.raises(ValueError, match="no name class 'nope'"):
+        names.search("homo", classes=["name", "nope"])
+
+
+def test_search_rank_filter_and_limits(names) -> None:
+    assert found(names, "e", rank="strain") == ["14"] and found(names, "homo", rank="genus") == ["3"] and found(names, "homo", limit=1) == ["3"]
+    with pytest.raises(ValueError, match="no rank 'nope'"):
+        names.search("homo", rank="nope")
+    with pytest.raises(ValueError, match="at most 200"):
+        names.search("x" * 201)
+
+
+def test_substring_needs_a_word_of_three_letters(names) -> None:
+    assert found(names, "cherichia c", match="substring") == ["13", "14"]
+    assert found(names, "o s", match="substring") == found(names, "o s")  # no word of three letters to narrow by: as prefix
+    assert found(names, "apien", match="substring") == ["2", "4"]
 
 
 def test_fuzzy_search_tolerates_typos(ncbi) -> None:
@@ -333,7 +408,7 @@ def test_a_missing_version_finds_the_only_one_stored(gen) -> None:
 def test_several_versions_are_ambiguous(gen) -> None:
     for query in ("GCF_000000001", "GCF_000000001.3"):
         assert at(gen, query) is None
-        assert gen.genomes([query, "GCF_000000002"])[query] == ["GCF_000000001.1", "GCF_000000001.2"]  # the answer says so
+        assert [g.accession for g in gen.genomes([query, "GCF_000000002"])[query]] == ["GCF_000000001.1", "GCF_000000001.2"]  # the answer says so
     assert gen.genomes(["GCF_9"]) == {}  # unknown: nothing
 
 
@@ -343,7 +418,7 @@ def test_gca_and_gcf_are_two_genomes_unless_asked(gen) -> None:
     assert at(gen, "GCF_000000004.1", gca_gcf=True) == "B"  # the other source, the same version
     assert at(gen, "GCA_000000003.1", gca_gcf=True) == "B" and at(gen, "GCF_000000003.1", gca_gcf=True) == "C"  # the exact accession wins
     assert at(gen, "GCA_000000003", gca_gcf=True) is None  # but versionless it is both
-    assert gen.genomes(["GCA_000000003"], gca_gcf=True)["GCA_000000003"] == ["GCA_000000003.1", "GCF_000000003.1"]
+    assert [g.accession for g in gen.genomes(["GCA_000000003"], gca_gcf=True)["GCA_000000003"]] == ["GCA_000000003.1", "GCF_000000003.1"]
 
 
 def test_translate_joins_genomes_by_the_same_rule(gen, gen2) -> None:
@@ -353,10 +428,54 @@ def test_translate_joins_genomes_by_the_same_rule(gen, gen2) -> None:
     assert gen.translate("R", gen2, weight="genome", threshold=0.9).id == "X"  # GCF_1.1 and .2 are ambiguous in gen2 (.7 and .8): they do not vote
 
 
-def test_a_genome_listed_twice_is_an_error(ncbi) -> None:
+def test_a_genome_listed_twice_by_one_source_is_an_error(ncbi) -> None:
     with pytest.raises(ValueError, match="twice"):
         ncbi.with_genomes([("GCF_1.1", "562"), ("RS_GCF_1.1", "564")])
     ncbi.with_genomes([("GCF_1.1", "562"), ("GCF_1.2", "564")])  # versions are different genomes
+    ncbi.with_genomes([("GCF_1.1", "562")], source="a").with_genomes([("GCF_1.1", "564")], source="b")  # sources may repeat each other
+
+
+# -- genome sources ---------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def multi(backend):
+    return backend("multi:t")
+
+
+@pytest.fixture(scope="module")
+def tgt(backend):
+    return backend("tgt:t")
+
+
+def test_sources_that_agree_give_one_genome_and_that_disagree_are_ambiguous(multi) -> None:
+    assert multi.store.genome_sources == ["A", "B"]  # in the order they were built
+    found = multi.genome("GCF_000000001.1")
+    assert (found.taxon.id, found.source) == ("X", "A")  # they agree: the first is reported
+    assert (at(multi, "GCF_000000003.1"), at(multi, "GCF_000000004.1")) == ("X", "Z")  # one source has it
+    assert at(multi, "GCF_000000002.1") is None
+    candidates = multi.genomes(["GCF_000000002"])["GCF_000000002"]  # ambiguous, like versions are
+    assert [(g.accession, g.node, g.source) for g in candidates] == [("GCF_000000002.1", "X", "A"), ("GCF_000000002.1", "Y", "B")]
+
+
+def test_sources_by_precedence(multi) -> None:
+    assert at(multi, "GCF_000000002.1", sources="A") == "X" and at(multi, "GCF_000000002.1", sources="B") == "Y"
+    assert at(multi, "GCF_000000002.1", sources=["A", "B"]) == "X" and at(multi, "GCF_000000002.1", sources=["B", "A"]) == "Y"  # the first that has it
+    assert at(multi, "GCF_000000003.1", sources=["B"]) is None and at(multi, "GCF_000000003.1", sources=["B", "A"]) == "X"
+    with pytest.raises(ValueError, match="no genome source C"):
+        multi.genome("GCF_000000001.1", sources="C")
+
+
+def test_translate_counts_a_genome_of_several_sources_once(multi, tgt) -> None:
+    kwargs = {"weight": "genome", "threshold": 0.5, "details": True}
+    both = multi.translate("R", tgt, **kwargs)  # GCF_2 by A (X), GCF_4 by B only: four genomes, each once
+    assert (both.taxon.id, both.total) == ("U", 4)
+    assert multi.translate("X", tgt, **kwargs).total == 3  # GCF_1, GCF_2 and GCF_3 are at X by A, GCF_2 first
+    assert multi.translate("X", tgt, sources=["B", "A"], **kwargs).total == 2  # B puts GCF_2 at Y
+    assert multi.translate("Y", tgt, **kwargs).taxon is None and multi.translate("Y", tgt, sources="B", **kwargs).taxon.id == "U"
+    votes = tgt.translate("T", multi, other_sources="B", **kwargs).votes  # into B's links only: GCF_3 has none
+    assert sorted((t.id, w) for t, w in votes) == [("X", 1), ("Y", 1), ("Z", 1)]
+    assert sorted((t.id, w) for t, w in tgt.translate("T", multi, **kwargs).votes) == [("X", 3), ("Z", 1)]  # all sources: A first
 
 
 # -- copies -------------------------------------------------------------------
@@ -506,10 +625,10 @@ def test_search_modes(ncbi) -> None:
     ids = lambda text, **kw: [t.id for t in ncbi.search(text, **kw)]  # noqa: E731
     assert ids("escherichia", match="exact") == ["561"] and ids("E. COLI", match="exact") == ["562"]
     assert ids("escherichia", match="prefix")[0] == "561" and "562" in ids("escherichia")  # prefix is the default
-    assert ids("coli") == [] and ids("coli", match="exact") == []
+    assert ids("coli") == ["562", "83333"] and ids("coli", match="exact") == []  # a word of the name starts with it
     assert ids("coli", match="substring") == ["562", "83333"]  # shortest name first, each node once
     assert ids("ichia col", match="substring") == ["562", "83333"]  # across words, through the word index
-    assert ids("e. c", match="substring") == ["562"]  # words too short for the index: the names are scanned
+    assert ids("e. c", match="substring") == ["562", "83333"]  # an abbreviation, found without the index
     assert ids("escherichia", match="substring")[0] == "561" and ids("colli", match="substring") == []
     assert ids("coli", match="substring", rank="species") == ["562"] and ids("coli", match="substring", limit=1) == ["562"]
     assert ids("escherichia colli", match="fuzzy")[0] == "562"
@@ -594,7 +713,9 @@ def test_search_rank_filters(unit) -> None:
     assert found("Node1") == ["1"] and found("Node2") == ["2.1", "2.2"] and found("Node2", match="exact") == []
     assert found("Node2.", match="exact") == [] and found("NotThere") == []
     assert found("Node2.1", rank="rank-2") == ["2.1"] and found("Node2.1", rank="rank-3") == [] and found("Node4.4", rank="rank-1") == []
-    assert found("Node", rank="rank-5") == ["5.1", "5.2"] and found("Node5", rank="rank-XXX") == []
+    assert found("Node", rank="rank-5") == ["5.1", "5.2"] and found("Node5", rank="rank-5") == ["5.1", "5.2"]
+    with pytest.raises(ValueError, match="no rank 'rank-XXX'"):
+        unit.search("Node5", rank="rank-XXX")
 
 
 def test_lca_of_mixed_depth_nodes(unit) -> None:

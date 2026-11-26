@@ -4,9 +4,9 @@
 omnitax list                                      [WHERE]
 omnitax lookup    ID_OR_NAME...                   [WHERE]
 omnitax lineage   ID... [--standard]              [WHERE]
-omnitax search    TEXT [--match exact|prefix|substring|fuzzy] [--rank RANK] [--limit N]   [WHERE]
-omnitax genome    ACCESSION... [--gca-gcf]        [WHERE]
-omnitax translate ID... --to NAME [--weight leaf|genome] [--cap] [--gca-gcf] [--details] [--threshold T | --top P]  [WHERE]
+omnitax search    TEXT [--match exact|prefix|substring|fuzzy] [--rank RANK] [--class CLASS]... [--limit N]   [WHERE]
+omnitax genome    ACCESSION... [--gca-gcf] [--source LABEL]...   [WHERE]
+omnitax translate ID... --to NAME [--weight leaf|genome] [--cap] [--gca-gcf] [--source LABEL]... [--to-source LABEL]... [--details] [--threshold T | --top P]  [WHERE]
 ```
 
 Questions about taxonomies in a file made by [`build`](build.md) (no server needed) or on a running
@@ -14,25 +14,31 @@ Questions about taxonomies in a file made by [`build`](build.md) (no server need
 reported on stderr and makes the exit status 1.
 
 - **`list`**: the taxonomies there: `taxonomy` (`kind:version`), `nodes`, `names`, `aliases`,
-  `genomes`, `fuzzy`, `built`.
+  `genomes` (links), `genome_sources` (`label=links`, comma separated, in the order they were built), `fuzzy`, `built`.
 - **`lookup`**: each argument is an id (an old, merged id gives the current node) or an exact name,
   synonyms included. Columns: `id`, `name`, `rank`, `parent`.
 - **`lineage`**: the lineage of each id, root first: `query`, `id`, `name`, `rank`. `--standard` gives
   one line per standard rank (domain to species), empty where the lineage has none.
-- **`search`**: names that equal `TEXT` and, by `--match`, that start with it (`prefix`, the default),
-  contain it (`substring`) or resemble it (`fuzzy`, tolerating typos such as `escherichia colli`);
-  `--rank species` keeps one rank.
+- **`search`**: autocomplete: names that equal `TEXT` and, by `--match`, that start with it or have a word that does (`prefix`,
+  the default: `sapiens` finds *Homo sapiens*, `e. coli` *Escherichia coli*), contain it (`substring`) or resemble it
+  (`fuzzy`, tolerating typos such as `escherichia colli`), best first (the [ranking](../guides/python-api.md#taxa)).
+  The output has the `matched` name and its `class` besides the taxon; `--rank species` keeps one rank and `--class name`
+  (repeatable) only names of that class (`name` is the scientific name; the available ones are in the error of an unknown one).
+  Without `--class`, authorities (`Name Author, 1870`) only match exactly. A trailing space ends the last word.
 - **`genome`**: genomes by accession (`GCF_000005845.2`, `RS_GCF_...`, any case): the `accession`
   asked, the accession it `found`, and `id`, `name`, `rank` of the taxon and the `organism` name.
   An accession finds the genome stored under it, else the only stored version of its number (so
   `GCF_000005845` finds `GCF_000005845.2`); with several versions it is *ambiguous* and the candidates are
   reported on stderr (exit 1, as for unknown accessions). `GCA_` and `GCF_` accessions are different genomes
-  unless `--gca-gcf` says they are one.
+  unless `--gca-gcf` says they are one. A taxonomy whose genome links come from several sources
+  (`ncbi+assemblies+gtdb:232`) finds the genome when they agree and is ambiguous when they disagree;
+  `--source LABEL` uses only that source (repeat it for a list in order of precedence, the first that has the genome wins) and the
+  output names the `source` of the link. `omnitax list` shows the sources and their link counts.
 - **`translate`**: the node of another taxonomy of the same file or server that holds the same
   genomes: `--to gtdb:232`, with the consensus rule of the [Python API](../guides/python-api.md#lca-consensus-translation)
   (`--threshold`, default 0.9, or `--top`; not both). `--details` adds `support` (the weight at or below the answer) and `total` (the weight that voted). `--weight leaf` (default) lets every leaf of the source
   vote once, `--weight genome` every genome; `--cap` never answers finer than the source node (see the
-  [Python guide](../guides/python-api.md#lca-consensus-translation)); genomes are joined by accession as for `genome` (`--gca-gcf` too). Needs genomes in both taxonomies (see
+  [Python guide](../guides/python-api.md#lca-consensus-translation)); genomes are joined by accession as for `genome` (`--gca-gcf` too; `--source` and `--to-source` choose the genome sources of the taxonomy translated from and into: a genome that several sources link votes once, with the node of the first source). Needs genomes in both taxonomies (see
   [`build`](build.md#genomes-and-translation)).
 
 ```bash

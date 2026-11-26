@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from .client import Client
 from .sqlite import pick
-from .store import API_VERSION, GenomeRow, Rec, Rows, from_wire
+from .store import API_VERSION, GenomeRow, Hit, Rec, Rows, from_wire
 
 
 class RemoteStore:
@@ -24,6 +24,9 @@ class RemoteStore:
         self.max_batch: int = answer["max_batch"]
         entry = pick(answer["taxonomies"], taxonomy, "on the server")
         self.kind, self.version, self.sources, self.label = entry["kind"], entry["version"], entry["sources"], entry["label"]
+        self.genome_sources: list[str] = list(entry["genome_sources"])
+        self.ranks: dict[str, int] = entry["ranks"]
+        self.name_classes: dict[str, int] = entry["name_classes"]
         self._path = quote(self.label, safe="")  # a colon would read as a URL scheme
 
     def close(self) -> None:
@@ -56,9 +59,9 @@ class RemoteStore:
     def names(self, ids: Sequence[str]) -> dict[str, list[tuple[str, str]]]:
         return {i: [tuple(n) for n in ns] for a in self._post("names", "ids", ids) for i, ns in a["names"].items()}  # type: ignore[misc]
 
-    def search(self, text: str, rank: str | None, match: str, limit: int) -> list[Rec]:
-        answer = self.client.post(f"{self._path}/search", {"text": text, "rank": rank, "match": match, "limit": limit})
-        return [from_wire(w) for w in answer["hits"]]
+    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None) -> list[Hit]:
+        answer = self.client.post(f"{self._path}/search", {"text": text, "rank": rank, "match": match, "limit": limit, "classes": classes and list(classes)})
+        return [Hit(from_wire(w), w[5], w[6]) for w in answer["hits"]]
 
     def of_rank(self, rank: str) -> Iterator[Rec]:
         return (from_wire(w) for w in self.client.lines(f"{self._path}/rank/{quote(rank, safe='')}"))
@@ -66,11 +69,11 @@ class RemoteStore:
     def genomes(self, bases: Sequence[str]) -> dict[str, list[GenomeRow]]:
         return {b: [GenomeRow(*g) for g in gs] for a in self._post("genomes", "bases", bases) for b, gs in a["genomes"].items()}
 
-    def genomes_under(self, id: str) -> dict[str, str]:
+    def genomes_under(self, id: str) -> list[tuple[str, str, str]]:
         answer = self.client.post(f"{self._path}/genomes_under", {"id": id})
         if answer["truncated"]:
             raise ValueError(f"too many genomes under {id} for the server to list them; translate on a local copy")
-        return answer["genomes"]
+        return [tuple(g) for g in answer["genomes"]]  # type: ignore[misc]
 
     def rows(self) -> Rows:
         def part(name: str) -> Iterator[Any]:

@@ -26,6 +26,9 @@ def adversarial_rows() -> Rows:
         Rec("5", "3", "species", "Five"),
         Rec("6", None, "domain", ""),  # no name, another root
         Rec("7", "nowhere", "species", "Seven"),  # a parent that does not exist
+        Rec("m1", "3", "species", "Müller's Escherichia-coli"),  # names to normalise, and a homonym
+        Rec("m2", "3", "strain", "Escherichia coli K-12"),
+        Rec("m3", "3", "no rank", "Escherichia coli"),
         *(Rec(f"c{i}", "3", "strain", f"Chain {i}") for i in range(2)),
     ]
     long_chain = [(f"l{i}", f"l{i + 1}") for i in range(MAX_ALIAS_HOPS + 1)] + [(f"l{MAX_ALIAS_HOPS + 1}", "4")]  # one hop too many
@@ -39,7 +42,7 @@ def adversarial_rows() -> Rows:
         *long_chain,
         *((f"s{i}", f"s{i + 1}") for i in range(MAX_ALIAS_HOPS - 1)), (f"s{MAX_ALIAS_HOPS - 1}", "5"),  # exactly as many hops as allowed
     ]
-    names = [("3", "Tres", "synonym"), ("3", "Drei", "common name"), ("5", "Cinco", "synonym"), ("nope", "Ghost", "synonym"), ("A", "Alias name", "synonym"), ("4", "Four", "synonym")]
+    names = [("3", "Tres", "synonym"), ("3", "Drei", "common name"), ("5", "Cinco", "synonym"), ("nope", "Ghost", "synonym"), ("A", "Alias name", "synonym"), ("4", "Four", "synonym"), ("m1", "Mueller <fly>", "unique name"), ("m2", "E. coli str. K-12", "equivalent name"), ("m3", "Escherichia coli (Migula) Castellani", "authority"), ("m3", "Cinco de mayo", "common name")]
     genomes = [
         ("RS_GCF_1.1", "A"),  # through a chain
         ("GCF_1.2", "4", "Organism 1"),
@@ -51,6 +54,9 @@ def adversarial_rows() -> Rows:
         ("GCF_7.1", "G", ""),  # the last alias
         ("gcf_8.1", "5", "Organism 8"),
         ("GCF_9", "c0"),
+        ("GCF_1.1", "3", None, "second"),  # a second source: it agrees (through the alias chain), and another one disagrees
+        ("GCF_9", "c1", None, "second"),
+        ("GCF_10.1", "nope", None, "third"),  # a source whose only link is dropped
     ]
     return Rows(nodes, names, aliases, genomes, {"table": {"k": [1, 2]}})
 
@@ -89,37 +95,51 @@ def test_nodes(stores) -> None:
 def test_ancestors_children_names(stores) -> None:
     lineages = compare(stores, lambda s: s.ancestors(IDS))
     assert [r.id for r in lineages["A"]] == ["1", "2", "3"] and [r.id for r in lineages["7"]] == ["7"]
-    children = compare(stores, lambda s: s.children(["1", "3", "B", "4", "nope"]))
-    assert sorted(r.id for r in children["B"]) == ["4", "5", "c0", "c1"] and "4" not in children
+    children = compare(stores, lambda s: {k: sorted(v) for k, v in s.children(["1", "3", "B", "4", "nope"]).items()})  # in no particular order
+    assert [r.id for r in children["B"]][:2] == ["4", "5"] and "4" not in children
     names = compare(stores, lambda s: s.names(["3", "A", "6", "4", "nope"]))
-    assert names["3"] == [("Three", "name"), ("Tres", "synonym"), ("Drei", "common name")] == names["A"]  # a name of an alias goes with the alias
+    assert names["3"] == [("Three", "name"), ("Drei", "common name"), ("Tres", "synonym")] == names["A"]  # a name of an alias goes with the alias
     assert names["6"] == [] and names["4"] == [("Four", "name"), ("Four", "synonym")] and "nope" not in names
 
 
-def test_search(stores) -> None:
-    for match in ("exact", "prefix", "substring"):
-        for text in ("three", "t", "ur", "tres", "x", ""):
-            compare(stores, lambda s, match=match, text=text: s.search(text, None, match, 10))
-    assert [r.id for r in stores["memory"].search("four", "species", "exact", 10)] == ["4"]  # a name and a synonym of one node: once
+QUERIES = ["three", "t", "ur", "tres", "x", "", " ", "t ", "e. coli", "e coli k", "escherichia coli", "escherichia ", "escherichia-coli", "mueller", "müller", "muller s", "mayo", "de mayo", "cinco de", "four", "f", "o s", "coli k 12", "k-12", "m", "\U0010ffff"]
+
+
+@pytest.mark.parametrize("cap", [(3000, 20_000), (0, 0)])  # (0, 0): every prefix is one of very many names, every rank and class one of many
+@pytest.mark.parametrize("match", ["exact", "prefix", "substring"])  # fuzzy is a different method in memory and in a file
+def test_search(stores, match, cap, monkeypatch) -> None:
+    monkeypatch.setattr("omnitax.sqlite.CAP_STARTS", cap[0])
+    monkeypatch.setattr("omnitax.sqlite.SMALL", cap[1])
+    for text in QUERIES:
+        for rank, classes in ((None, None), ("species", None), (None, ["name"]), ("strain", ["equivalent name", "authority"]), (None, ["synonym", "unique name"])):
+            for limit in (1, 10):
+                compare(stores, lambda s, text=text, rank=rank, classes=classes, limit=limit: s.search(text, rank, match, limit, classes))
+
+
+def test_search_finds_what_it_should(stores) -> None:
+    ask = lambda text, match="prefix", classes=None: [h.rec.id for h in stores["memory"].search(text, None, match, 10, classes)]  # noqa: E731
+    assert [h.rec.id for h in stores["memory"].search("four", "species", "exact", 10, None)] == ["4"]  # a name and a synonym of one node: once
+    assert ask("e. coli") == ["m2", "m3"] and ask("mullers") == ["m1"] and ask("mayo") == ["m3"]
+    assert ask("escherichia coli (m") == [] and ask("escherichia coli (m", classes=["authority"]) == ["m3"] and ask("escherichia coli (migula) castellani", "exact") == ["m3"]
 
 
 def test_of_rank_and_meta(stores) -> None:
-    assert sorted(r.id for r in compare(stores, lambda s: sorted(s.of_rank("species")))) == ["4", "5", "7"]
+    assert sorted(r.id for r in compare(stores, lambda s: sorted(s.of_rank("species")))) == ["4", "5", "7", "m1"]
     assert compare(stores, lambda s: dict(s.meta)) == {"table": {"k": [1, 2]}}
 
 
 def test_genomes(stores) -> None:
     found = compare(stores, lambda s: s.genomes(BASES))
-    assert {b: [(g.accession, g.node, g.organism) for g in gs] for b, gs in found.items()} == {
-        "GCF_1": [("GCF_1.1", "3", None), ("GCF_1.2", "4", "Organism 1")],  # RS_ goes, a chain is followed
-        "GCF_6": [("GCF_6.1", "5", None)],
-        "GCF_7": [("GCF_7.1", "5", None)],
-        "GCF_8": [("GCF_8.1", "5", "Organism 8")],
-        "GCF_9": [("GCF_9", "c0", None)],
+    assert {b: [tuple(g) for g in gs] for b, gs in found.items()} == {
+        "GCF_1": [("GCF_1.1", "3", None, "taxonomy"), ("GCF_1.1", "3", None, "second"), ("GCF_1.2", "4", "Organism 1", "taxonomy")],  # RS_ goes, a chain is followed
+        "GCF_6": [("GCF_6.1", "5", None, "taxonomy")],
+        "GCF_7": [("GCF_7.1", "5", None, "taxonomy")],
+        "GCF_8": [("GCF_8.1", "5", "Organism 8", "taxonomy")],
+        "GCF_9": [("GCF_9", "c0", None, "taxonomy"), ("GCF_9", "c1", None, "second")],
     }  # deleted, unknown, cycle and too long: gone
-    under = compare(stores, lambda s: s.genomes_under("2"))
-    assert under == {"GCF_1.1": "3", "GCF_1.2": "4", "GCF_6.1": "5", "GCF_7.1": "5", "GCF_8.1": "5", "GCF_9": "c0"}
-    assert compare(stores, lambda s: s.genomes_under("nope")) == {} and compare(stores, lambda s: s.genomes_under("A")) == under
+    under = compare(stores, lambda s: sorted(s.genomes_under("2")))
+    assert sorted(under) == sorted([("GCF_1.1", "3", "taxonomy"), ("GCF_1.1", "3", "second"), ("GCF_1.2", "4", "taxonomy"), ("GCF_6.1", "5", "taxonomy"), ("GCF_7.1", "5", "taxonomy"), ("GCF_8.1", "5", "taxonomy"), ("GCF_9", "c0", "taxonomy"), ("GCF_9", "c1", "second")])
+    assert compare(stores, lambda s: s.genomes_under("nope")) == [] and compare(stores, lambda s: sorted(s.genomes_under("A"))) == sorted(under)
 
 
 def test_rows_come_back_the_same(stores) -> None:
@@ -132,8 +152,12 @@ def test_rows_come_back_the_same(stores) -> None:
     assert all(isinstance(g, GenomeRow) for g in genomes) and meta == {"table": {"k": [1, 2]}}
 
 
-def test_a_genome_listed_twice_is_an_error_in_every_store(tmp_path) -> None:
-    rows = Rows([Rec("1", None, "no rank", "r")], genomes=[("RS_GCF_1.1", "1"), ("GCF_1.1", "1")])
+def test_genome_sources_are_listed_in_build_order(stores) -> None:
+    assert compare(stores, lambda s: list(s.genome_sources)) == ["taxonomy", "second", "third"]  # also the one whose links were dropped
+
+
+def test_a_genome_listed_twice_by_one_source_is_an_error_in_every_store(tmp_path) -> None:
+    rows = Rows([Rec("1", None, "no rank", "r")], genomes=[("RS_GCF_1.1", "1"), ("GCF_1.1", "1")])  # one source lists it twice
     with pytest.raises(ValueError, match="twice"):
         MemoryStore(rows)
     with pytest.raises(ValueError, match="twice"):

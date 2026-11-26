@@ -21,12 +21,16 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from .store import EMPTY, MAX_ALIAS_HOPS, MAX_DEPTH, GenomeRow, Rec, Rows
+from .store import EMPTY, MAX_ALIAS_HOPS, MAX_DEPTH, GenomeRow, Hit, Rec, Rows, abbreviated, query_text
 
 #: ``PRAGMA user_version`` of the layout; other files are refused.
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 CHUNK = 500  # ids per IN (...)
+CAP_STARTS = 3000  # names that start with a text up to which they are all sorted (more: read in order of rank)
+SMALL = 20_000  # nodes of a rank, or names of some classes, up to which searches within them read all of them
+END = "\U0010ffff"  # sorts after every character
+_HIT = "SELECT n.id, n.parent, n.rank, n.name, n.attrs, m.name, m.class FROM name m JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node"
 
 FUZZY_CANDIDATES = 600  # names re-ranked per query
 FUZZY_WORDS = 1000  # vocabulary words weighed per query word
@@ -65,15 +69,15 @@ def connect(path: str | os.PathLike[str]) -> sqlite3.Connection:
     return db
 
 
-_COLUMNS = ("id", "kind", "version", "sources", "built", "fuzzy", "nodes", "names", "aliases", "genomes")
+_COLUMNS = ("id", "kind", "version", "sources", "built", "fuzzy", "nodes", "names", "aliases", "genomes", "genome_sources", "ranks", "name_classes", "name_from", "name_to")
 
 
 def list_taxonomies(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
-    """The taxonomies of a file: id, label, kind, version, sources, built, fuzzy, nodes, names,
-    aliases, genomes."""
+    """The taxonomies of a file: id, label, kind, version, sources (URLs), built, fuzzy, nodes, names,
+    aliases, genomes (links) and genome_sources (``{label: links}``, in the order they were built)."""
     rows = connect(path).execute(f"SELECT {', '.join(_COLUMNS)} FROM taxonomy ORDER BY kind, id").fetchall()
     return [
-        {**dict(zip(_COLUMNS, r, strict=True)), "label": f"{r[1]}:{r[2]}" if r[2] else r[1], "sources": json.loads(r[3]), "fuzzy": bool(r[5])}
+        {**dict(zip(_COLUMNS, r, strict=True)), "label": f"{r[1]}:{r[2]}" if r[2] else r[1], "sources": json.loads(r[3]), "fuzzy": bool(r[5]), "genome_sources": json.loads(r[10]), "ranks": json.loads(r[11]), "name_classes": json.loads(r[12]), "name_from": r[13], "name_to": r[14]}
         for r in rows
     ]
 
@@ -96,11 +100,21 @@ def pick(entries: Sequence[Mapping], label: str | None, where: str = "here") -> 
     return max(found, key=lambda e: (_version_key(e["version"]), e["id"]))  # ties: the one added last
 
 
+def _via(tid: int) -> str:
+    """:data:`_HIT` starting from the word index, which yields the names in order of rank: ``CROSS JOIN`` keeps SQLite from
+    starting at the names instead and matching the index once for each."""
+    return _HIT.replace("name m", f"ft{tid} f CROSS JOIN name m ON m.id = f.rowid", 1).replace("JOIN node", "CROSS JOIN node")
+
+
 class SqliteStore:
     def __init__(self, path: str | os.PathLike[str], taxonomy: str | None = None) -> None:
         self.path = Path(path)
         entry = pick(list_taxonomies(self.path), taxonomy, f"in {self.path}")
         self.id, self.kind, self.version, self.sources, self.fuzzy = (entry[k] for k in ("id", "kind", "version", "sources", "fuzzy"))
+        self.genome_sources: list[str] = list(entry["genome_sources"])
+        self.ranks: dict[str, int] = entry["ranks"]
+        self.name_classes: dict[str, int] = entry["name_classes"]
+        self._name_ids = (entry["name_from"], entry["name_to"])  # the names of this taxonomy are these ids, in order of rank
 
     @property
     def _db(self) -> sqlite3.Connection:
@@ -113,8 +127,16 @@ class SqliteStore:
 
     @cached_property
     def _attrs(self) -> dict[int, Any]:
-        rows = self._db.execute("SELECT id, json FROM attrs WHERE taxonomy = ?", (self.id,))
-        return {i: MappingProxyType(json.loads(text)) for i, text in rows}
+        """The attribute sets, each read when a record first needs it (NCBI has 24 000: reading them all costs
+        60 ms, which the first search of a server would pay)."""
+
+        class Sets(dict):
+            def __missing__(sets, key: int) -> Any:
+                row = self._db.execute("SELECT json FROM attrs WHERE taxonomy = ? AND id = ?", (self.id, key)).fetchone()
+                sets[key] = value = MappingProxyType(json.loads(row[0]))
+                return value
+
+        return Sets()
 
     @cached_property
     def meta(self) -> Mapping[str, object]:
@@ -181,68 +203,134 @@ class SqliteStore:
 
     def genomes(self, bases: Sequence[str]) -> dict[str, list[GenomeRow]]:
         found: dict[str, list[GenomeRow]] = {}
-        for base, *row in self._in("SELECT base, accession, node, organism FROM genome WHERE taxonomy = ? AND base IN ({marks}) ORDER BY accession", bases):
-            found.setdefault(base, []).append(GenomeRow(*row))
+        for base, accession, source, node, organism in self._in("SELECT base, accession, source, node, organism FROM genome WHERE taxonomy = ? AND base IN ({marks}) ORDER BY accession, source", bases):
+            found.setdefault(base, []).append(GenomeRow(accession, node, organism, self.genome_sources[source]))
         return found
 
     def of_rank(self, rank: str) -> Iterator[Rec]:
         for row in self._db.execute(f"{self._NODE} WHERE n.taxonomy = ? AND n.rank = ?", (self.id, rank)):
             yield self._rec(row)
 
-    def genomes_under(self, id: str, limit: int | None = None) -> dict[str, str]:
-        """``limit``: stop at the first level of the subtree that makes more genomes than that."""
+    def genomes_under(self, id: str, limit: int | None = None) -> list[tuple[str, str, str]]:
+        """``limit``: stop at the first level of the subtree that makes more links than that."""
         if not (start := self.nodes([id])):
-            return {}
-        keys, level = {}, [start[id].id]
+            return []
+        keys, level = [], [start[id].id]
         while level and (limit is None or len(keys) <= limit):  # one query per level: the planner is not trusted with a recursive join
-            keys.update(self._in("SELECT accession, node FROM genome WHERE taxonomy = ? AND node IN ({marks})", level))
+            keys += [(accession, node, self.genome_sources[source]) for accession, node, source in self._in("SELECT accession, node, source FROM genome WHERE taxonomy = ? AND node IN ({marks})", level)]
             level = [i for (i,) in self._in("SELECT id FROM node INDEXED BY node_by_parent WHERE taxonomy = ? AND parent IN ({marks})", level)]
         return keys
 
     # -- search -------------------------------------------------------------
 
-    def search(self, text: str, rank: str | None, match: str, limit: int) -> list[Rec]:
-        text = text.lower().strip()
-        select = self._NODE.replace("FROM node n", "FROM name m JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node")
-        where = "WHERE m.taxonomy = ?" + (" AND n.rank = ?" if rank else "")
-        extra = [self.id, *([rank] if rank else [])]
-        if match == "exact":
-            sql, params = f"{select} {where} AND m.lc = ? ORDER BY m.id", [*extra, text]
-        else:  # names that start with the text; the exact ones come first among them
-            upper = [text[:-1] + chr(ord(text[-1]) + 1)] if text else []
-            sql = f"{select} {where} AND m.lc >= ?" + (" AND m.lc < ?" if text else "") + " ORDER BY m.lc, m.id"
-            params = [*extra, text, *upper]
-        found: dict[str, Rec] = {}
-        for row in self._db.execute(sql, params):
-            found.setdefault(row[0], self._rec(row))
-            if len(found) >= limit:
-                break
+    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None) -> list[Hit]:
+        query = query_text(text)
+        found: dict[str, Hit] = {}
+        by_rank = ("AND m.rank = ?", [rank]) if rank else ("", [])
+        by_class = (f"AND m.class IN ({','.join('?' * len(classes))})", list(classes)) if classes else ("AND m.class != 'authority'", [])
+        scope = (f"{by_rank[0]} {by_class[0]}", [*by_rank[1], *by_class[1]])  # what every kind of match looks at
+        exact = scope if classes else by_rank  # an exact match looks in all classes unless some are asked for
+
+        def take(sql: str | None, *params: Any) -> None:
+            """The rows of ``sql`` (:data:`_HIT` columns, in the order of rank), a node by its best name."""
+            for row in self._db.execute(sql, params) if sql and len(found) < limit else ():
+                found.setdefault(row[0], Hit(self._rec(row), row[5], row[6]))
+                if len(found) >= limit:
+                    return
+
+        if not query:
+            return []
+        if match != "fuzzy" and (small := self._small(rank, classes)):  # a few names to choose from: read them all, in one query
+            take(*self._among(query, small, scope, exact, match))
+            return list(found.values())
+        take(f"{_HIT.replace('name m', 'name m INDEXED BY name_by_lc', 1)} WHERE m.taxonomy = ? AND m.lc = ? {exact[0]} ORDER BY m.id", self.id, query, *exact[1])
+        if match != "exact" and len(found) < limit:
+            if not query.endswith(" "):  # the text as whole words first: "homo sapiens" before "homola"
+                take(*self._starts(query + " ", scope, rank))
+            take(*self._starts(query, scope, rank))
+            take(*self._after(query, "instr(m.lc, ?) > 0", [" " + query], scope))
+            if initial := abbreviated(query):  # "e. coli": the second word starts "coli", the first with "e"
+                take(*self._after(initial[1], "substr(m.lc, 1, 1) = ? AND instr(m.lc, ?) = instr(m.lc, ' ')", [initial[0], " " + initial[1]], scope))
         if match == "substring" and len(found) < limit:
-            for rec in self._substring(text, rank, limit * 5):
-                found.setdefault(rec.id, rec)
+            take(*self._substring(query, scope, limit))
         if match == "fuzzy" and len(found) < limit:
-            for rec in self._fuzzy(text, rank, limit):
-                found.setdefault(rec.id, rec)
+            for hit in self._fuzzy(query, scope, limit):
+                found.setdefault(hit.rec.id, hit)
         return list(found.values())[:limit]
 
-    def _substring(self, text: str, rank: str | None, limit: int) -> list[Rec]:
-        """Names that contain ``text``, shortest first.  The longest word of three letters or more narrows
-        the candidates through the trigram index of the vocabulary (the words that contain it) and
-        the word index (the names with those words); the whole text is then checked on the names (a
-        scan, when no word is long enough or there is no index)."""
+    def _small(self, rank: str | None, classes: Sequence[str] | None) -> tuple[str, str, list] | None:
+        """``(index, condition, params)`` that read all the names of a rank, or of classes, when they are few: a search
+        of a kingdom or of acronyms must not walk millions of names to find them."""
+        if rank and self.ranks.get(rank, 0) <= SMALL:
+            return "name_by_rank", "m.rank = ?", [rank]
+        if classes and sum(self.name_classes.get(c, 0) for c in classes) <= SMALL:
+            return "name_by_class", f"m.class IN ({','.join('?' * len(classes))})", list(classes)
+        return None
+
+    def _among(self, query: str, small: tuple[str, str, list], scope: tuple[str, list], exact: tuple[str, list], match: str) -> tuple:
+        """All kinds of match in one query over the names ``small`` reads: each name gets the number of the first kind
+        it matches (equal, starts with, has a word that starts with, is an abbreviation, contains) and they are sorted by it."""
+        index, driver, driver_params = small
+        kinds = [("m.lc = ?", [query], exact), ("m.lc >= ? AND m.lc <= ?", [query + " ", query + " " + END], scope), ("m.lc >= ? AND m.lc <= ?", [query, query + END], scope), ("instr(m.lc, ?) > 0", [" " + query], scope)]
+        if match == "exact":
+            kinds = kinds[:1]
+        elif initial := abbreviated(query):
+            kinds.append(("substr(m.lc, 1, 1) = ? AND instr(m.lc, ?) = instr(m.lc, ' ') AND instr(m.lc, ' ') > 0", [initial[0], " " + initial[1]], scope))
+        if match == "substring" and any(len(w) >= 3 for w in re.findall(r"[^\W_]+", query)):
+            kinds.append(("instr(m.lc, ?) > 0", [query], scope))
+        case = " ".join(f"WHEN {cond} {scoped[0]} THEN {i}" for i, (cond, _, scoped) in enumerate(kinds))
+        params = [p for _, ps, scoped in kinds for p in (*ps, *scoped[1])]
+        select = _HIT.replace("m.class", f"m.class, m.id AS nid, CASE {case} END AS kind", 1).replace("name m", f"name m INDEXED BY {index}", 1)
+        return f"SELECT * FROM ({select} WHERE m.taxonomy = ? AND {driver}) WHERE kind IS NOT NULL ORDER BY kind, nid", *params, self.id, *driver_params
+
+    def _via(self, text: str, condition: str, params: list, scope: tuple[str, list]) -> tuple:
+        """``(sql, params)``: the names that have all the words of ``text`` (the last only started, when ``text`` does not end
+        in a space or punctuation) and meet ``condition``, in the order of rank, through the word index.  It yields them in
+        order and the caller stops at the ``limit``: nothing is sorted.  Nothing without the index."""
+        tokens = re.findall(r"[^\W_]+", text)
+        if not self.fuzzy or not tokens:
+            return (None,)
         t = self.id
-        select = self._NODE.replace("FROM node n", "FROM name m JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node")
-        words = [w for w in re.findall(r"[^\W_]+", text) if len(w) >= 3]
-        sql, params = f"{select} WHERE m.taxonomy = ? AND instr(m.lc, ?) > 0" + (" AND n.rank = ?" if rank else ""), [t, text, *([rank] if rank else [])]
-        if words and self.fuzzy:  # the longest word is the most selective; the check on the whole text follows
-            word = max(words, key=len)
-            found = [w for (w,) in self._db.execute(f"SELECT w FROM fw{t} WHERE id IN (SELECT rowid FROM fg{t} WHERE fg{t} MATCH ? LIMIT {SUBSTRING_WORDS})", (_phrases([word]),))]
-            if not found:
-                return []
-            sql = f"{select} JOIN (SELECT rowid FROM ft{t} WHERE ft{t} MATCH ?) f ON f.rowid = m.id" + sql[len(select) :]
-            params = [_phrases(found), *params]
-        sql += " ORDER BY length(m.lc), n.id LIMIT ?"
-        return [self._rec(r) for r in self._db.execute(sql, [*params, limit])]
+        terms = [f'"{token}"' for token in tokens]
+        if text[-1].isalnum():  # the last word is unfinished: its start is a term, unless it is short and others narrow the names (a short start matches thousands of terms)
+            if len(tokens) == 1 or len(tokens[-1]) >= 3:
+                terms[-1] += "*"
+            else:
+                terms.pop()
+        return f"{_via(t)} WHERE ft{t} MATCH ? AND m.taxonomy = ? AND {condition} {scope[0]} ORDER BY f.rowid", " AND ".join(terms), t, *params, *scope[1]
+
+    def _after(self, text: str, condition: str, params: list, scope: tuple[str, list]) -> tuple:
+        """Names with a word after the first that starts ``text``, and meet ``condition``."""
+        return self._via(text, condition, params, scope)
+
+    def _starts(self, query: str, scope: tuple[str, list], rank: str | None) -> tuple:
+        """The names that start with ``query`` in the order of rank.  A few (fewer than ``CAP_STARTS``) are sorted.
+        For more, nothing is sorted, the names are read in order of rank and checked until the ``limit``
+        is reached: through the word index when a word has three letters or more (``escherichia c`` reads
+        the names with the word ``escherichia``), else through all names (``e``: the better names of a letter
+        are common among the best names), or those of the ``rank`` asked for (``name_by_rank``)."""
+        span = "m.lc >= ? AND m.lc <= ?"
+        (count,) = self._db.execute(f"SELECT count(*) FROM (SELECT 1 FROM name m INDEXED BY name_by_lc WHERE m.taxonomy = ? AND {span} LIMIT {CAP_STARTS})", (self.id, query, query + END)).fetchone()
+        if count < CAP_STARTS:
+            return f"{_HIT.replace('name m', 'name m INDEXED BY name_by_lc', 1)} WHERE m.taxonomy = ? AND {span} {scope[0]} ORDER BY m.id", self.id, query, query + END, *scope[1]
+        if self.fuzzy and max(map(len, re.findall(r"[^\W_]+", query)), default=0) >= 3:
+            return self._via(query, span, [query, query + END], scope)
+        order, bounds = ("INDEXED BY name_by_rank", ()) if rank else ("NOT INDEXED", self._name_ids)
+        return f"{_HIT.replace('name m', f'name m {order}', 1).replace('JOIN node', 'CROSS JOIN node')} WHERE m.taxonomy = ? AND {span} {scope[0]} {'' if rank else 'AND m.id BETWEEN ? AND ?'} ORDER BY m.id", self.id, query, query + END, *scope[1], *bounds
+
+    def _substring(self, query: str, scope: tuple[str, list], limit: int) -> tuple:
+        """Names that contain ``query``, through the trigram index of the vocabulary (the words that contain
+        its longest word) and the word index (the names with those words), checked on the whole text.
+        Without a word of three letters or more, or without the index, there is nothing to narrow
+        the names by and nothing is scanned."""
+        t = self.id
+        words = [w for w in re.findall(r"[^\W_]+", query) if len(w) >= 3]
+        if not words or not self.fuzzy:
+            return (None,)
+        found = [w for (w,) in self._db.execute(f"SELECT w FROM fw{t} WHERE id IN (SELECT rowid FROM fg{t} WHERE fg{t} MATCH ? LIMIT {SUBSTRING_WORDS})", (_phrases([max(words, key=len)]),))]
+        if not found:
+            return (None,)
+        return f"{_via(t)} WHERE ft{t} MATCH ? AND m.taxonomy = ? AND instr(m.lc, ?) > 0 {scope[0]} ORDER BY f.rowid", _phrases(found), t, query, *scope[1]
 
     def _similar_words(self, word: str) -> list[str]:
         """The vocabulary words closest to ``word`` (itself first when it exists).  Candidates are
@@ -271,7 +359,7 @@ class SqliteStore:
         close = [w for score, w in scored if score >= FUZZY_WORD_CUTOFF]
         return ([word] if exact else []) + close[: 4 if exact else 5]  # a typo's correction needs room next to the exact word
 
-    def _fuzzy(self, text: str, rank: str | None, limit: int) -> list[Rec]:
+    def _fuzzy(self, text: str, scope: tuple[str, list], limit: int) -> list[Hit]:
         if not self.fuzzy:
             raise ValueError("this taxonomy has no fuzzy-search index; save it with fuzzy=True")
         words = re.findall(r"[^\W_]+", text)
@@ -282,24 +370,24 @@ class SqliteStore:
         for joiner in (" AND ", " OR "):  # all words first; if that finds nothing, any of them
             expression = joiner.join(f"({_phrases(group)})" for group in groups)
             sql = (
-                "SELECT n.id, n.parent, n.rank, n.name, n.attrs, m.lc "
+                "SELECT n.id, n.parent, n.rank, n.name, n.attrs, m.name, m.class, m.lc "
                 f"FROM (SELECT rowid FROM ft{t} WHERE ft{t} MATCH ?) f JOIN name m ON m.id = f.rowid "
-                "JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node WHERE 1 " + ("AND n.rank = ? " if rank else "") + "ORDER BY abs(length(m.lc) - ?) LIMIT ?"
+                f"JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node WHERE 1 {scope[0]} ORDER BY abs(length(m.lc) - ?) LIMIT ?"
             )
-            rows = self._db.execute(sql, [expression, *([rank] if rank else []), len(text), FUZZY_CANDIDATES]).fetchall()
+            rows = self._db.execute(sql, [expression, *scope[1], len(text), FUZZY_CANDIDATES]).fetchall()
             if rows or len(groups) == 1:
                 break
         ordered = " ".join(sorted(words))
-        scored: dict[str, tuple[float, Rec]] = {}
+        scored: dict[str, tuple[float, Hit]] = {}
         for row in rows:
-            lc = row[5]
+            lc = row[7]
             score = max(  # the same words in another order count as well
                 difflib.SequenceMatcher(None, text, lc).ratio(),
                 difflib.SequenceMatcher(None, ordered, " ".join(sorted(re.findall(r"[^\W_]+", lc)))).ratio(),
             )
             if score >= FUZZY_CUTOFF and score > scored.get(row[0], (0, None))[0]:
-                scored[row[0]] = (score, self._rec(row))
-        return [rec for _, rec in sorted(scored.values(), key=lambda s: -s[0])][:limit]
+                scored[row[0]] = (score, Hit(self._rec(row), row[5], row[6]))
+        return [hit for _, hit in sorted(scored.values(), key=lambda s: -s[0])][:limit]
 
     # -- export -------------------------------------------------------------
 
@@ -311,7 +399,7 @@ class SqliteStore:
             (self._rec(r) for r in query("SELECT id, parent, rank, name, attrs FROM node WHERE taxonomy = ?")),
             query("SELECT node, name, class FROM name WHERE taxonomy = ? AND class != 'name' ORDER BY id"),
             query("SELECT old, new FROM alias WHERE taxonomy = ?"),
-            (GenomeRow(*r) for r in query("SELECT accession, node, organism FROM genome WHERE taxonomy = ?")),
+            (GenomeRow(a, n, o, self.genome_sources[s]) for a, n, o, s in query("SELECT accession, node, organism, source FROM genome WHERE taxonomy = ?")),
             self.meta,
         )
 

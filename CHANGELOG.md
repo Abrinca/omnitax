@@ -39,6 +39,17 @@ schema 1 file) is replaced and files must be rebuilt.
 - The HTTP API has an integer `api_version` (`/` and `/taxonomies`); `RemoteStore` refuses another one.
 - Ties of `threshold` and `top` are broken alike: the deeper node, then the smaller id.
 - `prune(keep=True)` with ids nested in each other keeps only the outer ones as leaves.
+- Genome sources: every genome link has a source label (`ncbi-assemblies`, `gtdb:232`, `taxonomy`), nothing is dropped at
+  build time, and `genome`, `genomes` and `translate` take `sources` (`other_sources`): a label or labels in order of
+  precedence; all sources must agree or the genome is ambiguous.  The build logs the links per source and warns about
+  disagreements (stdlib `logging`, logger `omnitax`; `build --log-level`), `omnitax list` shows the sources, `--source` on
+  `genome` and `translate`.  SQLite layout 5.
+- `search` is autocomplete: word starts (`sapiens`), abbreviated binomials (`e. coli`), ranking (own name before
+  synonyms, shorter names, standard ranks), a normalisation shared by names and queries (case, diacritics, whitespace,
+  `-` `_` brackets, quotes, `×`), a meaningful trailing space, the matched name and its class (`details=True`, `Match`;
+  `Hit` in the stores and over the wire), `classes=` / `--class` (authorities only match exactly by default), `rank=`
+  validated and pushed into the query, NCBI unique names (`Morus <bird>`), `Taxonomy.ranks` and `name_classes`.
+  Substring needs a word of three letters or more; text is at most 200 characters; empty text finds nothing.
 
 #### Removed
 

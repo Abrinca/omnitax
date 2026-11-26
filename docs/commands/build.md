@@ -2,7 +2,7 @@
 
 ```text
 omnitax build -o FILE SPEC... [--file KIND=PATH]... [--cache-dir DIR] [--no-fuzzy]
-              [--columns COLS] [--sep SEP] [--header] [-q]
+              [--columns COLS] [--sep SEP] [--header] [-q] [--log-level LEVEL]
 ```
 
 Adds taxonomies to a SQLite file (created if it does not exist). One file holds any number; the
@@ -30,9 +30,10 @@ files; with `--file`, pass them too). `--url KIND=URL` downloads from your own U
 | `-o`, `--output FILE` | required | the SQLite file |
 | `--file KIND=PATH` | download | a local file instead of a download; repeatable (`--file gtdb=bac120.tsv.gz --file gtdb=ar53.tsv.gz`). Plain, `.gz`, tarballs and directories work |
 | `--cache-dir DIR` | temporary | keep downloads there and reuse them (delete a file to refresh it) |
-| `--no-fuzzy` | off | skip the fuzzy-search index (about 12 % of an NCBI file) |
+| `--no-fuzzy` | off | skip the word index (fuzzy search, substring, word-start and abbreviation matches of `search`; about 12 % of an NCBI file) |
 | `--columns`, `--sep`, `--header` | `id,parent,rank,name`, tab, no | `custom`: the columns of the table (`id` and `parent` are required; name any others `-`), its separator, whether it has a header |
-| `-q`, `--quiet` | off | no progress output |
+| `-q`, `--quiet` | off | no progress output (downloads, steps, counts); warnings stay |
+| `--log-level LEVEL` | `info` | the library logs to the `omnitax` logger and the command prints it: `info` the steps and the genome links per source, `warning` also the number of genomes the sources disagree on, `debug` examples of them |
 
 A taxonomy with the same `kind:version` is **replaced** in one transaction: a failed build leaves the
 file as it was, a first build that fails leaves nothing, and a running server serves the old or the
@@ -55,9 +56,11 @@ NCBI's assembly summaries name its taxid. Two modifiers of `ncbi` add them as ge
   downloads of about 100 MB; `--file gtdb-links=PATH` for local copies). It is much smaller than the
   assembly summaries, and it covers exactly the genomes GTDB knows.
 
-Both can be combined (`ncbi+assemblies+gtdb:232`; the sources overlap, and the first listing of an
-accession wins). A genome listed twice within one source is an error: the build fails and the file
-stays as it was. With genomes in both, `omnitax translate`
+Both can be combined (`ncbi+assemblies+gtdb:232`). The two *sources* overlap and may disagree (GTDB's taxids
+are a snapshot of the release): every link is kept with its source (`ncbi-assemblies`, `gtdb:232`), nothing is dropped,
+and the build reports how many accessions the sources put on different nodes. Which source decides is a choice at query
+time (`--source`, [`genome`](query.md)). A genome listed twice within one source is an error: the build fails and the
+file stays as it was. With genomes in both, `omnitax translate`
 and `Taxonomy.translate` go from GTDB to NCBI and back, and between GTDB releases:
 
 ```bash

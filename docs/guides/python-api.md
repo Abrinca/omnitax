@@ -60,19 +60,34 @@ t.leaves(), t.descendants()
 t.names                              # [(name, class)]: its own name, then synonyms, common names, ...
 ncbi.many(["562", "12", "nope"])     # one batch; merged ids give the current node, unknown gives None
 ncbi.search("escherichia coli", rank="species", match="fuzzy", limit=5)
+ncbi.search("sapiens", classes=["name", "common name"], details=True)   # [Match(taxon, name, name_class)]
 ncbi.of_rank("genus")                # every node of a rank, streamed (a generator of Taxa)
 ncbi.meta["divisions"]["0"]          # tables about the taxonomy: NCBI's divisions and genetic codes
 ncbi.meta["genetic_codes"][str(t.attrs["genetic_code"])]   # {'name': 'Bacterial, ...', 'amino_acids': ..., 'starts': ...}
 ```
 
-`search` finds what the first `match` mode finds, then more, each node once, best first:
+`search` is autocomplete: it finds what the first `match` mode finds, then more, each node once, best first,
+as taxa (`details=True`: as `Match(taxon, name, name_class)`, with the name that matched):
 
 | `match` | finds |
 |---|---|
-| `"exact"` | names or synonyms equal to the text, any case (multitax `exact`, sylphd `by_name`) |
-| `"prefix"` (default) | and names that start with it |
-| `"substring"` | and names that contain it, shortest first (multitax `exact=False`); words of three letters or more go through the trigram index, so it takes milliseconds on NCBI |
-| `"fuzzy"` | and names that resemble it (typos) |
+| `"exact"` | names equal to the text, of any class (multitax `exact`, sylphd `by_name`) |
+| `"prefix"` (default) | then names that start with it, then names with a *word* that starts with it (`sapiens` finds *Homo sapiens*, `coli` *Escherichia coli*), then abbreviated binomials (`e. coli`, `h sapiens`: initial, then the start of the epithet) |
+| `"substring"` | then names that contain it, through the trigram index (a word of three letters or more, and the fuzzy index; otherwise it is `prefix`, nothing is scanned) |
+| `"fuzzy"` | then names that resemble it (typos) |
+
+The text is compared as `omnitax.store.normalize` makes it, the same for names and for the text: case, diacritics
+and any whitespace do not matter, `_` `-` and brackets are blanks (`Escherichia_coli`, `Gram negative`), quotes and
+apostrophes are dropped (`baker's yeast`), `×` is `x`. Empty text finds nothing, text of more than 200 characters
+is an error, and a space at the end ends the last word: `homo ` finds what follows *Homo*, not the genus itself.
+Within a kind of match the order is: the node's own name, then synonyms and common names, then `includes` and the
+like, then the shorter name, then a standard rank before any other, then alphabetically (then by node id). A node is
+listed once, by its best name. `rank=` and `classes=` (`["name"]` for scientific names only, `["name", "common name",
+"genbank common name"]`) restrict the search and are pushed into the query; an unknown rank or class is a
+`ValueError` (`ncbi.ranks`, `ncbi.name_classes` list them with counts). Without `classes`, an exact match looks in all
+classes and the others in all but `authority`: NCBI's 1.2 million "Name Author, 1870" names are noise for
+autocomplete. Authorities, and word starts and substrings without the fuzzy index, are not found by the word index:
+ask for `classes=["authority"]` (prefix and exact only).
 
 Merged and deleted ids are aliases: `ncbi["12"].id == "562"`.
 
@@ -156,7 +171,27 @@ accession; for an accession with a version, the genomes of that version (the oth
 `gca_gcf`); else all genomes of the number. One is a match, several are *ambiguous*: `genome()` says
 `None`, `genomes()` answers the list of stored accessions that match, and `translate` lets such a genome
 not vote. So `GCF_000005845` finds the only stored `GCF_000005845.2`, but not one of two versions.
-A genome listed twice in the rows of a taxonomy (or in `with_genomes`) is a `ValueError`.
+A genome listed twice by one source (in the rows of a taxonomy, or in `with_genomes`) is a `ValueError`.
+
+#### Genome sources
+
+The links of a taxonomy can come from several sources, each with a label: `ncbi-assemblies`, `gtdb:232`, `taxonomy`
+(a loader's own links; the default of `with_genomes(links, source=...)` too). They are all kept, and may disagree:
+
+```python
+ncbi = omnitax.open("taxonomies.sqlite", "ncbi")      # built with ncbi+assemblies+gtdb:232
+ncbi.store.genome_sources                              # ["ncbi-assemblies", "gtdb:232"], in the order they were built
+ncbi.genome("GCF_000005845.2")                         # the sources agree: the Genome (its .source is the first)
+ncbi.genome("GCF_000005845.2")                         # they disagree: None; genomes() lists the candidates with their sources
+ncbi.genomes(["GCF_000005845.2"])["GCF_000005845.2"]   # [GenomeRow(accession, node, organism, source), ...]
+ncbi.genome("GCF_000005845.2", sources="gtdb:232")                      # only that source
+ncbi.genome("GCF_000005845.2", sources=["ncbi-assemblies", "gtdb:232"]) # the first source that has it wins
+gtdb.translate("g__Escherichia", ncbi, other_sources="ncbi-assemblies") # `sources` is for gtdb, `other_sources` for ncbi
+```
+
+`translate` lets a genome vote once, with the node of the first source that has it (the order of `sources`, else of
+the build); this is the order to put the source you trust most first. `omnitax build` logs the links per source and
+warns how many accessions the sources put on different nodes.
 
 The organism name comes from NCBI's assembly summaries and GTDB's metadata (`ncbi_organism_name`);
 `with_genomes` takes `(accession, node)` or `(accession, node, organism)`.
@@ -232,7 +267,7 @@ omnitax.taxonomies("taxonomies.sqlite")   # [{'label': 'ncbi:current', 'nodes': 
 tax = omnitax.open("taxonomies.sqlite", "ncbi")        # newest version of a kind
 tax = omnitax.open("taxonomies.sqlite", "gtdb:232")    # a version; no name needs a file with just one taxonomy
 tax.save("taxonomies.sqlite")                           # add (or replace) kind:version, all or nothing
-tax.save("taxonomies.sqlite", fuzzy=False)             # without the fuzzy-search index
+tax.save("taxonomies.sqlite", fuzzy=False)             # without the word index (no fuzzy, substring or word-start search)
 tax.close()                                             # or: with omnitax.open(...) as tax:
 ```
 

@@ -80,7 +80,7 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "B", "UP", "I", "RUF", "C90", "SIM"]
-ignore = ["E501", "RUF012", "B905"]  # long lines: the code is written wide on purpose
+ignore = ["E501", "RUF001", "RUF002", "RUF012", "B905"]  # long lines: the code is written wide on purpose
 
 [tool.ruff.lint.mccabe]
 max-complexity = 14
