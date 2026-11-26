@@ -6,14 +6,9 @@ here under "Decided against" so they are not re-proposed.
 
 ## Before the first release
 
-- **Final review round**, in this order: technical review (read-only) →
-  refactor → prune unnecessary tests → docs correctness check (every page
-  against the code; remove claims about unsupported taxonomies, e.g. in
-  `docs/guides/python-api.md`; credit get-tax-info next to sylphd and
-  multitax).
-- **Drop MemoryStore** (owner decision): SQLite is the only local store;
-  `load()` and copying edits write a SQLite file (caller's path, or a
-  temporary file / `:memory:`; design comes from the final review).
+- **Final review round**: technical review and refactor are done (see the changelog); left: prune unnecessary tests → docs correctness check
+  (every page against the code; remove claims about unsupported taxonomies, e.g. in `docs/guides/python-api.md`; credit get-tax-info next to
+  sylphd and multitax).
 - **Windows**: CPython has no `socket.AF_UNIX` on Windows, so `serve
   --socket` / `connect(socket=)` cannot work there. `serve --tcp
   127.0.0.1:PORT` + `connect(url=...)` already work. To do: make the default

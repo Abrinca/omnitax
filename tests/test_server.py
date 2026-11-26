@@ -11,7 +11,7 @@ from starlette.routing import Mount
 from starlette.testclient import TestClient
 
 import omnitax
-from omnitax import api, server
+from omnitax import Taxonomy, server
 from omnitax.remote import RemoteStore
 from omnitax.server import Catalog, create_app, taxonomy_routes
 from omnitax.store import API_VERSION
@@ -187,7 +187,7 @@ class TestRemoteStore:
             return send(request, **kw)
 
         client._client.send = counting
-        tax = api._wrap(RemoteStore(client, "ncbi:current"))
+        tax = Taxonomy(RemoteStore(client, "ncbi:current"))
         found = tax.many(["562", "561", "2", "1", "9606", "nope"])
         assert [t.id if t else None for t in found] == ["562", "561", "2", "1", "9606", None]
         assert len(posts) == 3  # six ids, two per request
@@ -206,14 +206,14 @@ class TestRemoteStore:
             return send(request, **kw)
 
         client._client.send = spy
-        tax = api._wrap(RemoteStore(client, "ncbi:current"))
+        tax = Taxonomy(RemoteStore(client, "ncbi:current"))
         tax.consensus(["562", "564"], min_informative=False)
         assert bodies[-1]["attrs"] is False
         assert tax["562"].lineage()[-1].attrs["genetic_code"] == 11 and bodies[-1]["attrs"] is True
         assert tax.consensus(["999"], formal=True).id == "561"  # the lift reads attrs
 
     def test_links_under_streams_without_a_cap_and_translate_works_remotely(self, ncbi_file) -> None:
-        linked = api._wrap(RemoteStore(client_for_app(create_app(ncbi_file)), "ncbi:linked"))
+        linked = Taxonomy(RemoteStore(client_for_app(create_app(ncbi_file)), "ncbi:linked"))
         local = omnitax.open(ncbi_file, "ncbi:linked")
         assert sorted(linked.store.links_under("1")) == sorted(local.store.links_under("1")) and len(list(local.store.links_under("1"))) > 1
         remote, here = linked.translate("1", linked, details=True), local.translate("1", local, details=True)

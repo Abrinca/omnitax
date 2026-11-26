@@ -41,9 +41,9 @@ def test_by_name_is_exact_and_homonyms_are_ambiguous(names, caplog) -> None:
 def test_by_genome_with_versions_and_sources(backend) -> None:
     multi = backend("multi:t")
     rows = [["GCF_000000001.1"], ["GCF_000000002.1"], ["RS_GCF_000000004.1"], ["GCF_9.1"]]
-    assert [r[1] for r in annotate(multi, rows, by="genome", add=("id",))] == ["X", "", "Z", ""]  # the sources disagree on the second
-    assert [r[1] for r in annotate(multi, rows, by="genome", add=("id",), ambiguous="first")] == ["X", "X", "Z", ""]
-    assert [r[1] for r in annotate(multi, rows, by="genome", add=("id",), sources=["B", "A"])] == ["X", "Y", "Z", ""]
+    assert [r[1] for r in annotate(multi, rows, by="link", add=("id",))] == ["X", "", "Z", ""]  # the sources disagree on the second
+    assert [r[1] for r in annotate(multi, rows, by="link", add=("id",), ambiguous="first")] == ["X", "X", "Z", ""]
+    assert [r[1] for r in annotate(multi, rows, by="link", add=("id",), sources=["B", "A"])] == ["X", "Y", "Z", ""]
 
 
 def test_by_link_of_any_kind(backend) -> None:
@@ -52,7 +52,7 @@ def test_by_link_of_any_kind(backend) -> None:
     assert [r[1] for r in annotate(slv, rows, by="link", kind="seq", add=("id",))] == ["S2", "S3", "S3", ""]  # a region, none, another region
     ncbi = backend("ncbi:current")
     assert [r[1] for r in annotate(ncbi, [["12"], ["564"]], by="link", kind="ncbi", add=("id",))] == ["562", "564"]  # a taxonomy's own ids, merged ones too
-    assert [r[1] for r in annotate(slv, rows, by="genome", add=("id",))] == [""] * 4  # genome is a kind of its own
+    assert [r[1] for r in annotate(slv, rows, by="link", add=("id",))] == [""] * 4  # genome is a kind of its own
 
 
 def test_bad_options(ncbi) -> None:

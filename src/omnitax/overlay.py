@@ -28,7 +28,8 @@ from itertools import chain
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .store import EMPTY, GENOME, MAX_ALIAS_HOPS, Link, Rec, Rows, link_key
+from .links import link_id, link_key
+from .store import EMPTY, GENOME, MAX_ALIAS_HOPS, Link, Rec, Rows
 
 log = logging.getLogger("omnitax")
 
@@ -42,7 +43,7 @@ class OverlayError(ValueError):
 
 class OverlayNode(NamedTuple):
     id: str
-    parent: str
+    parent: str | None  # "": not given; None: a root (data only)
     rank: str
     name: str
     parent_name: str
@@ -76,16 +77,16 @@ def _value(text: str) -> Any:
     return value if isinstance(value, bool | int | float | str) else text
 
 
-def _table(path: Path, required: Sequence[str]) -> tuple[list[str], list[tuple[dict[str, str], str]]]:
-    """The header and the rows of an overlay file, each as ``{column: cell}`` with where it is; blank cells are left out."""
+def _table(path: Path, required: Sequence[str]) -> list[tuple[dict[str, str], str]]:
+    """The rows of an overlay file, each as ``{column: cell}`` with where it is; blank cells are left out."""
     lines = [(n, line.rstrip("\r\n")) for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)]
     lines = [(n, line) for n, line in lines if line.strip() and not line.lstrip().startswith("#")]
     if not lines:
-        return [], []
+        return []
     header = [h.strip() for h in lines[0][1].split("\t")]
     if missing := [c for c in required if c not in header]:
         raise OverlayError(f"{path}: the header needs the columns {', '.join(required)} (no {', '.join(missing)}); it has {', '.join(header)}")
-    return header, [({h: c.strip() for h, c in zip(header, line.split("\t"), strict=False) if c.strip()}, f"{path.name}:{n}") for n, line in lines[1:]]
+    return [({h: c.strip() for h, c in zip(header, line.split("\t"), strict=False) if c.strip()}, f"{path.name}:{n}") for n, line in lines[1:]]
 
 
 def _files(paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]]) -> list[Path]:
@@ -104,6 +105,37 @@ def _files(paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]]) -> 
     return found
 
 
+_NODE_KEYS = ("id", "parent", "rank", "name", "parent_name")
+_LINK_KEYS = ("key", "node", "kind", "name", "source")
+
+
+def _node(row: Mapping[str, Any], where: str, value: Callable[[Any], Any] = lambda v: v) -> OverlayNode:
+    """A node of ``{column: cell}``; a ``parent`` of ``None`` (data only: a file's blank cell leaves the parent as it is) makes a root."""
+    if "id" not in row:
+        raise OverlayError(f"{where}: no id")
+    parent = row.get("parent", "")
+    return OverlayNode(str(row["id"]), parent if parent is None else str(parent), row.get("rank", ""), row.get("name", ""), row.get("parent_name", ""), {k: value(v) for k, v in row.items() if k not in _NODE_KEYS}, where)
+
+
+def _link(row: Mapping[str, Any], where: str, value: Callable[[Any], Any] = lambda v: v) -> OverlayLink:
+    if "key" not in row or "node" not in row:
+        raise OverlayError(f"{where}: a link needs a key and a node")
+    kind = row.get("kind", GENOME)
+    return OverlayLink(str(row["key"]), str(row["node"]), kind, row.get("name", ""), row.get("source", "overlay" if kind == GENOME else f"overlay/{kind}"), {k: value(v) for k, v in row.items() if k not in _LINK_KEYS}, where)
+
+
+def _overlay(nodes: list[OverlayNode], links: list[OverlayLink], remove: list[tuple[str, str]], files: Sequence[Path]) -> Overlay:
+    for what, ids in (("a node", [n.id for n in nodes]), ("a link", [(link_key(link.kind, link.key), link.source) for link in links]), ("a removal", [i for i, _ in remove])):
+        if twice := sorted(str(i) for i, n in Counter(ids).items() if n > 1):
+            raise OverlayError(f"{what} is listed twice in the overlay: {', '.join(twice[:5])}")
+    return Overlay(tuple(nodes), tuple(links), tuple(remove), tuple(files))
+
+
+def from_data(nodes: Iterable[Mapping[str, Any]] = (), links: Iterable[Mapping[str, Any]] = (), remove: Iterable[str] = ()) -> Overlay:
+    """An overlay of Python data: the rows of ``nodes.tsv`` and ``links.tsv`` as mappings (attributes are the other keys, and keep their types), the ids to remove."""
+    return _overlay([_node(r, f"nodes[{i}]") for i, r in enumerate(nodes)], [_link(r, f"links[{i}]") for i, r in enumerate(links)], [(str(i), f"remove[{n}]") for n, i in enumerate(remove)], ())
+
+
 def read_overlay(paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]]) -> Overlay:
     """The overlay of a directory, or of files named ``nodes.tsv``, ``links.tsv``, ``remove.tsv`` (or ending so)."""
     nodes: list[OverlayNode] = []
@@ -112,23 +144,14 @@ def read_overlay(paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]
     files = _files(paths)
     for path in files:
         if path.name.endswith(NODES):
-            known = {"id", "parent", "rank", "name", "parent_name"}
-            header, rows = _table(path, ("id", "parent"))
-            nodes += [OverlayNode(r["id"], r.get("parent", ""), r.get("rank", ""), r.get("name", ""), r.get("parent_name", ""), {h: _value(r[h]) for h in header if h not in known and h in r}, where) for r, where in rows if "id" in r]
+            nodes += [_node(r, where, _value) for r, where in _table(path, ("id", "parent")) if "id" in r]
         elif path.name.endswith(LINKS):
-            known = {"key", "node", "kind", "name", "source"}
-            header, rows = _table(path, ("key", "node"))
-            for r, where in rows:
-                kind = r.get("kind", GENOME)
-                links.append(OverlayLink(r.get("key", ""), r.get("node", ""), kind, r.get("name", ""), r.get("source", "overlay" if kind == GENOME else f"overlay/{kind}"), {h: _value(r[h]) for h in header if h not in known and h in r}, where))
+            links += [_link(r, where, _value) for r, where in _table(path, ("key", "node"))]
         else:
             for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 if (id := line.split("\t")[0].strip()) and not id.startswith("#") and not (n == 1 and id == "id"):
                     remove.append((id, f"{path.name}:{n}"))
-    for what, ids in (("a node", [n.id for n in nodes]), ("a link", [(link_key(link.kind, link.key), link.source) for link in links]), ("a removal", [i for i, _ in remove])):
-        if twice := sorted(str(i) for i, n in Counter(ids).items() if n > 1):
-            raise OverlayError(f"{what} is listed twice in the overlay: {', '.join(twice[:5])}")
-    return Overlay(tuple(nodes), tuple(links), tuple(remove), tuple(files))
+    return _overlay(nodes, links, remove, files)
 
 
 class _Check:
@@ -195,13 +218,13 @@ class _Apply:
             self.check.add(row.where, f"the id {row.id} is a {'merged' if self.alias_of[row.id] else 'deleted'} id of this taxonomy")
         elif self.numbers and row.id.isdigit():
             self.check.add(row.where, f"the new id {row.id} is a number, which are NCBI's: use an id of your own such as <slug>:{row.id}")
-        if not row.parent:
+        if row.parent == "":
             self.check.add(row.where, f"the new node {row.id} needs a parent")
         return Rec(row.id, self.parent(row) if row.parent else None, row.rank or "no rank", row.name or row.id, row.attrs or EMPTY)
 
     def change(self, row: OverlayNode, old: Rec) -> Rec:
         before = None if old.parent in (None, old.id) else old.parent
-        parent = self.parent(row) if row.parent else before
+        parent = self.parent(row) if row.parent else before if row.parent == "" else None
         rec = Rec(row.id, parent, row.rank or old.rank, row.name or old.name, {**old.attrs, **row.attrs} if row.attrs else old.attrs)
         changes = [f"{what} {a!r} -> {b!r}" for what, a, b in (("parent", before, parent), ("rank", old.rank, rec.rank), ("name", old.name, rec.name)) if a != b]
         changes += [f"{k} {old.attrs.get(k)!r} -> {v!r}" for k, v in row.attrs.items() if old.attrs.get(k) != v]
@@ -252,10 +275,11 @@ class _Apply:
             del self.nodes[id]
         links = self.links()
         self.check.raise_any()
-        replaced = {(link_key(link.kind, link.key), link.source) for link in links}
-        base = self.rows.links if not replaced else (row for row in self.rows.links if (lambda g: (link_key(g.kind, g.key), g.source) not in replaced)(Link(*row)))
+        replaced = {link_id(link) for link in links}
+        base = self.rows.links if not replaced else (row for row in self.rows.links if link_id(row) not in replaced)
         names = self.rows.names if not self.removed else (n for n in self.rows.names if n[0] not in self.removed)
-        return Rows(list(self.nodes.values()), names, self.aliases, chain(base, links), self.rows.meta)
+        aliases = [(old, None if new in self.removed else new) for old, new in self.aliases]  # the merged ids of a removed node are deleted
+        return Rows(list(self.nodes.values()), names, aliases, chain(base, links), self.rows.meta)
 
 
 def apply_overlay(rows: Rows, overlay: Overlay) -> Rows:

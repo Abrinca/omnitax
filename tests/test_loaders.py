@@ -53,18 +53,18 @@ def test_overlapping_link_sources_are_all_kept() -> None:
     links = [DATA / "gtdb" / f"{k}_metadata_r232.tsv" for k in ("bac120", "ar53")]
     assemblies = [omnitax.store.Link("GCF_000005845.2", "562", None, "ncbi-assemblies")]
     with omnitax.loaders.source("ncbi", files=[DATA / "ncbi"], assemblies=assemblies, gtdb_links="232", link_files=links) as (rows, _, _):
-        tax = omnitax.Taxonomy.from_rows(rows)
+        tax = omnitax.Taxonomy.build(rows)
     assert list(tax.store.link_sources) == ["ncbi-assemblies", "gtdb:232"]  # in the order they came
-    assert tax.genome("GCF_000005845.2") is None  # the sources disagree (562 and 83333)
-    assert tax.genome("GCF_000005845.2", sources=["ncbi-assemblies", "gtdb:232"]).taxon.id == "562"
-    assert tax.genome("GCF_000005845.2", sources="gtdb:232").taxon.id == "83333"
-    assert tax.genome("GCF_000000002.1").taxon.id == "564"  # only GTDB has it
+    assert tax.link("GCF_000005845.2") is None  # the sources disagree (562 and 83333)
+    assert tax.link("GCF_000005845.2", sources=["ncbi-assemblies", "gtdb:232"]).taxon.id == "562"
+    assert tax.link("GCF_000005845.2", sources="gtdb:232").taxon.id == "83333"
+    assert tax.link("GCF_000000002.1").taxon.id == "564"  # only GTDB has it
 
 
 def test_ncbi_assembly_pairs() -> None:
     tax = omnitax.load("ncbi", files=[DATA / "ncbi"], assemblies=[("GCF_000005845.2", "83333"), ("GCA_1.1", "12")])
-    assert tax.genome("GCF_000005845.2").taxon.id == "83333"
-    assert tax.genome("GCA_1").taxon.id == "562"  # taxid 12 was merged into 562
+    assert tax.link("GCF_000005845.2").taxon.id == "83333"
+    assert tax.link("GCA_1").taxon.id == "562"  # taxid 12 was merged into 562
 
 
 def test_gtdb_taxonomy_and_genomes() -> None:
@@ -74,10 +74,10 @@ def test_gtdb_taxonomy_and_genomes() -> None:
     assert [t.id for t in coli.lineage()][:3] == ["root", "d__Bacteria", "p__Pseudomonadota"]
     assert tax["d__Archaea"].parent.id == "root"
     assert "s__" not in tax  # empty ranks are skipped
-    assert tax.genome("GCF_000005845.2").taxon == coli
-    assert tax.genome("RS_gcf_000005845.9").taxon == coli  # database prefix, case and (as there is just one) version do not matter
-    assert tax.genome("GCA_000005845.2") is None and tax.genome("GCA_000005845.2", gca_gcf=True).taxon == coli
-    assert tax.genome("GCA_000000003.1").taxon.id == "g__Escherichia"  # no species: the deepest rank
+    assert tax.link("GCF_000005845.2").taxon == coli
+    assert tax.link("RS_gcf_000005845.9").taxon == coli  # database prefix, case and (as there is just one) version do not matter
+    assert tax.link("GCA_000005845.2") is None and tax.link("GCA_000005845.2", gca_gcf=True).taxon == coli
+    assert tax.link("GCA_000000003.1").taxon.id == "g__Escherichia"  # no species: the deepest rank
 
 
 def test_gtdb_links_and_translation() -> None:
@@ -163,7 +163,7 @@ def test_gtdb_representatives_keep_only_the_representative_genomes() -> None:
     every = omnitax.load("gtdb", "232", files=files[:2])
     reps = omnitax.load("gtdb", "232", files=files, representatives=True)
     assert every.stats()["links"] == 5 and reps.stats()["links"] == 3  # r = t in the metadata: three genomes
-    assert reps.genome("GCF_000005845.2").taxon.id == "s__Escherichia coli" and reps.genome("GCA_000000001.1") is None
+    assert reps.link("GCF_000005845.2").taxon.id == "s__Escherichia coli" and reps.link("GCA_000000001.1") is None
     assert reps.stats()["nodes"] == every.stats()["nodes"]  # the tree is the same
 
 
@@ -178,7 +178,7 @@ def test_ncbi_assemblies_carry_the_organism_and_what_kind_of_assembly_they_are(t
         "seq_rel_date": "2013-09-26", "relation_to_type_material": "assembly from type material", "assembly_type": "haploid", "group": "bacteria",
     }
     tax = omnitax.load("ncbi", files=[DATA / "ncbi"], assemblies=[rows[0]._replace(node="562")])  # and they come out of a taxonomy with the link
-    assert tax.genome("GCF_000005845.2").attrs["assembly_level"] == "Complete Genome"
+    assert tax.link("GCF_000005845.2").attrs["assembly_level"] == "Complete Genome"
 
 
 def test_ncbi_division_and_genetic_code_tables_are_kept() -> None:
@@ -254,11 +254,11 @@ def test_silva_names_with_parentheses_and_hyphens() -> None:
 def test_gtdb_real_files_with_prefixes_suffixes_and_repeated_names() -> None:
     tax = omnitax.load("gtdb", "r", files=[MT / f for f in GTDB_FILES])
     assert tax.stats()["links"] == 16 and {t.name for t in tax.of_rank("domain")} == {"Archaea", "Bacteria"}
-    assert tax.genome("GB_GCA_000341715.1").taxon == tax.genome("RS_GCF_000979595.1").taxon == tax["s__Methanosarcina mazei"]  # one species, two database prefixes
+    assert tax.link("GB_GCA_000341715.1").taxon == tax.link("RS_GCF_000979595.1").taxon == tax["s__Methanosarcina mazei"]  # one species, two database prefixes
     assert tax["p__Firmicutes_A"].name == "Firmicutes_A" and tax["p__Firmicutes"].name == "Firmicutes"
     repeated = [tax[f"{p}__AABM5-125-24"] for p in "pcof"] + [tax["g__AABM5-125-24"]]  # one name at every rank, one node each
     assert [t.rank for t in repeated] == ["phylum", "class", "order", "family", "genus"] and names(repeated[-1].lineage())[-3:] == ["AABM5-125-24"] * 3
-    assert tax.genome("GB_GCA_002127415.1").taxon.rank == "species" and tax.genome("RS_GCF_000478985.1").taxon.parent.name == "Peptoniphilus_B"
+    assert tax.link("GB_GCA_002127415.1").taxon.rank == "species" and tax.link("RS_GCF_000478985.1").taxon.parent.name == "Peptoniphilus_B"
 
 
 def test_custom_files_that_continue_each_other() -> None:

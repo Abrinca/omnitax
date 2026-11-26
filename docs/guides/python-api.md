@@ -1,16 +1,16 @@
 # Python API
 
 A taxonomy is a `Taxonomy` whatever its kind (NCBI, GTDB, SILVA, Greengenes, Open Tree, your own) and
-wherever it lives: parsed into memory, in a SQLite file, or on a server. The same code runs on all
+wherever it lives: in a SQLite file (a temporary one for `load`), or on a server. The same code runs on all
 three and gets the same answers.
 
 ```python
 import omnitax
 
-tax = omnitax.load("gtdb", "232")                            # parse into memory
+tax = omnitax.load("gtdb", "232")                            # parse into a temporary file
 tax = omnitax.open("taxonomies.sqlite", "ncbi")              # a file
 tax = omnitax.connect(url="https://...", taxonomy="ncbi")    # a server
-tax.save("taxonomies.sqlite")                                # memory -> file
+tax.save("taxonomies.sqlite")                                # temporary -> a file of your own
 ```
 
 ## Loading taxonomies
@@ -31,21 +31,25 @@ omnitax.load("ncbi", cache_dir="~/.cache/omnitax")   # keep (and reuse) the down
 
 Downloads stream through `httpx` and are discarded after parsing unless `cache_dir` is given.
 `files` take plain, `.gz` and tar archives (or a directory).  `omnitax.load` returns a
-read-only `Taxonomy` in memory.
+read-only `Taxonomy` that lives in a **temporary SQLite file** (there is no other local store): the same file `omnitax build` makes, so a loaded taxonomy
+and an opened one behave alike. The file is in a private directory of the system's temporary directory, or of `$OMNITAX_TMPDIR` when that is set, and goes when you
+`close()` the taxonomy (or leave a `with` block), when the taxonomy is garbage collected, and when the program ends. **Mind where it is**: on many Linux systems
+`/tmp` is a RAM disk, and the temporary file of NCBI is about 1.2 GB (a file with the fuzzy-search index 1.3 GB), of Open Tree about as much: point
+`OMNITAX_TMPDIR` at a disk if that is not what you want.
 
-**Load or build a file?** Memory is the simplest and needs no file, but a parsed taxonomy costs memory
-and parse time on every start. Measured on the full releases (see also [`build`](../commands/build.md)):
+`omnitax.Taxonomy.build(rows, kind, version, provenance, path=None, fuzzy=None)` is what `load` ends with, for rows of your own (`omnitax.store.Rows`).
 
-| | parse | peak memory |
+**Load or build a file?** `load` parses on every start; a file is opened in milliseconds. Measured on the full releases (see also [`build`](../commands/build.md)):
+
+| | temporary file (`load`) | size |
 |---|---|---|
-| GTDB 232 (247 k nodes, 0.9 M genomes) | 12 s | 0.4 GB |
-| SILVA, Greengenes | under 30 s | under 0.1 GB |
-| NCBI (3.0 M nodes, 4.2 M names) | 30 s | 1.5 GB |
-| Open Tree 3.7.3 (4.5 M nodes) | 40 s | 3 GB |
+| GTDB 232 (247 k nodes, 0.9 M genomes) | 7.5 s | 231 MB |
+| NCBI (3.0 M nodes, 4.2 M names) | 80 s | 1.18 GB |
 
-Small taxonomies: load them. NCBI, Open Tree, or anything you open often: build a file once with
-`omnitax build` or `tax.save(path)` and `omnitax.open` it, which takes milliseconds and almost no
-memory, or serve it with `omnitax serve` to share it between processes and machines.
+For anything you open often: `omnitax.load(kind, version, path="taxonomies.sqlite")` (or `omnitax build`) writes the file where you say, with the fuzzy-search
+index unless you pass `fuzzy=False`, and `omnitax.open` opens it; `tax.save(path)` of a loaded taxonomy copies the temporary file to a new `path` in seconds
+when it has the same `fuzzy` (`load(..., fuzzy=True)`), else it rebuilds. Serve it with `omnitax serve` to share it between processes and machines.
+Small taxonomies: load them, they are milliseconds.
 
 ## Taxa
 
@@ -79,7 +83,7 @@ as taxa (`details=True`: as `Match(taxon, name, name_class)`, with the name that
 | `"substring"` | then names that contain it, through the trigram index (a word of three letters or more, and the trigram index; otherwise it is `prefix`, nothing is scanned) |
 | `"fuzzy"` | then names that resemble it (typos) |
 
-The text is compared as `omnitax.store.normalize` makes it, the same for names and for the text: case, diacritics
+The text is compared as `omnitax.names.normalize` makes it, the same for names and for the text: case, diacritics
 and any whitespace do not matter, `_` `-` and brackets are blanks (`Escherichia_coli`, `Gram negative`), quotes and
 apostrophes are dropped (`baker's yeast`), `×` is `x`. Empty text finds nothing, text of more than 200 characters
 is an error, and a space at the end ends the last word: `homo ` finds what follows *Homo*, not the genus itself.
@@ -122,7 +126,7 @@ ncbi = omnitax.load("ncbi", assemblies=links)       # or assemblies=True for NCB
 gtdb.translate("g__Escherichia", ncbi)              # -> NCBI node
 ncbi.translate("562", gtdb, threshold=0.5)          # default 0.9; options are those of consensus
 gtdb.translate("g__Pseudomonas", ncbi, weight="genome", cap=True, top=0.95)   # multitax's behaviour
-ncbi.genome("GCF_000005845.2")                      # -> Linked(key, taxon, name, source, kind); see Links below
+ncbi.link("GCF_000005845.2")                        # -> Linked(key, taxon, name, source, kind); see Links below
 gtdb.translate("g__Escherichia", ncbi, gca_gcf=True)  # GCA_ and GCF_ accessions of one number are one genome
 ```
 
@@ -156,12 +160,12 @@ abstention (the default below) and leaving a whole species out, the genus is rig
 ### Defaults per conversion
 
 `translate` takes its `threshold` and `min_informative` from a table by (kind of the source, kind of the target), unless you pass them
-(`omnitax.core.DEFAULTS`; `consensus` and any conversion that is not in it use `omnitax.core.FALLBACK`). `gtdb.defaults_for(ncbi)` tells what
-applies, with `measured` (whether the benchmark measured this conversion):
+(`omnitax.consensus.DEFAULTS`; `consensus` and any conversion that is not in it use `omnitax.consensus.FALLBACK`). `gtdb.defaults_for(ncbi)` tells what
+applies:
 
 ```python
-gtdb.defaults_for(ncbi)   # Defaults(threshold=0.9, min_informative=0.2, measured=True)
-ncbi.defaults_for(gtdb)   # Defaults(threshold=0.9, min_informative=0.2, measured=False): the same values, never measured
+gtdb.defaults_for(ncbi)   # Defaults(threshold=0.9, min_informative=0.2)
+ncbi.defaults_for(gtdb)   # Defaults(threshold=0.9, min_informative=0.2): the same values, never measured
 ```
 
 The only measured conversion is **GTDB 232 → NCBI 2026-11** (bacteria and archaea, leave-one-species-out and leave-one-genome-out, 440 000 queries:
@@ -202,7 +206,7 @@ ancestors abstaining, votes for a node and for its own ancestor give the node (`
 pass `min_informative=False` when ancestors should count against.
 
 Accessions are accepted raw everywhere (`GCF_000005845.2`, `RS_GCF_000005845.2`, any case):
-`genome`, `with_links`, `save` and the loaders turn them into keys (`omnitax.store.link_key`; for genomes `genome_key`:
+`link`, `with_links`, `save` and the loaders turn them into keys (`omnitax.links.link_key`; for genomes `genome_key`:
 upper case, without `RS_`/`GB_`, the version stays) and the stores only ever see keys. Ties of `threshold`
 and `top` are broken the same way: the deeper node, then (for `threshold`) the heavier, then the smaller id.
 
@@ -224,7 +228,7 @@ With `cap=True` or `ranks=` the support is that of the final taxon. Excluded and
 ### Links: genomes, sequences, other taxonomies' ids
 
 A **link** attaches a *key* to a node of a taxonomy; `translate` joins two taxonomies through the keys they share. Every link has a **kind**, which says what
-its key is and how it is matched (one rule per kind, in `omnitax.store.match_link`):
+its key is and how it is matched (one rule per kind, in `omnitax.links.match_link`):
 
 | kind | key | matching |
 |---|---|---|
@@ -236,10 +240,10 @@ One is a match, several are *ambiguous* (several versions or regions, sources th
 and `translate` lets such a key not vote.
 
 ```python
-ncbi.genome("GCF_000005845.2")                         # Linked(key, taxon, name, source, kind), or None
-ncbi.genomes(["GCF_000005845.2", "GCA_000000001"])     # {key as given: Linked | [candidates]}, one batch
-ncbi.genome("GCF_000005845.2", gca_gcf=True)           # GCA_ and GCF_ of one number are one genome
-silva.link("A16379.1.1485", "seq")                     # the general form: link(key, kind) and links(keys, kind); genome() is link(.., "genome")
+ncbi.link("GCF_000005845.2")                           # Linked(key, taxon, name, source, kind), or None; the kind is "genome" unless given
+ncbi.links(["GCF_000005845.2", "GCA_000000001"])       # {key as given: Linked | [candidates]}, one batch
+ncbi.link("GCF_000005845.2", gca_gcf=True)             # GCA_ and GCF_ of one number are one genome
+silva.link("A16379.1.1485", "seq")                     # another kind: link(key, kind) and links(keys, kind)
 silva.link("A16379", "seq")                            # an accession without its region finds the one stored region
 ott.link("562", "ncbi")                                # the OTT node that carries the NCBI taxid 562
 ncbi.link("12", "ncbi")                                # a taxonomy's own ids are links too (no rows stored): the node 12 was merged into, source "identity"
@@ -261,11 +265,11 @@ The links of a taxonomy can come from several sources, each with a label: `ncbi-
 ncbi = omnitax.open("taxonomies.sqlite", "ncbi")      # built with ncbi+assemblies+gtdb:232
 ncbi.link_sources                                      # {"ncbi-assemblies": LinkSource(kind, links, provenance), "gtdb:232": ...}, in the order they were built
 ncbi.link_sources["gtdb:232"].provenance["files"]      # the files its links came from; ncbi.provenance is the tree's
-ncbi.genome("GCF_000005845.2")                         # the sources agree: the Linked (its .source is the first)
-ncbi.genome("GCF_000005845.2")                         # they disagree: None; genomes() lists the candidates with their sources
-ncbi.genomes(["GCF_000005845.2"])["GCF_000005845.2"]   # [Link(key, node, name, source, kind), ...]
-ncbi.genome("GCF_000005845.2", sources="gtdb:232")                      # only that source
-ncbi.genome("GCF_000005845.2", sources=["ncbi-assemblies", "gtdb:232"]) # the first source that has it wins
+ncbi.link("GCF_000005845.2")                           # the sources agree: the Linked (its .source is the first)
+ncbi.link("GCF_000005845.2")                           # they disagree: None; links() lists the candidates with their sources
+ncbi.links(["GCF_000005845.2"])["GCF_000005845.2"]     # [Link(key, node, name, source, kind), ...]
+ncbi.link("GCF_000005845.2", sources="gtdb:232")                      # only that source
+ncbi.link("GCF_000005845.2", sources=["ncbi-assemblies", "gtdb:232"]) # the first source that has it wins
 gtdb.translate("g__Escherichia", ncbi, other_sources="ncbi-assemblies") # `sources` is for gtdb, `other_sources` for ncbi
 ```
 
@@ -304,7 +308,7 @@ chosen = [
     and (a := g.attrs) and a.get("assembly_level") == "Complete Genome" and a.get("version_status") == "latest"
     and a.get("refseq_category") in ("reference genome", "representative genome") and a.get("group") == "bacteria"
 ]
-ncbi.genome("GCF_000005845.2").attrs    # {"refseq_category": "reference genome", "assembly_level": "Complete Genome", "version_status": "latest", ...}
+ncbi.link("GCF_000005845.2").attrs    # {"refseq_category": "reference genome", "assembly_level": "Complete Genome", "version_status": "latest", ...}
 ```
 
 (`Link.attrs` and `Linked.attrs` are the dicts; `store.links(kind, bases, attrs=False)` leaves them out, which a translation does.) Choosing sets of genomes, and the historical summaries,
@@ -317,7 +321,7 @@ every node of the source subtree holds a link: use `cap=` when an answer finer t
 **Links may carry old taxids.** Real NCBI assembly summaries and GTDB's metadata name taxids that NCBI has since merged
 into another node, and some that it deleted. A link of a merged id is **resolved to the current node** when the taxonomy
 is built or loaded (through a chain of merges, at most 100 steps; `omnitax.load("ncbi", assemblies=...)`,
-`with_links`, `save`), so `ncbi.genome("GCA_000000005.1").taxon` is the current node and you never see the old id. A link
+`with_links`, `save`), so `ncbi.link("GCA_000000005.1").taxon` is the current node and you never see the old id. A link
 of a **deleted** taxid, of an unknown one, or one that sits in a cycle of merges is **dropped**, silently, as if it was not
 there (`omnitax.taxonomies(path)[...]["links"]` counts the links that were kept). (The same for the *keys* that are ids: a key `12` of kind `ncbi` is followed
 to its current node when it is looked up, in the taxonomy that owns the ids.)
@@ -382,18 +386,20 @@ for row in annotate(ncbi, rows, column=1, by="id", add=("name", "genus", "lineag
     print(row)      # ['sample1', '562', 'Escherichia coli', 'Escherichia', 'd__Bacteria;p__;...;s__Escherichia coli']
 ```
 
-`by` is `"id"`, `"name"` (exact, as `lookup`) or `"genome"` (accessions, with `sources=` and `gca_gcf=`); a value that names nothing, or
+`by` is `"id"`, `"name"` (exact, as `lookup`) or `"link"` (keys of the `kind=` given, genome accessions by default, with `sources=` and `gca_gcf=`); a value that names nothing, or
 several taxa (`ambiguous="empty"`, or `"first"` for the best), gives empty cells and the count is logged when the rows are used up.
 
 ## Copies and exports
 
-Taxonomies are read-only; these return new in-memory taxonomies.
+Taxonomies are read-only; these return new taxonomies, each **built into a temporary file of its own** (as `load` does): a copy costs a rebuild (seconds
+for GTDB, about 90 s for NCBI), so batch your edits in one `apply`.
 
 ```python
 small = ncbi.subset(["561"], descendants=True)      # nodes, their ancestors, optionally everything below
 ncbi.prune(["2157"])                                # without Archaea (keep=True: the node stays, as a leaf)
-ncbi.add("my_strain", parent="562", name="Mine", rank="strain", color="red")
+ncbi.add("my_strain", parent="562", name="Mine", rank="strain", color="red")   # one rebuild each: for more, use apply
 ncbi.remove("562")                                  # children and genomes move to the parent
+ncbi.apply(nodes=[{"id": "my:a", "parent": "562", "name": "A"}, {"id": "my:b", "parent": "my:a"}], links=[{"key": "GCA_1.1", "node": "my:b"}], remove=["999"])  # many edits, one rebuild
 ncbi.with_links(pairs)                              # more (key, node) pairs; kind genome unless given
 ncbi.stats()                                        # nodes, leaves, ranks, leaf_ranks, aliases, genomes
 small.write("tax.tsv", columns=["id", "rank", "name_lineage"], ranks=omnitax.GTDB_RANKS)
@@ -450,7 +456,7 @@ Give at most one of `db`, `url` and `socket`. Without any, the environment decid
 - A remote taxonomy costs one request per batch, never one per node: `tax.many(ids)`,
   `tax.consensus(ids)` and `tax.lca(ids)` are a few requests however many ids they take (batches
   over the server's limit are split). Walking a tree node by node is slower than on a file; prefer
-  the batched calls, or `tax.subset(...)` into memory and work there.
+  the batched calls, or `tax.subset(...)` into a local taxonomy and work there.
 - `omnitax.client.Client(url=...)` or `Client(socket=...)` is the HTTP transport and
   `omnitax.remote.RemoteStore` the store on top of it; `omnitax.sqlite.SqliteStore` is the file's.
-  All implement the `Store` protocol of `omnitax.store`.
+  All implement the `Store` protocol of `omnitax.store`.  `omnitax.consensus` has the voting (`Placement`, `Defaults`) and `omnitax.links` the key rules.

@@ -101,7 +101,7 @@ def test_load_downloads_the_current_taxdump(http_server, tmp_path, monkeypatch) 
     url, _, requests = http_server
     monkeypatch.setattr(loaders, "NCBI_TAXDUMP", url)
     tax = omnitax.load("ncbi")
-    assert tax["562"].name == "Escherichia coli" and tax.sources == (url,)
+    assert tax["562"].name == "Escherichia coli" and [f["source"] for f in tax.provenance["files"]] == [url]
     cached = omnitax.load("ncbi", cache_dir=tmp_path / "cache")  # kept ...
     assert [p.name for p in (tmp_path / "cache").iterdir()] == ["new_taxdump.tar.gz"]
     before = len(requests)
@@ -112,7 +112,7 @@ def test_load_downloads_the_current_taxdump(http_server, tmp_path, monkeypatch) 
 def test_urls_replace_the_default_sources(http_server, tmp_path) -> None:
     url, _, _ = http_server
     tax = omnitax.load("ncbi", "my-mirror", urls=[url])
-    assert tax["562"].name == "Escherichia coli" and tax.version == "my-mirror" and tax.sources == (url,)
+    assert tax["562"].name == "Escherichia coli" and tax.version == "my-mirror" and [f["source"] for f in tax.provenance["files"]] == [url]
     with pytest.raises(ValueError, match="not both"):
         omnitax.load("ncbi", files=[tmp_path], urls=[url])
 
@@ -186,7 +186,7 @@ def test_a_download_that_is_not_the_published_file_fails(site, tmp_path) -> None
 
 def test_the_archive_gives_the_dumps_of_the_first_of_each_month(site) -> None:
     tax = omnitax.load("ncbi", "2019-02-01")
-    assert tax.version == "2019-02-01" and tax["562"].name == "Escherichia coli" and tax.sources == (loaders.NCBI_ARCHIVE + "new_taxdump_2019-02-01.zip",)
+    assert tax.version == "2019-02-01" and tax["562"].name == "Escherichia coli" and [f["source"] for f in tax.provenance["files"]] == [loaders.NCBI_ARCHIVE + "new_taxdump_2019-02-01.zip"]
     assert tax.provenance["files"][0]["verified"] is None  # the archive publishes no checksum
     with pytest.raises(ValueError, match=r"nearest 2019-02-01 and 2019-04-01.*current dump is of 2026-11-26"):
         omnitax.load("ncbi", "2019-03-15")

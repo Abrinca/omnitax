@@ -10,12 +10,14 @@ agents, one real downstream user (sylphd), not yet released.
 
 1. **Many taxonomies, handled the same way**: downloaders, parsing, unified
    Python objects, conversion, and export to standard formats.
-2. **One API, several backends**: in memory, a SQLite file, a server (Unix
-   socket or HTTP), with identical answers.
+2. **One API, several backends**: a SQLite file (also the temporary one a
+   loaded or edited taxonomy lives in) and a server (Unix socket or HTTP),
+   with identical answers.
 3. **Benchmarked translation between taxonomies**, with the method and the
    results published (NCBI ↔ GTDB first).
-4. **Changing taxonomies**: add/remove nodes, declarative overlays that
-   survive taxonomy updates, export and import (taxdump).
+4. **Changing taxonomies**: declarative overlays that survive taxonomy
+   updates (add, change and remove nodes and links, from files or Python
+   data, in one rebuild), export and import (taxdump).
 5. **Reproducibility built in**: dated, checksummed snapshots of several
    taxonomies and versions in one file; NCBI rebuilt from its monthly archive.
 
@@ -33,7 +35,7 @@ agents, one real downstream user (sylphd), not yet released.
   taxopy, multitax, gtdb-taxdump / TaxonKit create-taxdump, gtdb_to_taxdump,
   get-tax-info (and sylphd, where omnitax came from). For each: what it does
   better (e.g. TaxonKit: speed, mature CLI, CAMI tools; ETE: tree
-  visualisation and phylogenetics; multitax: simple in-memory API, more
+  visualisation and phylogenetics; multitax: a simple API, no database, more
   years of use; gtdb-taxdump: published releases with history), and where
   omnitax differs (backends, several taxonomies per file, links and
   translation, abstention, provenance, overlays). Credit what we borrowed
@@ -66,9 +68,11 @@ maintenance of many loaders.
   and GTDB; SILVA / Greengenes2 / OTT links designed but not implemented.
 
 ### 2. Backends
-- Done and tested against each other. Missing: performance work for very
-  large in-memory taxonomies (OTT 3 GB), authentication beyond passing
-  headers, Windows (Unix sockets), packaging (PyPI, CI).
+- Done and tested against each other. A loaded or edited taxonomy lives in a
+  temporary SQLite file (NCBI about 1.2 GB, in RAM if `/tmp` is a RAM
+  disk; `$OMNITAX_TMPDIR` moves it) and an edit is a rebuild (NCBI about
+  90 s). Missing: authentication beyond passing headers, Windows (Unix
+  sockets), packaging (PyPI, CI).
 
 ### 3. Translation
 - Measured: GTDB 232 → NCBI 2026-11 (bacteria and archaea; leave-one-

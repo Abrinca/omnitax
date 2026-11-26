@@ -1,11 +1,11 @@
 """omnitax: biological taxonomies (NCBI, GTDB, SILVA, Greengenes, Open Tree, custom) as Python
-objects, parsed into memory, read from a SQLite file or from a server.
+objects, parsed into a SQLite file, read from one or from a server.
 
 ::
 
     import omnitax
 
-    tax = omnitax.load("gtdb", "232")                    # parse into memory
+    tax = omnitax.load("gtdb", "232")                    # parse into a temporary SQLite file
     tax = omnitax.open("taxonomy.sqlite", "ncbi")        # a file (see `omnitax build`)
     tax = omnitax.connect(url="https://...", taxonomy="ncbi")   # a server
     tax["562"].lineage()
@@ -15,12 +15,12 @@ Importing this package needs only the standard library; ``httpx`` is imported wh
 downloaded or a server is used, ``starlette`` only by :mod:`omnitax.server`.
 """
 
+__version__ = "0.2.0"  # first: modules imported below read it
+
 from . import loaders
 from .api import connect, open, taxonomies
 from .core import GTDB_RANKS, Taxon, Taxonomy
 from .loaders import load
 from .sqlite import LayoutError
-
-__version__ = "0.2.0"
 
 __all__ = ["GTDB_RANKS", "LayoutError", "Taxon", "Taxonomy", "__version__", "connect", "load", "loaders", "open", "taxonomies"]

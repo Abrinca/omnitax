@@ -1,5 +1,5 @@
-"""The ``omnitax`` command line: ``build``, ``list``, ``lookup``, ``lineage``, ``search``,
-``translate`` and ``serve``.  Output is tab-separated with a header line."""
+"""The ``omnitax`` command line: ``build``, ``list``, ``lookup``, ``lineage``, ``search``, ``translate``, ``link``,
+``annotate``, ``export-taxdump`` and ``serve``.  Output is tab-separated with a header line."""
 
 from __future__ import annotations
 
@@ -62,22 +62,22 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("specs", nargs="+", metavar="SPEC")
     build.add_argument("-o", "--output", required=True, metavar="FILE", help="the SQLite file (created if it does not exist)")
     build.add_argument("--file", action="append", default=[], metavar="KIND=PATH", help="use a local file instead of downloading (repeatable; KIND is a kind, or gtdb-links for the GTDB metadata)")
-    build.add_argument("--url", action="append", default=[], metavar="KIND=URL", help="download from this URL instead of the default (repeatable)")
+    build.add_argument("--source-url", action="append", default=[], metavar="KIND=URL", help="download from this URL instead of the default (repeatable)")
     build.add_argument("--cache-dir", metavar="DIR", help="keep downloads here and reuse them [default: temporary]")
     build.add_argument("--overlay", action="append", default=[], metavar="DIR|FILE", help="apply an overlay (a directory with nodes.tsv, links.tsv, remove.tsv, or such files) to every SPEC, in the order given (repeatable); checked before anything is written")
     build.add_argument("--no-fuzzy", action="store_true", help="skip the trigram index: fuzzy and substring search (about 5%% of an NCBI file)")
     build.add_argument("--columns", default="id,parent,rank,name", help="custom: the columns of the file [id,parent,rank,name]")
     build.add_argument("--sep", default="\t", help="custom: the column separator [tab]")
-    build.add_argument("--header", action="store_true", help="custom: the file has a header line")
+    build.add_argument("--custom-header", action="store_true", help="custom: the file has a header line")
     build.add_argument("-q", "--quiet", action="store_true", help="no progress, only warnings")
     build.add_argument("--log-level", default="info", choices=LOG_LEVELS, help="[info]; debug names examples of links the sources disagree on")
 
-    for name, text in (("list", "list the taxonomies"), ("lookup", "taxa by id or exact name"), ("lineage", "lineages of taxa"), ("search", "taxa by the start of a name"), ("translate", "a taxon in another taxonomy, through shared genomes"), ("link", "a taxon by link: a genome accession, a sequence accession, or an id of another taxonomy"), ("genome", "genomes by accession: their taxon and organism name")):
+    for name, text in (("list", "list the taxonomies"), ("lookup", "taxa by id or exact name"), ("lineage", "lineages of taxa"), ("search", "taxa by the start of a name"), ("translate", "a taxon in another taxonomy, through shared genomes"), ("link", "a taxon by link: a genome accession (default), a sequence accession, or an id of another taxonomy")):
         command = sub.add_parser(name, help=text, description=text[0].upper() + text[1:] + ".")
         if name == "list":
             command.add_argument("--json", action="store_true", help="the full entries as JSON, with the provenance of every source file (URL or path, size, sha256, whether it matched the publisher's checksum)")
-        if name in ("lookup", "lineage", "translate", "genome", "link"):
-            command.add_argument("queries", nargs="+", metavar={"lookup": "ID_OR_NAME", "genome": "ACCESSION", "link": "KEY"}.get(name, "ID"))
+        if name in ("lookup", "lineage", "translate", "link"):
+            command.add_argument("queries", nargs="+", metavar={"lookup": "ID_OR_NAME", "link": "KEY"}.get(name, "ID"))
         if name == "link":
             command.add_argument("--kind", default=GENOME, metavar="KIND", help="what the keys are: genome (assembly accessions), seq (sequence accessions, with or without a region ACC.start.stop), or the kind of a taxonomy (ncbi: its ids) [genome]")
         if name == "search":
@@ -97,7 +97,7 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--threshold", type=float, default=None, help="the deepest node holding more than this share of the genomes [0.9]")
             command.add_argument("--top", type=float, metavar="SHARE", help="instead: the LCA of the most common nodes covering this share")
             command.add_argument("--min-informative", type=_share, default=None, metavar="SHARE|off", help="votes above a node abstain there (informal species count as their family, ...) if at least this share of the weight does not abstain; off: every vote counts [the conversion's default, 0.2]")
-        if name in ("translate", "genome", "link"):
+        if name in ("translate", "link"):
             command.add_argument("--gca-gcf", action="store_true", help="GCA_ and GCF_ accessions of one number are one genome [two]")
             command.add_argument("--source", action="append", metavar="LABEL", help="use only the links of this source; repeat for several, best first [all; they must agree]")
         if name == "translate":
@@ -109,7 +109,7 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("directory", metavar="DIRECTORY")
     export.add_argument("--ids", choices=("auto", "keep", "hash"), default="auto", help="auto: keep ids that are all numbers, else hash them as TaxonKit does [auto]")
     export.add_argument("--genome-nodes", action=argparse.BooleanOptionalAction, default=None, help="make the genomes no-rank nodes under their species, named by assembly number, as gtdb-taxdump does [for GTDB]")
-    export.add_argument("--links", default=GENOME, metavar="KIND", help="the kind of link keys in taxid.map: genome, seq, ... [genome]")
+    export.add_argument("--kind", default=GENOME, metavar="KIND", help="the kind of link keys in taxid.map: genome, seq, ... [genome]")
     export.add_argument("--source", action="append", metavar="LABEL", help="only the links of this source in taxid.map; repeat for several [all of the kind]")
     export.add_argument("--rank", action="append", default=[], metavar="FROM=TO", help="write a rank under another name, e.g. domain=superkingdom (hashed ids write that one anyway); repeatable")
     _address_options(export)
@@ -117,15 +117,15 @@ def build_parser() -> argparse.ArgumentParser:
     annotate = sub.add_parser("annotate", help="add taxa to the rows of a table", description="Reads a delimited table (FILE or standard input), takes the taxa named by one of its columns, appends columns about them (the lineage, a rank, ...) and writes the table (standard output, or -o).")
     annotate.add_argument("file", nargs="?", metavar="FILE", help="[default: standard input]")
     annotate.add_argument("--column", default="1", metavar="NAME|N", help="the column with the taxa: its header name, or its number from 1 [1]")
-    annotate.add_argument("--by", choices=BY, default="id", help="what the column holds: id (merged ids work), name (exact; homonyms are ambiguous), genome (accessions) [id]")
+    annotate.add_argument("--by", choices=BY, default="id", help="what the column holds: id (merged ids work), name (exact; homonyms are ambiguous), link (keys of --kind: genome accessions, ...) [id]")
     annotate.add_argument("--add", default="id,name,rank", metavar="COLUMNS", help=f"columns to append, comma separated: {', '.join(COLUMNS)}, or a rank of the taxonomy such as genus or species [id,name,rank]")
     annotate.add_argument("--sep", metavar="CHAR", help="the delimiter of the table (also of the output) [a tab if the first line has one, else a comma]; tab spelled \\t works")
     annotate.add_argument("--prefix", metavar="TEXT", help="put TEXT before the added column names [none; but omnitax_ before a name the table already has]")
     annotate.add_argument("--no-header", action="store_true", help="the first line is data")
-    annotate.add_argument("--ambiguous", choices=("empty", "first"), default="empty", help="a name of several taxa, or an accession of several genomes: leave empty, or take the best [empty]")
+    annotate.add_argument("--ambiguous", choices=("empty", "first"), default="empty", help="a name of several taxa, or a key of several links: leave empty, or take the best [empty]")
     annotate.add_argument("--kind", default=GENOME, metavar="KIND", help="for --by link: what the keys are (genome, seq, ncbi, ...) [genome]")
-    annotate.add_argument("--gca-gcf", action="store_true", help="for --by genome: GCA_ and GCF_ accessions of one number are one genome")
-    annotate.add_argument("--source", action="append", metavar="LABEL", help="for --by genome: use only this genome source; repeat for several, best first")
+    annotate.add_argument("--gca-gcf", action="store_true", help="for --by link, genomes: GCA_ and GCF_ accessions of one number are one genome")
+    annotate.add_argument("--source", action="append", metavar="LABEL", help="for --by link: use only this link source; repeat for several, best first")
     annotate.add_argument("-o", "--output", metavar="FILE", help="[default: standard output]")
     _address_options(annotate)
 
@@ -148,11 +148,13 @@ def _say(message: str) -> None:
 def _log_to_stderr(level: str) -> logging.Logger:
     """Where the library's ``omnitax`` logger goes when the command line runs it."""
     logger = logging.getLogger("omnitax")
-    if not logger.handlers:
-        handler = logging.StreamHandler(sys.stderr)
-        handler.setFormatter(logging.Formatter(f"{PROG}: %(message)s"))
-        logger.addHandler(handler)
-        logger.propagate = False
+    for old in [h for h in logger.handlers if getattr(h, "from_cli", False)]:  # ours from an earlier run in this process: its stderr may be gone
+        logger.removeHandler(old)
+    handler = logging.StreamHandler(sys.stderr)
+    handler.from_cli = True  # type: ignore[attr-defined]
+    handler.setFormatter(logging.Formatter(f"{PROG}: %(message)s"))
+    logger.addHandler(handler)
+    logger.propagate = False
     logger.setLevel(level.upper())
     return logger
 
@@ -164,11 +166,10 @@ def _row(*fields: object) -> None:
 def cmd_build(args: argparse.Namespace) -> int:
     from . import loaders
     from ._download import ProgressPrinter
-    from .dbwrite import write_taxonomy
 
     files: dict[str, list[str]] = defaultdict(list)
     urls: dict[str, list[str]] = defaultdict(list)
-    for item, where in ((args.file, files), (args.url, urls)):
+    for item, where in ((args.file, files), (args.source_url, urls)):
         for entry in item:
             kind, _, path = entry.partition("=")
             where[kind].append(path)
@@ -177,11 +178,9 @@ def cmd_build(args: argparse.Namespace) -> int:
     for spec in args.specs:
         kind, version, options = loaders.parse_spec(spec)
         if kind == "custom":
-            options |= {"columns": args.columns.split(","), "sep": args.sep, "header": args.header}
+            options |= {"columns": args.columns.split(","), "sep": args.sep, "header": args.custom_header}
         log.info(spec)
-        with loaders.source(kind, version, files[kind] or None, urls=urls[kind] or None, cache_dir=args.cache_dir, progress=progress, link_files=files["gtdb-links"], overlay=args.overlay or None, **options) as (rows, version, provenance):
-            entry = write_taxonomy(args.output, rows, kind, version, provenance, fuzzy=not args.no_fuzzy)
-        log.info(f"wrote {entry['label']} to {args.output}: {entry['nodes']:,} nodes, {entry['names']:,} names, {entry['links']:,} links")
+        loaders.load(kind, version, files[kind] or None, urls=urls[kind] or None, cache_dir=args.cache_dir, progress=progress, link_files=files["gtdb-links"], overlay=args.overlay or None, path=args.output, fuzzy=not args.no_fuzzy, **options).close()
     return 0
 
 
@@ -220,8 +219,9 @@ def cmd_lookup(args: argparse.Namespace) -> int:
     missing = 0
     with _connect(args) as tax:
         _row("id", "name", "rank", "parent")
-        for query in args.queries:
-            found = tax.get(query) or next(iter(tax.search(query, match="exact", limit=1)), None)
+        by_id, by_name = tax.many(args.queries), tax.lookup(args.queries)  # two batched calls
+        for query, taxon in zip(args.queries, by_id):
+            found = taxon or next(iter(by_name.get(query, ())), None)
             if found is None:
                 _say(f"not found: {query}")
                 missing += 1
@@ -254,11 +254,11 @@ def cmd_search(args: argparse.Namespace) -> int:
 
 
 def cmd_link(args: argparse.Namespace) -> int:
-    """``genome`` (assembly accessions) and ``link`` (any ``--kind``)."""
+    """``link``: keys of any ``--kind`` (genome accessions by default)."""
     from .core import Linked
 
     with _connect(args) as tax:
-        found = tax.links(args.queries, getattr(args, "kind", GENOME), gca_gcf=args.gca_gcf, sources=args.source)
+        found = tax.links(args.queries, args.kind, gca_gcf=args.gca_gcf, sources=args.source)
         _row("key", "found", "source", "id", "name", "rank", "link_name")
         for query in args.queries:
             match found.get(query):
@@ -277,7 +277,7 @@ def cmd_export_taxdump(args: argparse.Namespace) -> int:
     if len(renames) != len(args.rank):
         raise ValueError("--rank is given as FROM=TO, e.g. domain=superkingdom")
     with _connect(args) as tax:
-        tax.write_taxdump(args.directory, ids=args.ids, genome_nodes=args.genome_nodes, links=args.links, sources=args.source, rank_names=renames or None)  # logs what it wrote
+        tax.write_taxdump(args.directory, ids=args.ids, genome_nodes=args.genome_nodes, kind=args.kind, sources=args.source, rank_names=renames or None)  # logs what it wrote
     return 0
 
 
@@ -350,7 +350,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    commands = {"build": cmd_build, "list": cmd_list, "lookup": cmd_lookup, "lineage": cmd_lineage, "search": cmd_search, "translate": cmd_translate, "genome": cmd_link, "link": cmd_link, "annotate": cmd_annotate, "export-taxdump": cmd_export_taxdump, "serve": cmd_serve}
+    commands = {"build": cmd_build, "list": cmd_list, "lookup": cmd_lookup, "lineage": cmd_lineage, "search": cmd_search, "translate": cmd_translate, "link": cmd_link, "annotate": cmd_annotate, "export-taxdump": cmd_export_taxdump, "serve": cmd_serve}
     try:
         return int(commands[args.command](args))
     except KeyboardInterrupt:

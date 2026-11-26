@@ -184,7 +184,7 @@ def write_taxdump(
     *,
     ids: str = "auto",
     genome_nodes: bool | None = None,
-    links: str = GENOME,
+    kind: str = GENOME,
     sources: str | Sequence[str] | None = None,
     rank_names: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
@@ -198,12 +198,12 @@ def write_taxdump(
     keep = ids != "hash" and 2 * numbers > total  # the ids are numbers (NCBI), maybe with a few of an overlay's, which get ids of their own
     if ids == "keep" and not keep:
         raise ValueError("the ids are not numbers: ids='hash' makes them, as TaxonKit does")
-    genome_nodes = taxonomy.kind == "gtdb" and links == GENOME if genome_nodes is None else genome_nodes
+    genome_nodes = taxonomy.kind == "gtdb" and kind == GENOME if genome_nodes is None else genome_nodes
     if keep and genome_nodes:
         raise ValueError("genome nodes need ids='hash' (they have no id of their own)")
     target = Path(directory)
     target.mkdir(parents=True, exist_ok=True)
-    chosen = taxonomy._precedence(sources, links)
+    chosen = taxonomy.precedence(sources, kind)
 
     def selected() -> Iterator[Any]:
         return (link for link in taxonomy.store.rows().links if link.source in chosen)
@@ -221,16 +221,24 @@ def write_taxdump(
     return summary
 
 
+def _taxids_of(link: Any, taxid_of: Mapping[str, int] | None, genome_taxid: Mapping[str, Sequence[int]]) -> Sequence[int | str]:
+    """The taxids of a link's key: those of its genome nodes, else its node's (the one made for it, when ids were made); none when the node has none."""
+    if nodes := genome_taxid.get(link.key):
+        return nodes
+    if taxid_of is None:
+        return [link.node]
+    return [taxid_of[link.node]] if link.node in taxid_of else []
+
+
 def _write_map(target: Path, link_rows: Iterable[Any], taxid_of: Mapping[str, int] | None, genome_taxid: Mapping[str, Sequence[int]]) -> int:
     """``taxid.map``: each link key and the taxids of its nodes (a genome node's, when the genomes are nodes), comma separated, in the order of first appearance."""
-    found: dict[str, Any] = {}  # key -> a taxid, or the set of them when the sources disagree
+    found: dict[str, set[int | str]] = {}  # key -> its taxids: the sources may disagree
     for link in link_rows:
-        for taxid in genome_taxid.get(link.key) or ([link.node if taxid_of is None else taxid_of[link.node]] if taxid_of is None or link.node in taxid_of else ()):
-            if (have := found.setdefault(link.key, taxid)) != taxid:
-                found[link.key] = (have if isinstance(have, set) else {have}) | {taxid}
+        if taxids := _taxids_of(link, taxid_of, genome_taxid):
+            found.setdefault(link.key, set()).update(taxids)
     with open(target / "taxid.map", "w") as out:
         for key, taxids in found.items():
-            out.write(f"{key}\t{','.join(map(str, sorted(taxids, key=int) if isinstance(taxids, set) else [taxids]))}\n")
+            out.write(f"{key}\t{','.join(map(str, sorted(taxids, key=int)))}\n")
     return len(found)
 
 

@@ -1,7 +1,7 @@
 # annotate
 
 ```text
-omnitax annotate [FILE] [--column NAME|N] [--by id|name|genome|link] [--kind KIND] [--add COLUMNS] [--sep CHAR] [--prefix TEXT] [--no-header]
+omnitax annotate [FILE] [--column NAME|N] [--by id|name|link] [--kind KIND] [--add COLUMNS] [--sep CHAR] [--prefix TEXT] [--no-header]
                  [--ambiguous empty|first] [--gca-gcf] [--source LABEL]... [-o FILE]   [WHERE]
 ```
 
@@ -11,7 +11,7 @@ and writes the table (standard output, or `-o`). Nothing is interactive, so it w
 ```bash
 omnitax annotate counts.tsv --column taxid --add name,genus,species -o counts.annotated.tsv
 cut -f1 reads.tsv | omnitax annotate --by name --no-header --add id,rank
-omnitax annotate mags.csv --column genome --by genome --source ncbi-assemblies --add lineage_string
+omnitax annotate mags.csv --column genome --by link --source ncbi-assemblies --add lineage_string
 ```
 
 | Option | Meaning |
@@ -19,7 +19,7 @@ omnitax annotate mags.csv --column genome --by genome --source ncbi-assemblies -
 | `FILE` | the table [standard input; `-` too] |
 | `--column NAME\|N` | the column with the taxa: its header name, or its number from 1 [1] |
 | `--kind KIND` | for `--by link`: what the keys are: `genome`, `seq` (sequence accessions), or the kind of a taxonomy (`ncbi`) [genome] |
-| `--by id\|name\|genome\|link` | what it holds [id]: **id** (an old, merged id gives the current node), **name** (an exact name, as [`lookup`](query.md) and `search --match exact` find it: any class, case and the like do not matter), **genome** (an accession, with `--gca-gcf` and `--source` as for [`genome`](query.md)), **link** (a key of `--kind`, as for [`link`](query.md)) |
+| `--by id\|name\|link` | what it holds [id]: **id** (an old, merged id gives the current node), **name** (an exact name, as [`lookup`](query.md) and `search --match exact` find it: any class, case and the like do not matter), **link** (a key of `--kind`, genome accessions by default, with `--gca-gcf` and `--source` as for [`link`](query.md)) |
 | `--add COLUMNS` | the columns to append, comma separated [id,name,rank]: `id`, `name`, `rank`, `lineage` (ids, `\|`), `lineage_string` (GTDB's `d__...;s__...`), or the name of a rank of the taxonomy (`genus`, `species`, ...: the name of the node's ancestor of that rank, empty if there is none) |
 | `--sep CHAR` | the delimiter, also of the output [a tab if the first line has one, else a comma]; `\t` spells a tab |
 | `--prefix TEXT` | put TEXT before every added column name. Without it the names are as given, except one the table already has (an input column `id` and `--add id`), which becomes `omnitax_id` so that headers stay unique |
@@ -28,7 +28,7 @@ omnitax annotate mags.csv --column genome --by genome --source ncbi-assemblies -
 | `-o`, `--output FILE` | write there |
 
 Values that are empty, or that name no taxon, give empty cells; at the end a line on standard error says how many rows there were and how many resolved, were empty, were not found or were ambiguous
-(`annotate: 4 rows, 2 resolved, 1 ids not found, 1 ambiguous (left empty)`; a warning when something was left empty). Of homonyms `--ambiguous first` takes the best by the usual ranking, then the smaller id (numerically for ids of digits). The table is read and answered **a thousand rows at a time**: the batch is one `many`, one exact-name lookup or one genome lookup
+(`annotate: 4 rows, 2 resolved, 1 ids not found, 1 ambiguous (left empty)`; a warning when something was left empty). Of homonyms `--ambiguous first` takes the best by the usual ranking, then the smaller id (numerically for ids of digits). The table is read and answered **a thousand rows at a time**: the batch is one `many`, one exact-name lookup or one link lookup
 and one `ancestors` call for the lineages, so against a [server](serve.md) it costs a few requests per thousand rows, not
 one per row. The table is not kept in memory. Other columns, rows with fewer cells than the column, and quoting (the `csv` module's) are left as they are.
 

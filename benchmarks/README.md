@@ -19,8 +19,9 @@ uv run --with matplotlib python benchmarks/consensus.py \
 `--verify N` cross-checks N random queries (all rules, both `formal`) against `Taxonomy.consensus`.
 Output: `results/consensus.md` (all tables), `results/consensus.csv` (raw counts),
 `results/consensus_precision_resolution.png`.  Imports from omnitax are at the top of the script.
-Runtime 2 min (35 s parse + 50 s leave-one-genome/species + verify), peak RSS 3.5 GB (the whole NCBI
-taxonomy in memory plus the verification copy).
+Runtime 2 min (35 s parse + 50 s leave-one-genome/species + verify), peak RSS 3.5 GB when the whole NCBI
+taxonomy was in memory plus the verification copy (before `load` built temporary SQLite files; `--verify` now loads NCBI into one, about 80 s and 1.2 GB
+of `$OMNITAX_TMPDIR`, which is also where the RAM goes if `/tmp` is a RAM disk).
 
 ### Method
 
@@ -131,7 +132,7 @@ uv run --with numpy python benchmarks/translate_weights.py --taxdump scratch/cac
 Output: `results/translate_weights.md` (every configuration, four scenarios, per-rank tables) and `.csv`.  Every clade is a set of numpy
 arrays (the weight at or below each node, and at its proper ancestors), hiding a genome or a species adjusts them, and all thresholds and
 guards of a query are judged in one vectorised step.  `--verify N` checks N random whole clades (weights, thresholds 0.5 and 0.9,
-off and guards 0 and 0.2, and the library default against guard 0.2: 3 200 comparisons) against `Taxonomy.translate`: 0 mismatches.  Runtime 3 min, 6 GB.
+off and guards 0 and 0.2, and the library default against guard 0.2: 3 200 comparisons) against `Taxonomy.translate`: 0 mismatches.  Runtime 3 min, 6 GB with the taxonomies in memory; since `load` builds temporary files (about 80 s for NCBI) `--verify 200 --limit 500` takes 177 s and 2.5 GB peak RSS, 3,200 comparisons, 0 mismatches.
 
 ### Results
 

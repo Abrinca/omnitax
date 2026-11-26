@@ -1,59 +1,31 @@
 """``Taxonomy`` and ``Taxon``: every question about a taxonomy, written once against a ``Store``.
 
-Nothing here knows whether the nodes sit in a dict, a SQLite file or behind a
+Nothing here knows whether the nodes sit in a SQLite file or behind a
 server; it only calls the batched primitives of :class:`~omnitax.store.Store`.
-Taxonomies are read-only: ``subset``, ``prune``, ``add``, ``remove`` and
-``with_links`` return new in-memory taxonomies.
+Taxonomies are read-only: ``subset``, ``prune``, ``apply``, ``add``, ``remove`` and
+``with_links`` return new taxonomies, each in a temporary SQLite file of its own (see :meth:`Taxonomy.build`).
 """
 
 from __future__ import annotations
 
 import gzip
 import os
+import shutil
+import tempfile
+import weakref
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from functools import cache
 from itertools import batched, chain
+from pathlib import Path
 from typing import Any, Literal, NamedTuple, overload
 
-from .memory import MemoryStore
-from .store import EMPTY, GENOME, GTDB_RANKS, MATCHES, MAX_QUERY, Link, LinkSource, Rec, Rows, Store, link_bases, link_key, match_link
+from .consensus import DEFAULTS, EPSILON, FALLBACK, Defaults, Placement, decide, is_formal, rule_for, tidy, votes_of  # noqa: F401
+from .links import link_bases, link_key, match_link
+from .store import GENOME, GTDB_RANKS, MATCHES, MAX_QUERY, Link, LinkSource, Rec, Rows, Store
 
 #: Ids that carry no taxonomic information and should not vote in a consensus.
 UNINFORMATIVE = {"ncbi": ("12908", "28384", "48479")}  # unclassified, other, environmental samples
 
-DEFAULT_THRESHOLD = 0.9  # the share of the weight a node must exceed when nothing else is known
-
-
-class Defaults(NamedTuple):
-    """The consensus rule of a conversion: the ``threshold`` and the abstention guard ``min_informative`` (``False``: no abstention)."""
-
-    threshold: float
-    min_informative: float | Literal[False]
-    measured: bool = False  # whether the benchmark measured this conversion
-
-
-#: What ``consensus`` and the conversions nobody measured use: the values of the measured one, for now.
-FALLBACK = Defaults(DEFAULT_THRESHOLD, 0.2)
-#: The defaults of ``translate`` by ``(kind of the source, kind of the target)``.  Only measured conversions are entered, each with its source.
-DEFAULTS: dict[tuple[str, str], Defaults] = {
-    # GTDB 232 -> NCBI 2026-11, bacteria and archaea, leave-one-species-out and leave-one-genome-out: benchmarks/translate_weights.py
-    # (results/translate_weights.md; 0.9 for naming, 0.8 is better for placing novel genomes, see benchmarks/README.md).  ncbi -> gtdb and
-    # release -> release were not measured and use FALLBACK.
-    ("gtdb", "ncbi"): Defaults(0.9, 0.2, measured=True),
-}
-
-
-def _rule(defaults: Defaults, threshold: float | None, top: float | None, min_informative: float | Literal[False] | None) -> tuple[float | None, float | None]:
-    """``(threshold, min_informative)`` to use: what was asked, else the defaults; ``top=`` has no abstention; no abstention is ``None``."""
-    if top is not None:
-        return threshold, None
-    guard = defaults.min_informative if min_informative is None else min_informative
-    return (defaults.threshold if threshold is None else threshold), (None if guard is False else guard)
-
-#: Relative slack of weight comparisons, so that sums of fractional weights (1/3 + 1/3 + 1/3) do not
-#: turn an exact tie into a coin toss.
-EPSILON = 1e-9
 MATCH_BATCH = 20_000  # accessions whose links are fetched at a time when translating
 
 #: How ``translate`` weighs the genomes below a node.
@@ -64,23 +36,6 @@ COLUMNS = ("id", "parent", "rank", "name", "lineage", "name_lineage", "rank_line
 type Id = str | int | Taxon
 type Ids = Id | Iterable[Id]
 type Sources = str | Sequence[str] | None
-
-
-class Placement(NamedTuple):
-    """A consensus with its evidence (``details=True``): the ``taxon`` (or ``None``), the weight
-    ``support`` of the votes at or below it, the ``total`` weight that counted at its level, and every vote as
-    ``(taxon, weight)``, heaviest first.  With ``min_informative`` the votes above the taxon abstained: ``abstained``
-    is their weight, ``total`` the rest (``total + abstained`` is the weight of all votes)."""
-
-    taxon: Taxon | None
-    support: float
-    total: float
-    votes: list[tuple[Taxon, float]]
-    abstained: float = 0.0
-
-    @property
-    def share(self) -> float:
-        return self.support / self.total if self.total else 0.0
 
 
 class Match(NamedTuple):
@@ -122,12 +77,7 @@ def _slots(lineage: Sequence[Rec], ranks: Sequence[str]) -> list[Rec | None]:
     return [by_rank.get(rank) for rank in ranks]
 
 
-def _formal(rec: Rec) -> bool:
-    """Informal species ("Escherichia sp. X") are marked ``specified_species`` false by NCBI."""
-    return not (rec.rank == "species" and rec.attrs.get("specified_species") == 0)
-
-
-def _lineage_string(chain: Sequence[Rec], ranks: Sequence[str], sep: str, prefixes: bool) -> str:
+def lineage_text(chain: Sequence[Rec], ranks: Sequence[str], sep: str, prefixes: bool) -> str:
     """The names of a lineage on ``ranks``, root first; with ``prefixes`` each carries the first letter of its rank (``g__``) unless it has it already."""
     slots = _slots(chain, ranks)
     names = [rec.name if rec else "" for rec in slots]
@@ -138,7 +88,7 @@ def _lineage_string(chain: Sequence[Rec], ranks: Sequence[str], sep: str, prefix
 
 def _closest(chain: Sequence[Rec], ranks: Sequence[str] | None, formal: bool) -> Rec | None:
     """The last node of a lineage with one of ``ranks`` (any rank when ``None``), skipping informal species when ``formal``."""
-    return next((r for r in reversed(chain) if (ranks is None or r.rank in ranks) and (not formal or _formal(r))), None)
+    return next((r for r in reversed(chain) if (ranks is None or r.rank in ranks) and (not formal or is_formal(r))), None)
 
 
 class Taxon:
@@ -209,7 +159,7 @@ class Taxon:
         """The names of the lineage on ``ranks``, root first: ``d__Bacteria;p__Pseudomonadota;...;s__Escherichia coli``,
         GTDB's format (a missing rank stays empty: ``g__``).  ``prefixes=False``: the bare names.
         The prefix is the first letter of the rank, and a name that has it already (GTDB's) does not get it twice."""
-        return _lineage_string(self._lineage(), ranks, sep, prefixes)
+        return lineage_text(self._lineage(), ranks, sep, prefixes)
 
     def at(self, rank: str) -> Taxon | None:
         """This node or its ancestor of ``rank``."""
@@ -230,109 +180,45 @@ class Taxon:
         return [self.taxonomy._taxon(r) for r, leaf in self.taxonomy._subtrees([self._rec]) if leaf]
 
 
-def _tidy(weight: float) -> float:
-    """``weight`` without the noise of adding fractions (187784.99999999988 is 187785.0)."""
-    return float(f"{weight:.12g}")
+def _discard(file: Path, directory: str) -> None:
+    """Close a temporary taxonomy's file and remove it."""
+    from .sqlite import disconnect
 
-
-def _votes(lineages: Mapping[str, list[Rec]], weights: Mapping[str, float], skip: set[str], lift: bool = False, ranks: Sequence[str] | None = None) -> list[tuple[list[Rec], float]]:
-    """Who votes, as ``(lineage, weight)`` merged per leaf node: the ids with a lineage that does not pass through ``skip``.
-    ``lift``: a vote on an informal species (or below one) is a vote for its nearest formal ancestor, and when ``ranks`` are
-    given for its nearest ancestor of one of them ("unclassified X" nodes between are no taxa): it says nothing finer."""
-    merged: dict[str, tuple[list[Rec], float]] = {}
-    for key, weight in weights.items():
-        chain = lineages.get(key)
-        if chain and lift:
-            chain = chain[: next((i for i, r in enumerate(chain) if not _formal(r)), len(chain))]
-            if ranks is not None:
-                chain = chain[: next((i + 1 for i in range(len(chain) - 1, -1, -1) if chain[i].rank in ranks), 0)]
-        if chain and not any(r.id in skip for r in chain):
-            merged[chain[-1].id] = (chain, merged.get(chain[-1].id, (chain, 0.0))[1] + weight)
-    return list(merged.values())
-
-
-def _lca(paths: Sequence[Sequence[str]]) -> str | None:
-    """The last id the paths (lineages, root first) share."""
-    common = []
-    for column in zip(*paths, strict=False):
-        if len(set(column)) > 1:
-            break
-        common.append(column[0])
-    return common[-1] if common else None
-
-
-def _decide(votes: Sequence[tuple[list[Rec], float]], threshold: float | None, top: float | None, min_informative: float | None = None) -> str | None:
-    """The id of the consensus node of ``votes`` (see :meth:`Taxonomy.consensus`)."""
-    if threshold is not None and top is not None:
-        raise ValueError("give threshold or top, not both")
-    paths = [([r.id for r in chain], weight) for chain, weight in votes]
-    total = sum(weight for _, weight in paths)
-    if not paths:
-        return None
-    if top is not None:
-        return _top(paths, top, total)
-    threshold = DEFAULT_THRESHOLD if threshold is None else threshold
-    if threshold >= 1.0 and min_informative is None:
-        return _lca([path for path, _ in paths])
-    return _majority(paths, threshold, min_informative, total)
-
-
-def _top(paths: Sequence[tuple[list[str], float]], top: float, total: float) -> str | None:
-    """multitax's heuristic: the LCA of the heaviest votes that cover ``top`` of the weight."""
-    chosen, covered = [], 0.0
-    for path, weight in sorted(paths, key=lambda p: (-round(p[1], 9), -len(p[0]), p[0][-1])):
-        chosen.append(path)
-        covered += weight
-        if covered >= top * total * (1 - EPSILON):
-            break
-    return _lca(chosen)
-
-
-def _majority(paths: Sequence[tuple[list[str], float]], threshold: float, min_informative: float | None, total: float) -> str | None:
-    """The deepest node that more than ``threshold`` of the weight that does not abstain there has as ancestor-or-self."""
-    counts: defaultdict[str, float] = defaultdict(float)
-    for path, weight in paths:
-        for id in path:
-            counts[id] += weight
-    if min_informative is None:
-        limit = threshold * total * (1 + EPSILON)
-        best = min(((-depth, -counts[id], id) for path, _ in paths for depth, id in enumerate(path) if counts[id] > limit), default=None)  # the deeper node, then the heavier, then the smaller id
-        return best[2] if best else None
-    own: defaultdict[str, float] = defaultdict(float)  # the weight of the votes that end at a node
-    for path, weight in paths:
-        own[path[-1]] += weight
-    where: dict[str, tuple[int, float]] = {}  # node -> (depth, weight of the votes at its proper ancestors, which abstain there)
-    for path, _ in paths:
-        j = len(path)
-        while j and path[j - 1] not in where:  # the nodes above the first known one are known already
-            j -= 1
-        above = where[path[j - 1]][1] + own[path[j - 1]] if j else 0.0
-        for depth in range(j, len(path)):
-            where[path[depth]] = (depth, above)
-            above += own[path[depth]]
-    best = None
-    for id, (depth, above) in where.items():
-        informative = total - above
-        if informative < min_informative * total * (1 - EPSILON):
-            continue
-        if counts[id] >= informative * (1 - EPSILON) if threshold >= 1.0 else counts[id] > threshold * informative * (1 + EPSILON):
-            key = (-depth, -counts[id], id)
-            best = key if best is None or key < best else best
-    return best[2] if best else None
+    disconnect(file)
+    shutil.rmtree(directory, ignore_errors=True)
 
 
 class Taxonomy:
     """A read-only taxonomy of any ``kind`` (``ncbi``, ``gtdb``, ``silva``, ``custom``, ...)."""
 
-    def __init__(self, store: Store, kind: str = "custom", version: str | None = None, provenance: Mapping[str, Any] | None = None) -> None:
-        self.store, self.kind, self.version, self.provenance = store, kind, version, dict(provenance or {})
+    def __init__(self, store: Store) -> None:
+        self.store, self._owned = store, None  # _owned: what removes the temporary file of a built taxonomy
+        self.kind, self.version, self.provenance = store.kind, store.version or None, dict(store.provenance)
 
     @classmethod
-    def from_rows(cls, rows: Rows, kind: str = "custom", version: str | None = None, provenance: Mapping[str, Any] | None = None) -> Taxonomy:
-        """``provenance``: ``{"files": [...]}`` of the tree and, under ``"link_sources"``, ``{label: {"files": [...]}}`` of each source of links."""
-        provenance = dict(provenance or {})
-        links = provenance.pop("link_sources", {})
-        return cls(MemoryStore(rows, links), kind, version, provenance)
+    def build(cls, rows: Rows, kind: str = "custom", version: str | None = None, provenance: Mapping[str, Any] | None = None, *, path: str | os.PathLike[str] | None = None, fuzzy: bool | None = None) -> Taxonomy:
+        """The taxonomy of ``rows``, written to a SQLite file and opened.  ``path``: the file (the taxonomy replaces ``kind:version`` in it and stays
+        there, as ``omnitax build`` does).  Without it the file is temporary, in a private directory of ``$OMNITAX_TMPDIR`` (default: the system's
+        temporary directory, which may be a RAM disk: NCBI's takes about 1.5 GB) that :meth:`close` removes (also when the taxonomy is garbage collected or the
+        program ends).  ``fuzzy``: the fuzzy-search index (default: for a file at ``path``, not for a temporary one).  ``provenance``:
+        ``{"files": [...]}`` of the tree and, under ``"link_sources"``, ``{label: {"files": [...]}}`` of each source of links."""
+        from .dbwrite import write_taxonomy
+        from .sqlite import SqliteStore
+
+        directory = None if path is not None else tempfile.mkdtemp(prefix="omnitax-", dir=os.environ.get("OMNITAX_TMPDIR") or None)
+        file = path if directory is None else Path(directory) / "taxonomy.sqlite"
+        store = None
+        try:
+            entry = write_taxonomy(file, rows, kind, version, provenance, fuzzy=path is not None if fuzzy is None else fuzzy)
+            store = SqliteStore(file, entry["label"])
+        except BaseException:
+            if directory:
+                shutil.rmtree(directory, ignore_errors=True)
+            raise
+        taxonomy = cls(store)
+        if directory:  # the file lives as long as the store: the taxonomy, its taxa, and the streams of rows() that go on after it
+            taxonomy._owned = weakref.finalize(store, _discard, Path(file), directory)
+        return taxonomy
 
     @property
     def link_sources(self) -> Mapping[str, LinkSource]:
@@ -343,26 +229,33 @@ class Taxonomy:
     def _whole_provenance(self) -> dict[str, Any]:
         return {**self.provenance, "link_sources": {label: dict(g.provenance) for label, g in self.link_sources.items()}}
 
-    @property
-    def sources(self) -> tuple[str, ...]:
-        """Where the taxonomy came from: the URLs or paths of its :attr:`provenance` files (not the overlays')."""
-        return tuple(f["source"] for f in self.provenance.get("files", ()) if f.get("role") != "overlay")
+    def apply(
+        self,
+        overlay: str | os.PathLike[str] | Sequence[str | os.PathLike[str]] = (),
+        *,
+        nodes: Iterable[Mapping[str, Any]] = (),
+        links: Iterable[Mapping[str, Any]] = (),
+        remove: Ids = (),
+    ) -> Taxonomy:
+        """The taxonomy with an overlay applied (one rebuild): ``overlay`` is a directory with ``nodes.tsv``, ``links.tsv`` and ``remove.tsv`` (or
+        files named so), or several in turn; ``nodes``, ``links`` and ``remove`` are the same rows as Python data (mappings with the columns of the
+        files as keys, attributes being the other keys; ``"parent": None`` makes a root), applied last, so that a script batches its edits.  An overlay says how nodes should be (a
+        new id adds, an existing one changes), so it applies again to a newer version of the taxonomy; everything wrong with it is an
+        :class:`omnitax.overlay.OverlayError` before anything is built.  The files are recorded in the provenance (``"role": "overlay"``).  See
+        :mod:`omnitax.overlay` and the guide *Adding your own taxa*."""
+        from .overlay import apply_all, apply_overlay, from_data
 
-    def apply(self, overlay: str | os.PathLike[str] | Sequence[str | os.PathLike[str]]) -> Taxonomy:
-        """The taxonomy with ``overlay`` applied: a directory with ``nodes.tsv``, ``links.tsv`` and ``remove.tsv`` (or files named so), or several
-        in turn.  An overlay says how nodes should be (a new id adds, an existing one changes), so it applies again to a newer version of the
-        taxonomy; everything wrong with it is an :class:`omnitax.overlay.OverlayError` before anything is built.  The files are recorded in the
-        provenance (``"role": "overlay"``).  See :mod:`omnitax.overlay` and the guide *Adding your own taxa*."""
-        from .overlay import apply_all
-
-        items = [overlay] if isinstance(overlay, str | os.PathLike) else list(overlay)
-        rows, entries = apply_all(self.store.rows(), items)
+        rows, entries = apply_all(self.store.rows(), [overlay] if isinstance(overlay, str | os.PathLike) else list(overlay))
+        if nodes or links or remove:
+            rows = apply_overlay(rows, from_data(nodes, links, _ids(remove)))
         whole = self._whole_provenance()
-        return Taxonomy.from_rows(rows, self.kind, self.version, {**whole, "files": [*whole.get("files", ()), *entries]})
+        return self._derive(rows, {**whole, "files": [*whole.get("files", ()), *entries]})
 
     def close(self) -> None:
-        """Release the file or connection behind the store."""
+        """Release the file or connection behind the store (a temporary file is removed)."""
         self.store.close()
+        if self._owned:
+            self._owned()
 
     def __enter__(self) -> Taxonomy:
         return self
@@ -376,8 +269,8 @@ class Taxonomy:
     def _taxon(self, rec: Rec) -> Taxon:
         return Taxon(self, rec)
 
-    def _derive(self, rows: Rows) -> Taxonomy:
-        return Taxonomy.from_rows(rows, self.kind, self.version, self._whole_provenance())
+    def _derive(self, rows: Rows, provenance: Mapping[str, Any] | None = None) -> Taxonomy:
+        return Taxonomy.build(rows, self.kind, self.version, provenance or self._whole_provenance())
 
     def _subtrees(self, recs: Iterable[Rec], below: bool = False) -> Iterator[tuple[Rec, bool]]:
         """The nodes ``recs`` and everything below them, each once, in pre-order, with whether each is a leaf
@@ -423,7 +316,7 @@ class Taxonomy:
         all but ``authority`` (NCBI's "Name Author, 1870": noise for autocomplete).  ``within`` (an id or taxon;
         ``KeyError`` when unknown) keeps the nodes at or below it.  Searching several taxonomies at once is not supported.
 
-        ``text`` is compared as ``omnitax.store.normalize`` makes it: case, diacritics and the whitespace
+        ``text`` is compared as ``omnitax.names.normalize`` makes it: case, diacritics and the whitespace
         kind do not matter, ``_`` ``-`` and brackets are blanks, quotes and apostrophes are dropped
         (``baker's yeast``), ``×`` is ``x``.  Empty text finds nothing; a space at the end ends the last
         word (``escherichia `` finds what follows it).  At most 200 characters.
@@ -449,7 +342,7 @@ class Taxonomy:
             raise ValueError(f"match is one of {', '.join(MATCHES)}")
         if len(text) > MAX_QUERY:
             raise ValueError(f"search text is at most {MAX_QUERY} characters")
-        classes = [classes] if isinstance(classes, str) else classes
+        classes = [classes] if isinstance(classes, str) else list(classes or ()) or None  # no classes is no filter
         for what, given, known in (("rank", [rank] if rank is not None else [], self.ranks), ("name class", classes or [], self.name_classes)):
             if bad := [g for g in given if g not in known]:
                 raise ValueError(f"no {what} {', '.join(map(repr, bad))} in {self!r} (there are: {', '.join(known)})")
@@ -497,7 +390,7 @@ class Taxonomy:
         last (every taxonomy implicitly carries ``<kind>:<id>`` for its nodes, merged ids reaching their current node)."""
         return (*dict.fromkeys(s.kind for s in self.store.link_sources.values() if s.kind != self.kind), self.kind)
 
-    def _precedence(self, sources: Sources, kind: str | None = None) -> list[str]:
+    def precedence(self, sources: Sources, kind: str | None = None) -> list[str]:
         """The link sources to use, best first: the labels asked for, or all in the order they were built; of one ``kind`` if given."""
         known = list(self.store.link_sources)
         wanted = known if sources is None else [sources] if isinstance(sources, str) else list(sources)
@@ -506,7 +399,7 @@ class Taxonomy:
         return [s for s in wanted if kind is None or self.store.link_sources[s].kind == kind]
 
     def _match(self, kind: str, keys: Iterable[str], gca_gcf: bool, sources: list[str], first: bool, attrs: bool = True) -> dict[str, list[Link]]:
-        """The links each key stands for (:func:`~omnitax.store.match_link`); unknown ones are left out."""
+        """The links each key stands for (:func:`~omnitax.links.match_link`); unknown ones are left out."""
         return dict(self._matches(kind, keys, gca_gcf, sources, first, attrs))
 
     def _matches(self, kind: str, keys: Iterable[str], gca_gcf: bool, sources: list[str], first: bool, attrs: bool = False) -> Iterator[tuple[str, list[Link]]]:
@@ -548,7 +441,7 @@ class Taxonomy:
     def links(self, keys: Iterable[str], kind: str = GENOME, *, gca_gcf: bool = False, sources: Sources = None) -> dict[str, Linked | list[Link]]:
         """Several links of one ``kind`` at once, keyed by the key as given: what a taxonomy knows of genomes (``kind="genome"``: assembly
         accessions), sequences (``"seq"``: INSDC accessions, with or without a region ``ACC.start.stop``) or the nodes of another taxonomy
-        (``"ncbi"``: ``562``).  Each kind has its own matching rule (:func:`omnitax.store.match_link`): a genome accession finds the genome stored under it;
+        (``"ncbi"``: ``562``).  Each kind has its own matching rule (:func:`omnitax.links.match_link`): a genome accession finds the genome stored under it;
         failing that (``RS_``/``GB_`` prefixes and upper or lower case do not matter) the one stored version of its number if there is exactly one
         (``GCF_000005845.2`` finds ``GCF_000005845.1``, ``GCF_000005845`` finds the only version; ``gca_gcf``: ``GCA_`` and ``GCF_`` of one number
         are one genome, otherwise they are two); a sequence accession without a region stands for its regions, one with a region matches only itself;
@@ -561,10 +454,12 @@ class Taxonomy:
         The answer holds a :class:`Linked` for each key that finds one link, the list of the candidate links (:class:`~omnitax.store.Link`, with
         their sources) for each one that is ambiguous (several versions or regions, sources that disagree) and nothing for the unknown."""
         if kind == self.kind:
+            if sources is not None or gca_gcf:
+                raise ValueError(f"the links of this taxonomy's own kind ({kind}) are its ids: there are no sources, and no GCA_/GCF_ to join")
             found = self._own_nodes(link_key(kind, k) for k in keys)
             taxa = dict(zip(found, self.many(list(found.values())), strict=True))
             return {k: Linked(link_key(kind, k), taxa[link_key(kind, k)], None, IMPLICIT, kind) for k in keys if link_key(kind, k) in found}
-        matches = self._match(kind, keys, gca_gcf, self._precedence(sources, kind), first=sources is not None)
+        matches = self._match(kind, keys, gca_gcf, self.precedence(sources, kind), first=sources is not None)
         nodes = sorted({m[0].node for m in matches.values() if len(m) == 1})
         taxa = dict(zip(nodes, self.many(nodes), strict=True))
         out: dict[str, Linked | list[Link]] = {}
@@ -580,15 +475,7 @@ class Taxonomy:
         found = self.links([key], kind, gca_gcf=gca_gcf, sources=sources).get(key)
         return found if isinstance(found, Linked) else None
 
-    def genomes(self, accessions: Iterable[str], gca_gcf: bool = False, sources: Sources = None) -> dict[str, Linked | list[Link]]:
-        """:meth:`links` of kind ``genome``: several genomes by assembly accession."""
-        return self.links(accessions, GENOME, gca_gcf=gca_gcf, sources=sources)
-
-    def genome(self, accession: str, gca_gcf: bool = False, sources: Sources = None) -> Linked | None:
-        """:meth:`link` of kind ``genome``: one genome by accession; ``None`` when unknown or ambiguous."""
-        return self.link(accession, GENOME, gca_gcf=gca_gcf, sources=sources)
-
-    def _via(self, other: Taxonomy, via: str | Sequence[str] | None) -> list[str]:
+    def _shared_kinds(self, other: Taxonomy, via: str | Sequence[str] | None) -> list[str]:
         """The kinds of keys a translation to ``other`` goes through: the ``via`` asked for, or every kind the two share.  A kind is shared when one
         has stored links of it and the other has stored links of it or is of that kind itself (its ids are the keys)."""
         mine, theirs = set(self.link_kinds[:-1]), set(other.link_kinds[:-1])
@@ -604,8 +491,7 @@ class Taxonomy:
     # -- consensus ----------------------------------------------------------
 
     def defaults_for(self, other: Taxonomy) -> Defaults:
-        """The ``threshold`` and ``min_informative`` that :meth:`translate` to ``other`` uses unless told otherwise (and whether the
-        conversion was ``measured``; ``consensus`` and unmeasured conversions use :data:`FALLBACK`)."""
+        """The ``threshold`` and ``min_informative`` that :meth:`translate` to ``other`` uses unless told otherwise (``consensus`` and the conversions nobody measured use :data:`FALLBACK`)."""
         return DEFAULTS.get((self.kind, other.kind), FALLBACK)
 
     def lca(self, nodes: Ids) -> Taxon | None:
@@ -636,12 +522,12 @@ class Taxonomy:
         the weight, so that the one genome cannot decide alone (``f=0`` has no guard; the 99 and 1 above need ``f`` of at most
         0.01 to give the genus).  A :class:`Placement` has the ``support`` and the informative ``total`` of the answer and the ``abstained`` weight.
         """
-        threshold, min_informative = _rule(FALLBACK, threshold, top, min_informative)
+        threshold, min_informative = rule_for(FALLBACK, threshold, top, min_informative)
         weights = {_id(k): w for k, w in nodes.items()} if isinstance(nodes, Mapping) else Counter(_ids(nodes))
         lineages = self.store.ancestors(list(weights), attrs=formal or details or min_informative is not None)  # only ids vote; attrs tell the informal species (and fill the taxa of a Placement)
         skip = {r.id for r in self.store.nodes(_ids(exclude)).values()}
-        votes = _votes(lineages, weights, skip, min_informative is not None, ranks)
-        taxon = self._answer(_decide(votes, threshold, top, min_informative), votes, ranks, formal)
+        votes = votes_of(lineages, weights, skip, min_informative is not None, ranks)
+        taxon = self._answer(decide(votes, threshold, top, min_informative), votes, ranks, formal)
         return self._placement(taxon, votes, min_informative is not None) if details else taxon
 
     def _answer(self, found: str | None, votes: Sequence[tuple[list[Rec], float]], ranks: Sequence[str] | None, formal: bool) -> Taxon | None:
@@ -662,8 +548,8 @@ class Taxonomy:
             chain = next(c for c, _ in votes if any(r.id == taxon.id for r in c))
             above = {r.id for r in chain[: next(i for i, r in enumerate(chain) if r.id == taxon.id)]}
         abstained = sum(w for chain, w in votes if chain[-1].id in above)
-        ordered = sorted(((self._taxon(chain[-1]), _tidy(w)) for chain, w in votes), key=lambda v: (-v[1], v[0].id))
-        return Placement(taxon, _tidy(support), _tidy(sum(w for _, w in votes) - abstained), ordered, _tidy(abstained))
+        ordered = sorted(((self._taxon(chain[-1]), tidy(w)) for chain, w in votes), key=lambda v: (-v[1], v[0].id))
+        return Placement(taxon, tidy(support), tidy(sum(w for _, w in votes) - abstained), ordered, tidy(abstained))
 
     @overload
     def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool | Sequence[str] = False, gca_gcf: bool = False, via: str | Sequence[str] | None = None, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | Literal[False] | None = None, details: Literal[False] = False) -> Taxon | None: ...
@@ -694,9 +580,9 @@ class Taxonomy:
         """
         if weight not in WEIGHTS:
             raise ValueError(f"weight is one of {', '.join(WEIGHTS)}")
-        threshold, min_informative = _rule(self.defaults_for(other), threshold, top, min_informative)
+        threshold, min_informative = rule_for(self.defaults_for(other), threshold, top, min_informative)
         source = self[node]
-        pairs = self._voters(other, source.id, self._via(other, via), gca_gcf, sources, other_sources)  # (node of other, node of this holding the key), one per key
+        pairs = self._voters(other, source.id, self._shared_kinds(other, via), gca_gcf, sources, other_sources)  # (node of other, node of this holding the key), one per key
         skip = {r.id for r in other.store.nodes(_ids(exclude)).values()}
         lineages = other.store.ancestors(sorted({t for t, _ in pairs}), attrs=formal or details or min_informative is not None)  # one fetch, for the exclusion, the vote and the Placement
         if skip:  # keys of excluded nodes do not vote, nor share a leaf's weight
@@ -709,8 +595,8 @@ class Taxonomy:
             counts = Counter()
             for target, held in pairs:
                 counts[target] += 1 / size[held]
-        votes = _votes(lineages, counts, skip, min_informative is not None, ranks)
-        taxon = other._answer(_decide(votes, threshold, top, min_informative), votes, ranks, formal)
+        votes = votes_of(lineages, counts, skip, min_informative is not None, ranks)
+        taxon = other._answer(decide(votes, threshold, top, min_informative), votes, ranks, formal)
         if taxon and cap:
             taxon = self._capped(source, taxon, GTDB_RANKS if cap is True else tuple(cap))
         return other._placement(taxon, votes, min_informative is not None) if details else taxon
@@ -718,11 +604,11 @@ class Taxonomy:
     def _voters(self, other: Taxonomy, id: str, kinds: Sequence[str], gca_gcf: bool, sources: Sources, other_sources: Sources) -> list[tuple[str, str]]:
         """``(node of other, node of this)`` for each key below ``id`` of the ``kinds`` that finds exactly one node of ``other``."""
         pairs: list[tuple[str, str]] = []
-        for kind, keys in self._links_under(id, kinds, self._precedence(sources)).items():
+        for kind, keys in self._links_under(id, kinds, self.precedence(sources)).items():
             if kind == other.kind:  # the ids of ``other`` are the keys
                 found = other._own_nodes(keys)
             else:
-                found = {k: m[0].node for k, m in other._matches(kind, keys, gca_gcf, other._precedence(other_sources, kind), first=True) if len(m) == 1}
+                found = {k: m[0].node for k, m in other._matches(kind, keys, gca_gcf, other.precedence(other_sources, kind), first=True) if len(m) == 1}
             pairs.extend((found[k], keys[k]) for k in found)
         return pairs
 
@@ -766,26 +652,20 @@ class Taxonomy:
         )
 
     def add(self, id: str | int, parent: Id | None, name: str | None = None, rank: str = "no rank", **attrs: object) -> Taxonomy:
-        """With one more node (``parent=None``: a root)."""
+        """With one more node (``parent=None``: a root): a rebuild, so to add many use :meth:`apply`."""
         if self.get(id) is not None:
             raise ValueError(f"{id} exists already")
-        parent_id = None if parent is None else self[parent].id
-        rec = Rec(str(id), parent_id, rank, name if name is not None else str(id), attrs or EMPTY)
-        rows = self.store.rows()
-        return self._derive(rows._replace(nodes=chain(rows.nodes, [rec])))
+        return self.apply(nodes=[{**attrs, "id": str(id), "parent": None if parent is None else self[parent].id, "rank": rank, **({} if name is None else {"name": name})}])
 
     def remove(self, id: Id) -> Taxonomy:
-        """Without one node; its children and links move to its parent."""
+        """Without one node; its children and links move to its parent (a rebuild, see :meth:`apply`)."""
         gone = self[id]._rec
-        rows = self.store.rows()
-        return self._derive(
-            Rows(
-                (r._replace(parent=gone.parent) if r.parent == gone.id else r for r in rows.nodes if r.id != gone.id),
-                (n for n in rows.names if n[0] != gone.id),
-                ((old, gone.parent if new == gone.id else new) for old, new in rows.aliases),
-                (g._replace(node=gone.parent) if g.node == gone.id else g for g in rows.links if g.node != gone.id or gone.parent),
-                rows.meta,
-            )
+        children = self.store.children([gone.id]).get(gone.id, [])
+        moved = [g for g in self.store.rows().links if g.node == gone.id and gone.parent]
+        return self.apply(
+            nodes=[{"id": r.id, "parent": gone.parent} for r in children],
+            links=[{**(g.attrs or {}), "key": g.key, "node": gone.parent, "kind": g.kind, "name": g.name or "", "source": g.source} for g in moved],
+            remove=[gone.id],
         )
 
     def with_links(self, links: Iterable[tuple], source: str | None = None, kind: str | None = None) -> Taxonomy:
@@ -799,9 +679,12 @@ class Taxonomy:
     def save(self, path: str, *, fuzzy: bool = True) -> None:
         """Add this taxonomy to a SQLite file as ``kind:version``, replacing that taxonomy if the
         file has it; all or nothing.  ``fuzzy`` adds the fuzzy-search index.  Progress is logged
-        by the ``omnitax`` logger."""
+        by the ``omnitax`` logger.  A taxonomy that was built into a temporary file (it holds it alone) with the same ``fuzzy`` goes to a new ``path`` by copying
+        the file (seconds, not a rebuild): ``load(..., fuzzy=True).save(path)``."""
         from .dbwrite import write_taxonomy
 
+        if self._owned and fuzzy == self.store.fuzzy and not Path(path).exists():  # type: ignore[attr-defined]
+            return self.store.copy_to(path)  # type: ignore[attr-defined]
         write_taxonomy(path, self.store.rows(), self.kind, self.version, self._whole_provenance(), fuzzy=fuzzy)
 
     def write_taxdump(
@@ -810,12 +693,12 @@ class Taxonomy:
         *,
         ids: str = "auto",
         genome_nodes: bool | None = None,
-        links: str = GENOME,
+        kind: str = GENOME,
         sources: Sources = None,
         rank_names: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         """Write the taxonomy as an NCBI-style taxdump (``nodes.dmp``, ``names.dmp``, ``merged.dmp``, ``delnodes.dmp``, and ``taxid.map``: the
-        keys of the ``links`` kind, of ``sources``, and their taxids) that Kraken2, KMCP, ganon or TaxonKit read; returns the counts.
+        keys of links of this ``kind``, of ``sources``, and their taxids) that Kraken2, KMCP, ganon or TaxonKit read; returns the counts.
 
         ``ids="auto"``: ids that are all numbers (NCBI) stay, others are made as TaxonKit's ``create-taxdump`` makes them, so that
         they are those of the gtdb-taxdump releases (the xxHash64 of the rank and the lower-cased name, 31 bits, the root 1; a collision moves
@@ -825,7 +708,7 @@ class Taxonomy:
         become ``merged.dmp`` and ``delnodes.dmp`` when their ids are numbers.  See :mod:`omnitax.taxdump`."""
         from .taxdump import write_taxdump
 
-        return write_taxdump(self, directory, ids=ids, genome_nodes=genome_nodes, links=links, sources=sources, rank_names=rank_names)
+        return write_taxdump(self, directory, ids=ids, genome_nodes=genome_nodes, kind=kind, sources=sources, rank_names=rank_names)
 
     # -- reports ------------------------------------------------------------
 
@@ -867,9 +750,15 @@ class Taxonomy:
                 if rec.parent:
                     kids[rec.parent].append(rec.id)
 
-        @cache
-        def leaves(id: str) -> list[str]:
-            return [leaf for kid in kids[id] for leaf in leaves(kid)] if id in kids else [id]
+        def leaves(id: str) -> list[str]:  # nothing is kept: the lists of all the nodes together are far bigger than the taxonomy
+            found, todo = [], [id]
+            while todo:
+                node = todo.pop()
+                if node in kids:
+                    todo.extend(reversed(kids[node]))
+                else:
+                    found.append(node)
+            return found
 
         fields: dict[str, Callable[[Rec, list[Rec], list[Rec | None]], str]] = {
             "id": lambda r, lineage, line: r.id,
@@ -879,7 +768,7 @@ class Taxonomy:
             "lineage": lambda r, lineage, line: join(x.id if x else "" for x in line),
             "name_lineage": lambda r, lineage, line: join(x.name if x else "" for x in line),
             "rank_lineage": lambda r, lineage, line: join(x.rank if x else "" for x in line),
-            "lineage_string": lambda r, lineage, line: _lineage_string(lineage, ranks or GTDB_RANKS, ";", True),
+            "lineage_string": lambda r, lineage, line: lineage_text(lineage, ranks or GTDB_RANKS, ";", True),
             "children": lambda r, lineage, line: join(kids.get(r.id, ())),
             "leaves": lambda r, lineage, line: join(leaves(r.id)),
         }

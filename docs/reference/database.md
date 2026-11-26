@@ -1,7 +1,7 @@
 # Database
 
 `omnitax build` and `Taxonomy.save` write one SQLite file that holds any number of taxonomies, each
-addressed as `kind:version`. The layout is versioned (`PRAGMA user_version` is `7`); a file of
+addressed as `kind:version`. The layout is versioned by its own text (`PRAGMA user_version` is a CRC of the DDL, `omnitax.schema.LAYOUT`, so it changes whenever the tables or indexes do); a file of
 another layout, or any other SQLite file, is refused with a message. Files are opened read-only
 (`mode=ro`, `query_only`), one connection per thread, and a file replaced by renaming another over it
 is reopened on the next call.
@@ -70,7 +70,7 @@ CREATE INDEX link_by_base ON link (taxonomy, base);
   (a root); `alias.new` refers to nodes by id only where it can: it may name a node that is not there.
 - `name` holds **every** name of a node (class `name` for its own, then synonyms, common names, `unique name`s such as
   `Morus <bird>`, authorities, ...). **Invariant: the ids of a taxonomy's names are in the order of rank**, the order of
-  `omnitax.store.name_pref` and then `lc`, then the node id (numerically for ids of digits, else as text: `store.node_key`): the id of a name is its rank, best first, so the best
+  `omnitax.dbwrite.name_pref` and then `lc`, then the node id (numerically for ids of digits, else as text): the id of a name is its rank, best first, so the best
   names of a prefix are the first ids, `names()` is `ORDER BY id` and the word index yields names best first
   (`tests/test_sqlite.py` checks it of every taxonomy it writes). `name_from` and `name_to` bound them.
 - A node's own name is **a row of `name`** (class `name`), `node.name` is its id: the name is stored once, and a node is
@@ -81,7 +81,7 @@ CREATE INDEX link_by_base ON link (taxonomy, base);
 - Two columns are **caches of what other tables say**, kept for speed: `name.rank` (the rank of the name's node, so that a
   search can filter names by rank, through `name_by_rank`, without touching `node`) and `taxonomy.ranks` (`{rank: nodes}`, for validating ranks
   and choosing a plan without counting). They are written with the taxonomy and not updated by anything else.
-- `lc` is the name as `omnitax.store.normalize` makes it (case folded, diacritics removed, `-` `_` brackets as
+- `lc` is the name as `omnitax.names.normalize` makes it (case folded, diacritics removed, `-` `_` brackets as
   blanks, quotes dropped); queries are normalised alike. One index (`name_by_lc`) serves exact and prefix search. Attributes live in
   `attrs` once per distinct set: NCBI has thousands of sets for three million nodes, and a reader
   reads each when a record first needs it.
@@ -96,8 +96,8 @@ CREATE INDEX link_by_base ON link (taxonomy, base);
   of keys uses two labels), so a lookup of a kind asks `source IN (the sources of that kind)`. A source lists a key once,
   several sources may list it (on different nodes, too); writing the same key
   twice for one source is an error (the write fails, the file stays as it was), and so is a source of two kinds. `base` is the key without its
-  version or region (`omnitax.store.split_key`), for looking up all versions of a number or regions of a sequence; how a query picks among them is
-  one rule per kind in `omnitax.store.match_link`, not part of the file. **A taxonomy's own ids are links no row stores**: every taxonomy carries
+  version or region (`omnitax.links.split_key`), for looking up all versions of a number or regions of a sequence; how a query picks among them is
+  one rule per kind in `omnitax.links.match_link`, not part of the file. **A taxonomy's own ids are links no row stores**: every taxonomy carries
   the implicit key `<its kind>:<id>` for each node, resolved through `alias`.
 
 ## Word and trigram indexes

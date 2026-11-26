@@ -348,7 +348,7 @@ def test_cap_falls_back_to_no_cap_without_standard_ranks(src, dst, plain) -> Non
 def test_excluded_genomes_do_not_share_a_leafs_weight(src, dst) -> None:
     # S1's eight genomes: seven now in T5, one in T1; S2, S3, S4 have one each (T2, T3, T4)
     rows = dst.add("T5", "G2", rank="species").store.rows()
-    moved = Taxonomy.from_rows(rows._replace(links=[g._replace(node="T5") if g.node == "T1" and g.key != "GCF_100000001.1" else g for g in rows.links]), "dst", "t")
+    moved = Taxonomy.build(rows._replace(links=[g._replace(node="T5") if g.node == "T1" and g.key != "GCF_100000001.1" else g for g in rows.links]), "dst", "t")
     assert src.translate("G", moved, threshold=0.3).id == "G2"
     # excluding T5: S1 keeps its whole vote for the genome that still votes, so four leaves weigh 1/4 each
     # (sharing S1's weight with the excluded genomes would leave T2, T3, T4 at 0.32 each, and T4 would win)
@@ -372,20 +372,20 @@ def test_translate_between_versions_of_one_taxonomy(gtdb) -> None:
 
 def test_accessions_are_accepted_raw_everywhere(ncbi, backend) -> None:
     linked = ncbi.with_links([("RS_GCF_000009999.3", "562"), ("GCA_000008888", "564")])
-    assert linked.genome("GCF_000009999").taxon.id == "562" and linked.genome("gcf_000009999.1").taxon.id == "562"  # the one version stored
-    assert linked.genome("GCA_000009999.1") is None and linked.genome("GCA_000009999.1", gca_gcf=True).taxon.id == "562"
-    assert linked.genome("RS_GCA_000008888.7").taxon.id == "564"
+    assert linked.link("GCF_000009999").taxon.id == "562" and linked.link("gcf_000009999.1").taxon.id == "562"  # the one version stored
+    assert linked.link("GCA_000009999.1") is None and linked.link("GCA_000009999.1", gca_gcf=True).taxon.id == "562"
+    assert linked.link("RS_GCA_000008888.7").taxon.id == "564"
     assert linked.translate("561", linked, threshold=0.4) is not None
 
 
 def test_unversioned_and_versioned_accessions(ncbi_linked, gtdb) -> None:
-    assert ncbi_linked.genome("GCF_000005845.2").taxon.id == "83333"
-    assert ncbi_linked.genome("GCF_000005845").taxon.id == "83333"
-    assert ncbi_linked.genome("GCA_000005845.1") is None and ncbi_linked.genome("GCA_000005845.1", gca_gcf=True).taxon.id == "83333"
-    assert ncbi_linked.genome("RS_GCF_000005845.2") == ncbi_linked.genome("gcf_000005845.2")
-    assert ncbi_linked.genome("GCF_999") is None
-    assert ncbi_linked.genome("GCA_000000005.1").taxon.id == "562"  # its taxid 12 was merged into 562
-    assert ncbi_linked.genome("GCA_000000006") is None  # no taxid
+    assert ncbi_linked.link("GCF_000005845.2").taxon.id == "83333"
+    assert ncbi_linked.link("GCF_000005845").taxon.id == "83333"
+    assert ncbi_linked.link("GCA_000005845.1") is None and ncbi_linked.link("GCA_000005845.1", gca_gcf=True).taxon.id == "83333"
+    assert ncbi_linked.link("RS_GCF_000005845.2") == ncbi_linked.link("gcf_000005845.2")
+    assert ncbi_linked.link("GCF_999") is None
+    assert ncbi_linked.link("GCA_000000005.1").taxon.id == "562"  # its taxid 12 was merged into 562
+    assert ncbi_linked.link("GCA_000000006") is None  # no taxid
 
 
 # -- genome accessions: versions, sources ---------------------------------------
@@ -402,27 +402,27 @@ def gen2(backend):
 
 
 def at(tax, accession, **options):
-    found = tax.genome(accession, **options)
+    found = tax.link(accession, **options)
     return found.taxon.id if found else None
 
 
 def test_versions_of_a_genome_coexist(gen) -> None:
     assert (at(gen, "GCF_000000001.1"), at(gen, "GCF_000000001.2")) == ("B", "C")
     assert at(gen, "rs_gcf_000000001.2") == "C"  # a database prefix and the case do not matter
-    found = gen.genome("GCF_000000001.2")
+    found = gen.link("GCF_000000001.2")
     assert found.key == "GCF_000000001.2" and found.taxon.id == "C"
 
 
 def test_a_missing_version_finds_the_only_one_stored(gen) -> None:
     assert (at(gen, "GCF_000000002"), at(gen, "GCF_000000002.5"), at(gen, "GCF_000000002.1")) == ("B", "B", "B")
-    assert gen.genome("GCF_000000002").key == "GCF_000000002.1"
+    assert gen.link("GCF_000000002").key == "GCF_000000002.1"
 
 
 def test_several_versions_are_ambiguous(gen) -> None:
     for query in ("GCF_000000001", "GCF_000000001.3"):
         assert at(gen, query) is None
-        assert [g.key for g in gen.genomes([query, "GCF_000000002"])[query]] == ["GCF_000000001.1", "GCF_000000001.2"]  # the answer says so
-    assert gen.genomes(["GCF_9"]) == {}  # unknown: nothing
+        assert [g.key for g in gen.links([query, "GCF_000000002"])[query]] == ["GCF_000000001.1", "GCF_000000001.2"]  # the answer says so
+    assert gen.links(["GCF_9"]) == {}  # unknown: nothing
 
 
 def test_gca_and_gcf_are_two_genomes_unless_asked(gen) -> None:
@@ -431,7 +431,7 @@ def test_gca_and_gcf_are_two_genomes_unless_asked(gen) -> None:
     assert at(gen, "GCF_000000004.1", gca_gcf=True) == "B"  # the other source, the same version
     assert at(gen, "GCA_000000003.1", gca_gcf=True) == "B" and at(gen, "GCF_000000003.1", gca_gcf=True) == "C"  # the exact accession wins
     assert at(gen, "GCA_000000003", gca_gcf=True) is None  # but versionless it is both
-    assert [g.key for g in gen.genomes(["GCA_000000003"], gca_gcf=True)["GCA_000000003"]] == ["GCA_000000003.1", "GCF_000000003.1"]
+    assert [g.key for g in gen.links(["GCA_000000003"], gca_gcf=True)["GCA_000000003"]] == ["GCA_000000003.1", "GCF_000000003.1"]
 
 
 def test_translate_joins_genomes_by_the_same_rule(gen, gen2) -> None:
@@ -463,11 +463,11 @@ def tgt(backend):
 
 def test_sources_that_agree_give_one_genome_and_that_disagree_are_ambiguous(multi) -> None:
     assert list(multi.store.link_sources) == ["A", "B"]  # in the order they were built
-    found = multi.genome("GCF_000000001.1")
+    found = multi.link("GCF_000000001.1")
     assert (found.taxon.id, found.source) == ("X", "A")  # they agree: the first is reported
     assert (at(multi, "GCF_000000003.1"), at(multi, "GCF_000000004.1")) == ("X", "Z")  # one source has it
     assert at(multi, "GCF_000000002.1") is None
-    candidates = multi.genomes(["GCF_000000002"])["GCF_000000002"]  # ambiguous, like versions are
+    candidates = multi.links(["GCF_000000002"])["GCF_000000002"]  # ambiguous, like versions are
     assert [(g.key, g.node, g.source) for g in candidates] == [("GCF_000000002.1", "X", "A"), ("GCF_000000002.1", "Y", "B")]
 
 
@@ -476,7 +476,7 @@ def test_sources_by_precedence(multi) -> None:
     assert at(multi, "GCF_000000002.1", sources=["A", "B"]) == "X" and at(multi, "GCF_000000002.1", sources=["B", "A"]) == "Y"  # the first that has it
     assert at(multi, "GCF_000000003.1", sources=["B"]) is None and at(multi, "GCF_000000003.1", sources=["B", "A"]) == "X"
     with pytest.raises(ValueError, match="no link source C"):
-        multi.genome("GCF_000000001.1", sources="C")
+        multi.link("GCF_000000001.1", sources="C")
 
 
 def test_translate_counts_a_genome_of_several_sources_once(multi, tgt) -> None:
@@ -507,7 +507,7 @@ def test_prune_add_remove_return_new_taxonomies(ncbi_linked, gtdb) -> None:
     ncbi = ncbi_linked
     pruned = ncbi.prune(562)
     assert "562" not in pruned and "83333" not in pruned and "561" in pruned
-    assert pruned.genome("GCF_000005845") is None and pruned.genome("GCF_000000002").taxon.id == "564"
+    assert pruned.link("GCF_000005845") is None and pruned.link("GCF_000000002").taxon.id == "564"
     kept = ncbi.prune(562, keep=True)
     assert "562" in kept and kept[562].leaves() == [kept[562]]
     added = ncbi.add("my_strain", parent=562, name="Mine", rank="strain", color="red")
@@ -519,7 +519,7 @@ def test_prune_add_remove_return_new_taxonomies(ncbi_linked, gtdb) -> None:
         ncbi.add("y", parent="nope")
     removed = ncbi.remove(562)
     assert removed[83333].parent.id == "561" and "562" not in removed
-    assert removed.genome("GCA_000000001").taxon.id == "561"  # genomes move up
+    assert removed.link("GCA_000000001").taxon.id == "561"  # genomes move up
     assert "562" in ncbi and ncbi[562].parent.id == "561"
     assert ncbi.stats()["nodes"] == 13 and pruned.stats()["nodes"] == 11
 
@@ -592,13 +592,13 @@ def test_translate_details_are_the_distribution_over_the_target(src, dst) -> Non
 
 
 def test_genomes_carry_their_organism(ncbi_linked) -> None:
-    found = ncbi_linked.genomes(["GCF_000005845.2", "RS_GCA_000000001", "GCF_999", "GCA_000000006.1"])  # the last has no taxid
+    found = ncbi_linked.links(["GCF_000005845.2", "RS_GCA_000000001", "GCF_999", "GCA_000000006.1"])  # the last has no taxid
     assert set(found) == {"GCF_000005845.2", "RS_GCA_000000001"}  # unknown ones are left out
     assert found["GCF_000005845.2"].taxon.id == "83333" and found["GCF_000005845.2"].name == "Escherichia coli str. K-12 substr. MG1655"
-    assert found["RS_GCA_000000001"].taxon.id == "562" and ncbi_linked.genome("GCF_000005845.2").taxon.id == "83333"
-    plain = ncbi_linked.with_links([("GCF_100000999.1", "562")]).genomes(["GCF_100000999"])  # a genome without organism
+    assert found["RS_GCA_000000001"].taxon.id == "562" and ncbi_linked.link("GCF_000005845.2").taxon.id == "83333"
+    plain = ncbi_linked.with_links([("GCF_100000999.1", "562")]).links(["GCF_100000999"])  # a genome without organism
     assert plain["GCF_100000999"].name is None
-    named = ncbi_linked.with_links([("GCF_100000998.1", "562", "Some organism")]).genomes(["GCF_100000998"])
+    named = ncbi_linked.with_links([("GCF_100000998.1", "562", "Some organism")]).links(["GCF_100000998"])
     assert named["GCF_100000998"].name == "Some organism"
 
 
@@ -607,10 +607,10 @@ def test_lineage_string_is_gtdbs_format_and_parses_back(gtdb) -> None:
 
     lines = [line.split("\t") for n in ("bac120", "ar53") for line in (DATA / "gtdb" / f"{n}_taxonomy_r232.tsv").read_text().splitlines()]
     for accession, lineage in lines:
-        assert gtdb.genome(accession).taxon.lineage_string() == lineage  # a missing rank stays empty: s__
-    parsed = omnitax.Taxonomy.from_rows(loaders._lineages([(a, gtdb.genome(a).taxon.lineage_string()) for a, _ in lines], ";", links=True))
+        assert gtdb.link(accession).taxon.lineage_string() == lineage  # a missing rank stays empty: s__
+    parsed = omnitax.Taxonomy.build(loaders._lineages([(a, gtdb.link(a).taxon.lineage_string()) for a, _ in lines], ";", links=True))
     assert sorted(t.id for t in parsed.of_rank("species")) == sorted(t.id for t in gtdb.of_rank("species"))
-    assert all(parsed.genome(a).taxon.id == gtdb.genome(a).taxon.id for a, _ in lines)
+    assert all(parsed.link(a).taxon.id == gtdb.link(a).taxon.id for a, _ in lines)
 
 
 def test_lineage_string_options(ncbi) -> None:
@@ -878,8 +878,8 @@ def test_abstention_details_and_options(absrc, abdst) -> None:
 def test_defaults_come_from_the_table_by_conversion(absrc, abdst, gtdb, ncbi_linked, monkeypatch) -> None:
     from omnitax import core
 
-    assert gtdb.defaults_for(ncbi_linked) == core.Defaults(0.9, 0.2, measured=True)  # measured: benchmarks/translate_weights.py
-    assert ncbi_linked.defaults_for(gtdb) == core.FALLBACK and not core.FALLBACK.measured and absrc.defaults_for(abdst) == core.FALLBACK
+    assert gtdb.defaults_for(ncbi_linked) == core.Defaults(0.9, 0.2)  # measured: benchmarks/translate_weights.py
+    assert ncbi_linked.defaults_for(gtdb) == core.FALLBACK and absrc.defaults_for(abdst) == core.FALLBACK
     kw = {"ranks": GTDB_RANKS}
     assert absrc.translate("Sg1", abdst, **kw).id == "AG"
     monkeypatch.setitem(core.DEFAULTS, ("absrc", "abdst"), core.Defaults(0.5, False))  # an entry for this pair: threshold 0.5, no abstention
@@ -936,7 +936,7 @@ def test_translate_through_the_ids_of_a_taxonomy_both_ways(ott, ncbi_cur) -> Non
     assert ott.translate("O2", ncbi_cur, via="ncbi").id == "561" and ott.translate("O2", ncbi_cur, via=["ncbi"], weight="genome").id == "561"
     with pytest.raises(ValueError, match="share no links of kind genome"):
         ott.translate("O2", ncbi_cur, via="genome")
-    assert ott.defaults_for(ncbi_cur) == ncbi_cur.defaults_for(ott) and not ott.defaults_for(ncbi_cur).measured
+    assert ott.defaults_for(ncbi_cur) == ncbi_cur.defaults_for(ott)
 
 
 def test_translate_through_sequence_accessions_with_and_without_regions(backend) -> None:
@@ -947,3 +947,31 @@ def test_translate_through_sequence_accessions_with_and_without_regions(backend)
     assert slv.translate("S3", slvn).id == "N6"  # CP001251 (no region) finds CP001251.5.1000, AB000001.1.500 finds AB000001
     assert slvn.translate("N2", slv).id == "S2" and slvn.translate("N6", slv).id == "S3" and slv.translate("S1", slvn).id == "N1"
     assert slv.translate("S2", slvn, via="seq").id == "N2" and slv.link_kinds == ("seq", "slv")
+
+
+# -- review round: gaps ---------------------------------------------------------------
+
+
+def test_no_classes_is_no_filter_on_every_store(backend) -> None:
+    ncbi = backend("ncbi:current")
+    assert [t.id for t in ncbi.search("escherichia", classes=[])] == [t.id for t in ncbi.search("escherichia")] and ncbi.search("escherichia")  # a server used to refuse it
+
+
+def test_the_own_kind_of_a_taxonomy_has_no_sources_and_no_gca_gcf(backend) -> None:
+    ncbi = backend("ncbi:current")
+    assert ncbi.links(["12"], "ncbi")["12"].taxon.id == "562"
+    with pytest.raises(ValueError, match="own kind"):
+        ncbi.links(["12"], "ncbi", sources="x")
+    with pytest.raises(ValueError, match="own kind"):
+        ncbi.link("12", "ncbi", gca_gcf=True)
+
+
+def test_a_threshold_of_one_with_abstention_is_not_the_strict_lca() -> None:
+    from omnitax.consensus import decide
+    from omnitax.store import Rec
+
+    root, a, x = Rec("r", None, "no rank", "r"), Rec("a", "r", "genus", "a"), Rec("x", "a", "species", "x")
+    votes = [([root, a, x], 1.0), ([root, a], 1.0)]  # one vote on the species, one that only says its genus
+    assert decide(votes, 1.0, None) == "a"  # the strict LCA
+    assert decide(votes, 1.0, None, min_informative=0.0) == "x"  # the genus vote abstains below its node: nobody contradicts the species
+    assert decide(votes, 1.0, None, min_informative=0.9) == "a"  # but only 0.5 of the weight is informative at x: the guard stops it

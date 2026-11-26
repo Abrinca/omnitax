@@ -12,14 +12,10 @@ from .paths import default_socket_path
 from .sqlite import SqliteStore, list_taxonomies
 
 
-def _wrap(store: Any) -> Taxonomy:
-    return Taxonomy(store, store.kind, store.version or None, store.provenance)
-
-
 def open(path: str | os.PathLike[str], taxonomy: str | None = None) -> Taxonomy:
     """A taxonomy of a SQLite file: ``"ncbi"`` (its newest version), ``"gtdb:232"``, or no name
     when the file holds just one.  See :meth:`Taxonomy.save` and ``omnitax build``."""
-    return _wrap(SqliteStore(path, taxonomy))
+    return Taxonomy(SqliteStore(path, taxonomy))
 
 
 def taxonomies(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
@@ -70,7 +66,7 @@ def connect(
 
     client = client_for(kind, where, timeout=timeout, retries=retries, headers=headers, prefix=prefix)
     try:
-        return _wrap(RemoteStore(client, taxonomy))
+        return Taxonomy(RemoteStore(client, taxonomy))
     except BaseException:
         client.close()
         raise

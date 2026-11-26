@@ -24,8 +24,8 @@ from pathlib import Path
 
 # omnitax imports live here only; phase B may re-export them from the top level.
 from omnitax.core import GTDB_RANKS
+from omnitax.links import genome_key
 from omnitax.loaders import gtdb_links, load
-from omnitax.store import genome_key
 
 THRESHOLDS = (0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99, 1.0)  # 0.95, 0.99 beyond the requested grid: fill the gap before strict LCA
 TOPS = (0.8, 0.9, 0.95, 0.99)

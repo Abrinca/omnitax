@@ -1,0 +1,95 @@
+"""The layout of a taxonomy file: its DDL, which :mod:`omnitax.dbwrite` runs and :mod:`omnitax.sqlite` reads, and the layout number derived from it."""
+
+from __future__ import annotations
+
+import zlib
+
+_DEFER = "DEFERRABLE INITIALLY DEFERRED"  # foreign keys are checked at the commit: the tables refer to each other (a node to its name, a name to its node)
+
+TABLES = f"""
+CREATE TABLE IF NOT EXISTS taxonomy (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, version TEXT NOT NULL,
+    provenance TEXT NOT NULL DEFAULT '{{}}',                    -- JSON: the omnitax that wrote it and the files its tree came from
+    built TEXT NOT NULL, fuzzy INTEGER NOT NULL,
+    nodes INTEGER, names INTEGER, aliases INTEGER, links INTEGER, meta TEXT NOT NULL DEFAULT '{{}}',
+    ranks TEXT NOT NULL DEFAULT '{{}}',                         -- a cache: JSON {{rank: nodes}}, what the node table says
+    name_from INTEGER, name_to INTEGER, UNIQUE (kind, version));
+CREATE TABLE IF NOT EXISTS attrs (
+    taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, id INTEGER NOT NULL, json TEXT NOT NULL,
+    PRIMARY KEY (taxonomy, id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS node (
+    taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, id TEXT NOT NULL, parent TEXT, rank TEXT NOT NULL,
+    name INTEGER REFERENCES name (id) {_DEFER},                    -- the node's own name, a row of name (NULL: none)
+    attrs INTEGER,
+    lft INTEGER, rgt INTEGER,                                   -- nested intervals: the subtree of a node is the nodes with lft between its lft and rgt
+    PRIMARY KEY (taxonomy, id),
+    FOREIGN KEY (taxonomy, parent) REFERENCES node (taxonomy, id) {_DEFER},
+    FOREIGN KEY (taxonomy, attrs) REFERENCES attrs (taxonomy, id) {_DEFER}) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS name_class (                         -- the classes of the names of a taxonomy: name, synonym, authority, ...
+    id INTEGER PRIMARY KEY, taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, name TEXT NOT NULL,
+    count INTEGER NOT NULL, UNIQUE (taxonomy, name));
+CREATE TABLE IF NOT EXISTS name (                               -- the ids of a taxonomy's names are in the order of name_pref(): the best first
+    id INTEGER PRIMARY KEY, taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, node TEXT NOT NULL,
+    name TEXT NOT NULL, class INTEGER NOT NULL REFERENCES name_class (id) {_DEFER},
+    lc TEXT NOT NULL,                                           -- the name as normalize() makes it
+    rank TEXT NOT NULL,                                         -- the rank of the node: denormalised, for filtering names by rank
+    FOREIGN KEY (taxonomy, node) REFERENCES node (taxonomy, id) {_DEFER});
+CREATE TABLE IF NOT EXISTS alias (
+    taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, old TEXT NOT NULL, new TEXT,
+    PRIMARY KEY (taxonomy, old)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS link_source (                        -- where links come from: ncbi-assemblies, gtdb:232, taxonomy
+    id INTEGER PRIMARY KEY, taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, label TEXT NOT NULL,
+    kind TEXT NOT NULL,                                         -- what its keys are (genome, seq, ncbi, ...): one for all the links of a source
+    links INTEGER NOT NULL DEFAULT 0, provenance TEXT NOT NULL DEFAULT '{{}}',  -- JSON: the files the links came from
+    UNIQUE (taxonomy, label));
+CREATE TABLE IF NOT EXISTS link (                               -- a key attached to a node
+    taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, key TEXT NOT NULL,
+    source INTEGER NOT NULL REFERENCES link_source (id) {_DEFER},
+    base TEXT NOT NULL,                                         -- the key without its version or region: what lookups ask for (store.split_key)
+    node TEXT NOT NULL, name TEXT,
+    attrs INTEGER,                                              -- attrs.id: what else is known of the link (NULL: nothing), shared with the nodes
+    seq INTEGER NOT NULL,                                       -- the order the links came in: Store.rows() gives them back so (TaxonKit's ids depend on it)
+    PRIMARY KEY (taxonomy, key, source),
+    FOREIGN KEY (taxonomy, node) REFERENCES node (taxonomy, id) {_DEFER},
+    FOREIGN KEY (taxonomy, attrs) REFERENCES attrs (taxonomy, id) {_DEFER}) WITHOUT ROWID;
+"""
+
+#: The secondary indexes by table: a new file gets them after its rows are in (building an index is cheaper than keeping it up to date while inserting).
+INDEXES = {
+    "node": """
+CREATE INDEX IF NOT EXISTS node_by_parent ON node (taxonomy, parent);
+CREATE INDEX IF NOT EXISTS node_by_lft ON node (taxonomy, lft);
+""",
+    "name": """
+CREATE INDEX IF NOT EXISTS name_by_lc ON name (taxonomy, lc);
+CREATE INDEX IF NOT EXISTS name_by_rank ON name (taxonomy, rank);
+CREATE INDEX IF NOT EXISTS name_by_class ON name (taxonomy, class);
+CREATE INDEX IF NOT EXISTS name_by_node ON name (taxonomy, node);
+""",
+    "link": """
+CREATE INDEX IF NOT EXISTS link_by_node ON link (taxonomy, node);
+CREATE INDEX IF NOT EXISTS link_by_base ON link (taxonomy, base);
+""",
+}
+
+
+WORD_INDEX = """
+CREATE VIRTUAL TABLE ft{t} USING fts5(lc, content='', detail='none', tokenize='unicode61 remove_diacritics 2');
+INSERT INTO ft{t}(rowid, lc) SELECT id, lc FROM name
+    WHERE taxonomy = {t} AND class NOT IN (SELECT id FROM name_class WHERE taxonomy = {t} AND name IN ({skip}))
+"""  # ``ft``: the words of every name but the authorities, with the id of the name (which is its rank) as rowid
+
+TRIGRAM_INDEX = """
+CREATE VIRTUAL TABLE fv{t} USING fts5vocab(ft{t}, 'row');
+CREATE TABLE fw{t} (id INTEGER PRIMARY KEY, w TEXT NOT NULL);
+INSERT INTO fw{t}(w) SELECT term FROM fv{t} WHERE length(term) >= 3 AND term GLOB '*[^0-9]*';
+CREATE VIRTUAL TABLE fg{t} USING fts5(w, content='', tokenize='trigram');
+INSERT INTO fg{t}(rowid, w) SELECT id, w FROM fw{t};
+CREATE INDEX fw{t}_by_w ON fw{t}(w);
+DROP TABLE fv{t}
+"""  # ``fw`` (the vocabulary of ``ft``) and ``fg`` (its trigrams), for fuzzy and substring search
+
+SCHEMA = TABLES + "".join(INDEXES.values())
+#: ``PRAGMA user_version`` of the layout: derived from the DDL above, so any change of the layout makes the files of the old one be refused
+#: at open (``LayoutError``) instead of failing in the middle of a query.
+LAYOUT = zlib.crc32((SCHEMA + WORD_INDEX + TRIGRAM_INDEX).encode()) & 0x7FFFFFFF

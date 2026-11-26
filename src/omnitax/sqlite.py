@@ -21,12 +21,12 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from .store import EMPTY, MAX_ALIAS_HOPS, MAX_DEPTH, Hit, Link, LinkSource, Rec, Rows, abbreviated, normalize, query_text
-
-#: ``PRAGMA user_version`` of the layout; other files are refused.
-SCHEMA_VERSION = 7
+from .names import abbreviated, normalize, query_text
+from .schema import LAYOUT
+from .store import EMPTY, MAX_ALIAS_HOPS, MAX_DEPTH, Hit, Link, LinkSource, Rec, Rows
 
 CHUNK = 500  # ids per IN (...)
+CACHED_NODES = 100_000  # records a store keeps for the next lineage that passes through them (the file is read-only; a replaced one makes a new store)
 CAP_STARTS = 3000  # names that start with a text up to which they are all sorted (more: read in order of rank)
 SMALL = 20_000  # nodes of a rank, or names of some classes, up to which searches within them read all of them
 END = "\U0010ffff"  # sorts after every character
@@ -46,7 +46,7 @@ class LayoutError(ValueError):
     """A file that is not an omnitax file of this version: ``path``, the ``layout`` found (``None``: not an omnitax file at all)
     and the layout ``expected``."""
 
-    def __init__(self, path: str | os.PathLike[str], layout: int | None, expected: int = SCHEMA_VERSION) -> None:
+    def __init__(self, path: str | os.PathLike[str], layout: int | None, expected: int = LAYOUT) -> None:
         layout = layout or None  # 0 is no layout: SQLite's default for any file that is not ours
         super().__init__(f"{path} is not an omnitax file of this version (layout {layout}, expected {expected})")
         self.path, self.layout, self.expected = Path(path), layout, expected
@@ -74,11 +74,17 @@ def connect(path: str | os.PathLike[str]) -> sqlite3.Connection:
         db.execute("SELECT 1 FROM taxonomy LIMIT 1")
     except sqlite3.Error:
         version = None
-    if version != SCHEMA_VERSION:
+    if version != LAYOUT:
         db.close()
         raise LayoutError(path, version)
     connections[path] = (identity, db)
     return db
+
+
+def disconnect(path: str | os.PathLike[str]) -> None:
+    """Close this thread's connection to ``path``, if it has one."""
+    if entry := _local.__dict__.setdefault("connections", {}).pop(Path(path), None):
+        entry[1].close()
 
 
 _COLUMNS = ("id", "kind", "version", "provenance", "built", "fuzzy", "nodes", "names", "aliases", "links", "ranks", "name_from", "name_to")
@@ -119,7 +125,7 @@ def pick(entries: Sequence[Mapping], label: str | None, where: str = "here") -> 
     return max(found, key=lambda e: (_version_key(e["version"]), e["id"]))  # ties: the one added last
 
 
-def _via(tid: int) -> str:
+def _word_hits(tid: int) -> str:
     """:data:`_HIT` starting from the word index, which yields the names in order of rank: ``CROSS JOIN`` keeps SQLite from
     starting at the names instead and matching the index once for each."""
     return _HIT.replace("name m", f"ft{tid} f CROSS JOIN name m ON m.id = f.rowid", 1).replace("JOIN node", "CROSS JOIN node")
@@ -138,6 +144,7 @@ class SqliteStore:
         self._source_ids = {label: i for i, label in self._source_label.items()}
         self._class_id = {name: i for i, name in db.execute("SELECT id, name FROM name_class WHERE taxonomy = ?", (self.id,))}
         self._class_name = {i: name for name, i in self._class_id.items()}
+        self._recs: dict[str, Rec] = {}
         self._name_ids = (entry["name_from"], entry["name_to"])  # the names of this taxonomy are these ids, in order of rank
 
     @property
@@ -146,8 +153,20 @@ class SqliteStore:
 
     def close(self) -> None:
         """Close the calling thread's connection (other threads keep theirs)."""
-        if entry := _local.__dict__.setdefault("connections", {}).pop(self.path, None):
-            entry[1].close()
+        disconnect(self.path)
+
+    def copy_to(self, path: str | os.PathLike[str]) -> None:
+        """The file of a taxonomy that is alone in it, copied to a new ``path`` page by page (``VACUUM INTO``), aside and then renamed."""
+        target = Path(path)
+        part = target.with_name(target.name + ".part")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part.unlink(missing_ok=True)
+        db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)
+        try:
+            db.execute("VACUUM INTO ?", (str(part),))
+        finally:
+            db.close()
+        os.replace(part, target)
 
     @cached_property
     def _attrs(self) -> dict[int, Any]:
@@ -177,7 +196,16 @@ class SqliteStore:
     _NODE = "SELECT n.id, n.parent, n.rank, o.name, n.attrs FROM node n LEFT JOIN name o ON o.id = n.name"
 
     def _fetch(self, ids: Iterable[str]) -> dict[str, Rec]:
-        return {row[0]: self._rec(row) for row in self._in(f"{self._NODE} WHERE n.taxonomy = ? AND n.id IN ({{marks}})", ids)}
+        """The records of ``ids`` (current ids): those fetched before come from the cache, which keeps the upper levels that every lineage passes through."""
+        wanted = set(ids)
+        found = {i: self._recs[i] for i in wanted if i in self._recs}
+        if wanted - found.keys():
+            fetched = {row[0]: self._rec(row) for row in self._in(f"{self._NODE} WHERE n.taxonomy = ? AND n.id IN ({{marks}})", wanted - found.keys())}
+            if len(self._recs) > CACHED_NODES:
+                self._recs.clear()
+            self._recs.update(fetched)
+            found |= fetched
+        return found
 
     def nodes(self, ids: Sequence[str]) -> dict[str, Rec]:
         found: dict[str, Rec] = {}
@@ -307,9 +335,9 @@ class SqliteStore:
             if not query.endswith(" "):  # the text as whole words first: "homo sapiens" before "homola"
                 take(*self._starts(query + " ", scope, rank))
             take(*self._starts(query, scope, rank))
-            take(*self._after(query, "instr(m.lc, ?) > 0", [" " + query], scope))
+            take(*self._through_words(query, "instr(m.lc, ?) > 0", [" " + query], scope))
             if initial := abbreviated(query):  # "e. coli": the second word starts "coli", the first with "e"
-                take(*self._after(initial[1], "substr(m.lc, 1, 1) = ? AND instr(m.lc, ?) = instr(m.lc, ' ')", [initial[0], " " + initial[1]], scope))
+                take(*self._through_words(initial[1], "substr(m.lc, 1, 1) = ? AND instr(m.lc, ?) = instr(m.lc, ' ')", [initial[0], " " + initial[1]], scope))
         if match == "substring" and len(found) < limit:
             take(*self._substring(query, scope, limit))
         if match == "fuzzy" and len(found) < limit:
@@ -345,7 +373,7 @@ class SqliteStore:
         select = _SELECT.replace("m.class", f"m.class, m.id AS nid, CASE {case} END AS kind", 1)
         return f"SELECT * FROM ({select} FROM {source} {_OWN} WHERE n.taxonomy = ? AND m.taxonomy = ? AND {driver}) WHERE kind IS NOT NULL ORDER BY kind, nid", *params, self.id, self.id, *driver_params
 
-    def _via(self, text: str, condition: str, params: list, scope: tuple[str, list]) -> tuple:
+    def _through_words(self, text: str, condition: str, params: list, scope: tuple[str, list]) -> tuple:
         """``(sql, params)``: the names that have all the words of ``text`` (the last only started, when ``text`` does not end
         in a space or punctuation) and meet ``condition``, in the order of rank, through the word index.  It yields them in
         order and the caller stops at the ``limit``: nothing is sorted.  """
@@ -359,11 +387,7 @@ class SqliteStore:
                 terms[-1] += "*"
             else:
                 terms.pop()
-        return f"{_via(t)} WHERE ft{t} MATCH ? AND m.taxonomy = ? AND {condition} {scope[0]} ORDER BY f.rowid", " AND ".join(terms), t, *params, *scope[1]
-
-    def _after(self, text: str, condition: str, params: list, scope: tuple[str, list]) -> tuple:
-        """Names with a word after the first that starts ``text``, and meet ``condition``."""
-        return self._via(text, condition, params, scope)
+        return f"{_word_hits(t)} WHERE ft{t} MATCH ? AND m.taxonomy = ? AND {condition} {scope[0]} ORDER BY f.rowid", " AND ".join(terms), t, *params, *scope[1]
 
     def _starts(self, query: str, scope: tuple[str, list], rank: str | None) -> tuple:
         """The names that start with ``query`` in the order of rank.  A few (fewer than ``CAP_STARTS``) are sorted.
@@ -376,7 +400,7 @@ class SqliteStore:
         if count < CAP_STARTS:
             return f"{_HIT.replace('name m', 'name m INDEXED BY name_by_lc', 1)} WHERE m.taxonomy = ? AND {span} {scope[0]} ORDER BY m.id", self.id, query, query + END, *scope[1]
         if max(map(len, re.findall(r"[^\W_]+", query)), default=0) >= 3:
-            return self._via(query, span, [query, query + END], scope)
+            return self._through_words(query, span, [query, query + END], scope)
         order, bounds = ("INDEXED BY name_by_rank", ()) if rank else ("NOT INDEXED", self._name_ids)
         return f"{_HIT.replace('name m', f'name m {order}', 1).replace('JOIN node', 'CROSS JOIN node')} WHERE m.taxonomy = ? AND {span} {scope[0]} {'' if rank else 'AND m.id BETWEEN ? AND ?'} ORDER BY m.id", self.id, query, query + END, *scope[1], *bounds
 
@@ -392,7 +416,7 @@ class SqliteStore:
         found = [w for (w,) in self._db.execute(f"SELECT w FROM fw{t} WHERE id IN (SELECT rowid FROM fg{t} WHERE fg{t} MATCH ? LIMIT {SUBSTRING_WORDS})", (_phrases([max(words, key=len)]),))]
         if not found:
             return (None,)
-        return f"{_via(t)} WHERE ft{t} MATCH ? AND m.taxonomy = ? AND instr(m.lc, ?) > 0 {scope[0]} ORDER BY f.rowid", _phrases(found), t, query, *scope[1]
+        return f"{_word_hits(t)} WHERE ft{t} MATCH ? AND m.taxonomy = ? AND instr(m.lc, ?) > 0 {scope[0]} ORDER BY f.rowid", _phrases(found), t, query, *scope[1]
 
     def _similar_words(self, word: str) -> list[str]:
         """The vocabulary words closest to ``word`` (itself first when it exists).  Candidates are

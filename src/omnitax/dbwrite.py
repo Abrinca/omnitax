@@ -13,75 +13,78 @@ import logging
 import os
 import sqlite3
 import time
-from collections.abc import Mapping
+from array import array
+from collections.abc import Iterable, Mapping
 from itertools import batched, count
 from pathlib import Path
 
 from . import __version__
-from .sqlite import SCHEMA_VERSION, LayoutError, list_taxonomies
-from .store import GTDB_RANKS, MAX_ALIAS_HOPS, NONSTANDARD, NOT_INDEXED, Link, Rows, link_key, name_pref, name_pref_of, normalize, number_tree, split_key
+from .links import checked_links, split_key
+from .names import normalize
+from .schema import INDEXES, LAYOUT, TABLES, TRIGRAM_INDEX, WORD_INDEX
+from .sqlite import LayoutError, list_taxonomies
+from .store import GTDB_RANKS, MAX_ALIAS_HOPS, Link, Rows
 
 log = logging.getLogger("omnitax")  # the library adds no handler; the command line does
 
-_DEFER = "DEFERRABLE INITIALLY DEFERRED"  # foreign keys are checked at the commit: the tables refer to each other (a node to its name, a name to its node)
+#: Name classes the word index leaves out (NCBI's authorities: "Name Author, 1870"), so only exact searches
+#: and searches that ask for them by ``classes`` find them.
+NOT_INDEXED = ("authority",)
 
-SCHEMA = f"""
-CREATE TABLE IF NOT EXISTS taxonomy (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, version TEXT NOT NULL,
-    provenance TEXT NOT NULL DEFAULT '{{}}',                    -- JSON: the omnitax that wrote it and the files its tree came from
-    built TEXT NOT NULL, fuzzy INTEGER NOT NULL,
-    nodes INTEGER, names INTEGER, aliases INTEGER, links INTEGER, meta TEXT NOT NULL DEFAULT '{{}}',
-    ranks TEXT NOT NULL DEFAULT '{{}}',                         -- a cache: JSON {{rank: nodes}}, what the node table says
-    name_from INTEGER, name_to INTEGER, UNIQUE (kind, version));
-CREATE TABLE IF NOT EXISTS attrs (
-    taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, id INTEGER NOT NULL, json TEXT NOT NULL,
-    PRIMARY KEY (taxonomy, id)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS node (
-    taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, id TEXT NOT NULL, parent TEXT, rank TEXT NOT NULL,
-    name INTEGER REFERENCES name (id) {_DEFER},                    -- the node's own name, a row of name (NULL: none)
-    attrs INTEGER,
-    lft INTEGER, rgt INTEGER,                                   -- nested intervals: the subtree of a node is the nodes with lft between its lft and rgt
-    PRIMARY KEY (taxonomy, id),
-    FOREIGN KEY (taxonomy, parent) REFERENCES node (taxonomy, id) {_DEFER},
-    FOREIGN KEY (taxonomy, attrs) REFERENCES attrs (taxonomy, id) {_DEFER}) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS name_class (                         -- the classes of the names of a taxonomy: name, synonym, authority, ...
-    id INTEGER PRIMARY KEY, taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, name TEXT NOT NULL,
-    count INTEGER NOT NULL, UNIQUE (taxonomy, name));
-CREATE TABLE IF NOT EXISTS name (                               -- the ids of a taxonomy's names are in the order of name_pref(): the best first
-    id INTEGER PRIMARY KEY, taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, node TEXT NOT NULL,
-    name TEXT NOT NULL, class INTEGER NOT NULL REFERENCES name_class (id) {_DEFER},
-    lc TEXT NOT NULL,                                           -- the name as normalize() makes it
-    rank TEXT NOT NULL,                                         -- the rank of the node: denormalised, for filtering names by rank
-    FOREIGN KEY (taxonomy, node) REFERENCES node (taxonomy, id) {_DEFER});
-CREATE TABLE IF NOT EXISTS alias (
-    taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, old TEXT NOT NULL, new TEXT,
-    PRIMARY KEY (taxonomy, old)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS link_source (                        -- where links come from: ncbi-assemblies, gtdb:232, taxonomy
-    id INTEGER PRIMARY KEY, taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, label TEXT NOT NULL,
-    kind TEXT NOT NULL,                                         -- what its keys are (genome, seq, ncbi, ...): one for all the links of a source
-    links INTEGER NOT NULL DEFAULT 0, provenance TEXT NOT NULL DEFAULT '{{}}',  -- JSON: the files the links came from
-    UNIQUE (taxonomy, label));
-CREATE TABLE IF NOT EXISTS link (                               -- a key attached to a node
-    taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, key TEXT NOT NULL,
-    source INTEGER NOT NULL REFERENCES link_source (id) {_DEFER},
-    base TEXT NOT NULL,                                         -- the key without its version or region: what lookups ask for (store.split_key)
-    node TEXT NOT NULL, name TEXT,
-    attrs INTEGER,                                              -- attrs.id: what else is known of the link (NULL: nothing), shared with the nodes
-    seq INTEGER NOT NULL,                                       -- the order the links came in: Store.rows() gives them back so (TaxonKit's ids depend on it)
-    PRIMARY KEY (taxonomy, key, source),
-    FOREIGN KEY (taxonomy, node) REFERENCES node (taxonomy, id) {_DEFER},
-    FOREIGN KEY (taxonomy, attrs) REFERENCES attrs (taxonomy, id) {_DEFER}) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS node_by_parent ON node (taxonomy, parent);
-CREATE INDEX IF NOT EXISTS node_by_lft ON node (taxonomy, lft);
-CREATE INDEX IF NOT EXISTS name_by_lc ON name (taxonomy, lc);
-CREATE INDEX IF NOT EXISTS name_by_rank ON name (taxonomy, rank);
-CREATE INDEX IF NOT EXISTS name_by_class ON name (taxonomy, class);
-CREATE INDEX IF NOT EXISTS name_by_node ON name (taxonomy, node);
-CREATE INDEX IF NOT EXISTS link_by_node ON link (taxonomy, node);
-CREATE INDEX IF NOT EXISTS link_by_base ON link (taxonomy, base);
-"""
+#: How good a name class is (smaller: better; the node's own name is ``name``; any other class is 1).
+#: Authorities ("Name Author, 1870") only match exactly: they are noise for autocomplete.
+CLASS_RANK = {"name": 0, "includes": 2, "in-part": 2, "type material": 2, "authority": 3}
+NONSTANDARD = 1024  # the weight of a rank that is not standard in name_pref: above any length
 
-# store.node_key in SQL: ids of digits (up to 18) by number, then the others as text
+
+def name_pref(lc: str, name_class: str, rank: str) -> int:
+    """How good a name is, whatever the query (smaller is better): the class (:data:`CLASS_RANK`: a node's own
+    name, then synonyms and common names, then ``includes`` and the like), then whether the node has a standard
+    rank, then the length.  A file keeps the names of a taxonomy sorted by this, then ``lc``, the node id and the order the names came in."""
+    return name_pref_of(lc, name_class) + (rank not in GTDB_RANKS) * NONSTANDARD
+
+
+def name_pref_of(lc: str, name_class: str) -> int:
+    """:func:`name_pref` without the rank (the part a database can add itself: ``NONSTANDARD`` for a rank that is not standard)."""
+    return CLASS_RANK.get(name_class, 1) * 2 * NONSTANDARD + min(len(lc), NONSTANDARD - 1)
+
+
+def number_tree(pairs: Iterable[tuple[str, str | None]]) -> tuple[list[str], array]:
+    """Nested intervals for a forest given as ``(id, parent)`` in the order of ``id``: the ids in pre-order
+    (children in the order of ``id``), and for each the size of its subtree.  A node's ``left`` is its position
+    (1 for the first) and its ``right`` is ``left + size - 1``, so a node is in the subtree of another exactly
+    when its ``left`` is between theirs.  A parent that is no node makes a root; nodes that no root reaches (a cycle) are left out."""
+    ids: list[str] = []
+    parents: list[str | None] = []
+    for id, parent in pairs:
+        ids.append(id)
+        parents.append(parent)
+    index = {id: i for i, id in enumerate(ids)}
+    n = len(ids)
+    up = array("i", (index.get(p, -1) if p is not None else -1 for p in parents))
+    first = array("i", bytes(4 * (n + 2)))  # children of i: kids[first[i]:first[i + 1]], by CSR
+    for parent in up:
+        first[parent + 2] += 1  # parent -1 (roots) counts in slot 1
+    for i in range(1, n + 2):
+        first[i] += first[i - 1]
+    kids, fill = array("i", bytes(4 * n)), array("i", first)
+    for child, parent in enumerate(up):
+        kids[fill[parent + 1]] = child
+        fill[parent + 1] += 1
+    order = array("i")
+    stack = list(reversed(kids[first[0] : first[1]]))  # the roots
+    while stack:
+        node = stack.pop()
+        order.append(node)
+        stack.extend(reversed(kids[first[node + 1] : first[node + 2]]))
+    size = array("i", [1]) * n
+    for node in reversed(order):
+        if up[node] >= 0:
+            size[up[node]] += size[node]
+    return [ids[i] for i in order], array("i", (size[i] for i in order))
+
+
+# the order of node ids that tie: ids of digits (up to 18) by number (``9`` before ``10``), then the others as text
 _DIGITS = "(s.node != '' AND s.node NOT GLOB '*[^0-9]*' AND length(s.node) <= 18)"
 _NODE_ORDER = f"NOT {_DIGITS}, CASE WHEN {_DIGITS} THEN CAST(s.node AS INTEGER) END, s.node"
 _STANDARD = ",".join(f"'{r}'" for r in GTDB_RANKS)
@@ -96,34 +99,11 @@ def _run(db: sqlite3.Connection, script: str) -> None:
 
 
 def _word_index(db: sqlite3.Connection, tid: int) -> None:
-    """``ft``: the words of every name but the authorities, with the id of the name (which is its rank) as rowid."""
-    skip = ",".join(f"'{c}'" for c in NOT_INDEXED)
-    _run(
-        db,
-        f"""
-        CREATE VIRTUAL TABLE ft{tid} USING fts5(lc, content='', detail='none',
-            tokenize='unicode61 remove_diacritics 2');
-        INSERT INTO ft{tid}(rowid, lc) SELECT id, lc FROM name
-            WHERE taxonomy = {tid} AND class NOT IN (SELECT id FROM name_class WHERE taxonomy = {tid} AND name IN ({skip}));
-        """,
-    )
+    _run(db, WORD_INDEX.format(t=tid, skip=",".join(f"'{c}'" for c in NOT_INDEXED)))
 
 
 def _trigram_index(db: sqlite3.Connection, tid: int) -> None:
-    """``fw`` (the vocabulary of ``ft``) and ``fg`` (its trigrams), for fuzzy and substring search."""
-    _run(
-        db,
-        f"""
-        CREATE VIRTUAL TABLE fv{tid} USING fts5vocab(ft{tid}, 'row');
-        CREATE TABLE fw{tid} (id INTEGER PRIMARY KEY, w TEXT NOT NULL);
-        INSERT INTO fw{tid}(w) SELECT term FROM fv{tid}
-            WHERE length(term) >= 3 AND term GLOB '*[^0-9]*';
-        CREATE VIRTUAL TABLE fg{tid} USING fts5(w, content='', tokenize='trigram');
-        INSERT INTO fg{tid}(rowid, w) SELECT id, w FROM fw{tid};
-        CREATE INDEX fw{tid}_by_w ON fw{tid}(w);
-        DROP TABLE fv{tid};
-        """,
-    )
+    _run(db, TRIGRAM_INDEX.format(t=tid))
 
 
 def _number_nodes(db: sqlite3.Connection, tid: int) -> None:
@@ -190,6 +170,7 @@ def _sort_names(db: sqlite3.Connection, tid: int) -> None:
         (tid,),
     )
     db.execute("DELETE FROM name_stage WHERE taxonomy = ?", (tid,))
+    _run(db, INDEXES["name"])  # a new file gets its indexes now that the names are in, the update below needs one
     db.execute(
         "UPDATE node SET name = (SELECT m.id FROM name m JOIN name_class c ON c.id = m.class AND c.name = 'name' WHERE m.taxonomy = node.taxonomy AND m.node = node.id) WHERE taxonomy = ?",
         (tid,),
@@ -200,20 +181,16 @@ def _sort_names(db: sqlite3.Connection, tid: int) -> None:
 def _insert_links(db: sqlite3.Connection, tid: int, rows: Rows, attrs: _Attrs) -> dict[str, int]:
     """Links in, each source a row of ``link_source`` as it first appears; returns the ids by label, in that order."""
     ids: dict[str, int] = {}
-    kinds: dict[str, str] = {}
 
     def source(link: Link) -> int:
-        if kinds.setdefault(link.source, link.kind) != link.kind:
-            raise ValueError(f"the source {link.source} has links of two kinds: {kinds[link.source]} and {link.kind}")
         if link.source not in ids:
             ids[link.source] = db.execute("INSERT INTO link_source (taxonomy, label, kind) VALUES (?, ?, ?)", (tid, link.source, link.kind)).lastrowid
         return ids[link.source]
 
     seq = count()
-    for batch in batched(rows.links, BATCH):
-        links = [(lambda link: link._replace(key=link_key(link.kind, link.key)))(Link(*row)) for row in batch]
+    for batch in batched(checked_links(rows.links), BATCH):
         try:
-            db.executemany("INSERT INTO link VALUES (?,?,?,?,?,?,?,?)", [(tid, g.key, source(g), split_key(g.kind, g.key)[0], g.node, g.name or None, attrs.of_link(g.attrs), next(seq)) for g in links])
+            db.executemany("INSERT INTO link VALUES (?,?,?,?,?,?,?,?)", [(tid, g.key, source(g), split_key(g.kind, g.key)[0], g.node, g.name or None, attrs.of_link(g.attrs), next(seq)) for g in batch])
         except sqlite3.IntegrityError as error:
             raise ValueError("a source lists a key twice (every key may appear once per source)") from error
     for _ in range(MAX_ALIAS_HOPS):  # merged ids move to their replacement, a hop at a time (they may chain)
@@ -275,14 +252,14 @@ def write_taxonomy(
             db.execute("PRAGMA synchronous = OFF")
         db.execute("PRAGMA cache_size = -400000")
         found = db.execute("PRAGMA user_version").fetchone()[0]
-        if db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] and found != SCHEMA_VERSION:
+        if db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] and found != LAYOUT:
             raise LayoutError(path, found)
         if os.environ.get("OMNITAX_FOREIGN_KEYS"):  # the tests enforce the declared foreign keys; a build has no need to pay for it
             db.execute("PRAGMA foreign_keys = ON")
         db.execute("BEGIN IMMEDIATE")
-        _run(db, SCHEMA)
+        _run(db, TABLES)
         db.execute("CREATE TEMP TABLE IF NOT EXISTS name_stage (seq INTEGER PRIMARY KEY, taxonomy INTEGER, node TEXT, name TEXT, class TEXT, lc TEXT, pref INTEGER, rank TEXT)")
-        db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        db.execute(f"PRAGMA user_version = {LAYOUT}")
         replaced = False
         for (old,) in db.execute("SELECT id FROM taxonomy WHERE kind = ? AND version = ?", (kind, version)).fetchall():
             log.info("replacing %s:%s", kind, version)
@@ -297,6 +274,7 @@ def write_taxonomy(
         _insert_nodes(db, tid, rows, attrs)
         log.info("tree")
         _number_nodes(db, tid)
+        _run(db, INDEXES["node"])
         log.info("names, aliases")
         for batch in batched(rows.names, BATCH):  # the names of nodes there are; the node tells the rank
             db.executemany(
@@ -311,6 +289,7 @@ def write_taxonomy(
         _sort_names(db, tid)
         log.info("links")
         _report_links(db, tid, _insert_links(db, tid, rows, attrs), (provenance or {}).get("link_sources", {}))
+        _run(db, INDEXES["link"])
         attrs.write(db, tid)
         log.info("word index")
         _word_index(db, tid)
@@ -338,4 +317,6 @@ def write_taxonomy(
     db.close()
     if new:
         os.replace(target, path)
-    return next(e for e in list_taxonomies(path) if e["id"] == tid)
+    entry = next(e for e in list_taxonomies(path) if e["id"] == tid)
+    log.info("wrote %s to %s: %s nodes, %s names, %s links", entry["label"], path, f"{entry['nodes']:,}", f"{entry['names']:,}", f"{entry['links']:,}")
+    return entry

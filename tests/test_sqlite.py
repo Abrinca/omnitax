@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 from conftest import DATA, gtdb_links, load_gtdb
+from reference_search import node_key, pref
 
 import omnitax
 from omnitax import Taxonomy
 from omnitax.dbwrite import write_taxonomy
-from omnitax.store import name_pref, node_key
 
 
 def test_save_and_open_several_taxonomies(ncbi_file: Path) -> None:
@@ -29,7 +29,7 @@ def test_save_and_open_several_taxonomies(ncbi_file: Path) -> None:
 def test_bare_kind_picks_the_newest_version(tmp_path: Path) -> None:
     path = tmp_path / "t.sqlite"
     for version in ("214.1", "220", "95"):
-        Taxonomy.from_rows(omnitax.load("custom", files=[DATA / "custom.tsv"]).store.rows(), "gtdb", version).save(path)
+        Taxonomy.build(omnitax.load("custom", files=[DATA / "custom.tsv"]).store.rows(), "gtdb", version).save(path)
     assert omnitax.open(path, "gtdb").version == "220"
     with pytest.raises(KeyError, match="several taxonomies"):
         omnitax.open(path)
@@ -53,8 +53,7 @@ def test_saving_again_replaces_that_taxonomy_only(tmp_path: Path) -> None:
 def test_replacing_vacuums_the_file(tmp_path: Path) -> None:
     path = tmp_path / "t.sqlite"
     big = omnitax.load("ncbi", files=[DATA / "ncbi"])
-    for i in range(500):
-        big = big.add(f"n{i}", "562", name=f"node number {i}")
+    big = big.apply(nodes=[{"id": f"n{i}", "parent": "562", "name": f"node number {i}"} for i in range(500)])  # one rebuild
     big.save(path)
     grown = path.stat().st_size
     omnitax.load("ncbi", files=[DATA / "ncbi"]).save(path)  # same kind:version, far smaller
@@ -106,7 +105,7 @@ def test_every_foreign_key_holds_and_the_names_are_in_the_order_of_their_rank(nc
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []  # the keys are declared (and checked at every write of the tests)
         for (tid,) in db.execute("SELECT id FROM taxonomy").fetchall():
             names = db.execute("SELECT m.id, m.lc, c.name, m.rank, m.node FROM name m JOIN name_class c ON c.id = m.class WHERE m.taxonomy = ? ORDER BY m.id", (tid,)).fetchall()
-            keys = [(name_pref(lc, cls, rank), lc, node_key(node)) for _, lc, cls, rank, node in names]
+            keys = [(pref(lc, cls, rank), lc, node_key(node)) for _, lc, cls, rank, node in names]
             assert keys == sorted(keys), "the ids of the names of a taxonomy are their ranking order (name_pref, lc, node_key)"
             first, last = db.execute("SELECT name_from, name_to FROM taxonomy WHERE id = ?", (tid,)).fetchone()
             assert (names[0][0], names[-1][0]) == (first, last) if names else first is None
@@ -123,7 +122,7 @@ def test_attribute_sets_are_shared_by_nodes_and_links(tmp_path: Path) -> None:
     with sqlite3.connect(tmp_path / "t.sqlite") as db:
         assert db.execute("SELECT count(*) FROM attrs").fetchone()[0] == 2  # two sets, the node's and the two links' one
         assert db.execute("SELECT count(DISTINCT attrs) FROM link WHERE attrs IS NOT NULL").fetchone()[0] == 1 and db.execute("SELECT count(*) FROM link WHERE attrs IS NULL").fetchone()[0] == 1
-    assert omnitax.open(tmp_path / "t.sqlite").genome("GCF_1.1").attrs == same
+    assert omnitax.open(tmp_path / "t.sqlite").link("GCF_1.1").attrs == same
 
 
 def test_no_fuzzy_index(tmp_path: Path) -> None:
@@ -144,7 +143,7 @@ def test_provenance_is_kept_with_the_taxonomy(tmp_path: Path) -> None:
     assert [f["source"] for f in files] == [str(p.resolve()) for p in sorted((DATA / "ncbi").iterdir())] and all(len(f["sha256"]) == 64 and f["size"] > 0 for f in files)
     ncbi.save(path)
     saved = omnitax.open(path)
-    assert saved.provenance == {"omnitax": omnitax.__version__, "files": files} and saved.sources == ncbi.sources
+    assert saved.provenance == {"omnitax": omnitax.__version__, "files": files}
     assert omnitax.taxonomies(path)[0]["provenance"] == saved.provenance
     assert saved.subset(["562"]).provenance == saved.provenance  # copies say where they came from
 
@@ -171,7 +170,7 @@ def test_genomes_resolve_merged_and_drop_unknown_taxids(tmp_path: Path) -> None:
     ncbi = omnitax.load("ncbi", files=[DATA / "ncbi"], assemblies=[("GCF_1.1", "12"), ("GCF_2.1", "777"), ("GCF_3.1", "nope"), ("GCF_4.1", "562")])
     ncbi.save(path)
     saved = omnitax.open(path)
-    assert [saved.genome(f"GCF_{i}").taxon.id if saved.genome(f"GCF_{i}") else None for i in (1, 2, 3, 4)] == ["562", None, None, "562"]
+    assert [saved.link(f"GCF_{i}").taxon.id if saved.link(f"GCF_{i}") else None for i in (1, 2, 3, 4)] == ["562", None, None, "562"]
     assert omnitax.taxonomies(path)[0]["links"] == 2 and gtdb_links()
 
 
@@ -187,16 +186,16 @@ def test_building_logs_the_sources_and_warns_about_disagreements(tmp_path: Path,
     assert ("DEBUG", "disagreement: GCF_1.1 a=562, b=564") in messages
 
 
-def test_empty_taxonomy_in_memory_and_in_a_file(tmp_path: Path) -> None:
+def test_empty_taxonomy_built_and_in_a_file(tmp_path: Path) -> None:
     """multitax's test_empty: a taxonomy without nodes answers every question with nothing."""
     from omnitax.store import Rows
 
-    empty = omnitax.Taxonomy.from_rows(Rows([]), "custom", "empty")
+    empty = omnitax.Taxonomy.build(Rows([]), "custom", "empty", fuzzy=True)
     empty.save(tmp_path / "empty.sqlite")
     stored = omnitax.open(tmp_path / "empty.sqlite", "custom:empty")
     for tax in (empty, stored):
         assert tax.stats()["nodes"] == 0 and tax.stats()["leaves"] == 0 and tax.get("1") is None and "1" not in tax
         assert tax.search("a") == [] and tax.search("abc", match="fuzzy") == [] and list(tax.of_rank("species")) == []
         assert tax.lca(["a"]) is None and tax.consensus({"a": 1}, details=True).total == 0 and tax.subset(["a"]).stats()["nodes"] == 0
-        assert tax.genome("GCF_000005845.2") is None and dict(tax.meta) == {}
+        assert tax.link("GCF_000005845.2") is None and dict(tax.meta) == {}
     assert [e["nodes"] for e in omnitax.taxonomies(tmp_path / "empty.sqlite")] == [0]

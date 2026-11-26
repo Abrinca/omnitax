@@ -22,7 +22,7 @@ It writes:
 |---|---|
 | `nodes.dmp`, `names.dmp` | the tree and its names: scientific names, and for NCBI's own ids every other class as stored (synonyms, common names, authorities, unique names) |
 | `merged.dmp`, `delnodes.dmp` | the aliases of the taxonomy that have numbers as ids (merged and deleted taxids) |
-| `taxid.map` | `key<TAB>taxid[,taxid...]` of the links of one kind (`--links`, default `genome`) and sources (`--source`, repeatable), like gtdb-taxdump's: the genome accession and its taxid |
+| `taxid.map` | `key<TAB>taxid[,taxid...]` of the links of one kind (`--kind`, default `genome`) and sources (`--source`, repeatable), like gtdb-taxdump's: the genome accession and its taxid |
 
 **Ids.** `--ids auto` (the default) keeps ids that are all numbers (NCBI) and makes the others. NCBI's `nodes.dmp` is written with the attributes it was read with (division, genetic codes, `hidden`,
 `specified_species`, ...), in the 18-column layout of `new_taxdump`, and what is unknown is left empty. `--ids hash` makes ids for any taxonomy, `--ids keep` insists on the ones it has.
@@ -82,7 +82,7 @@ omnitax build -o taxonomies.sqlite --file taxdump=gtdb-taxdump-R232.tar.gz taxdu
 
 `nodes.dmp` and `names.dmp` are needed; `merged.dmp`, `delnodes.dmp`, `division.dmp` and `gencode.dmp` are read when there. `taxid.map` becomes **genome links**
 (`load(..., links="seq")` for another kind), source `taxid.map`; a key with several taxids has the others in `taxid.map/2`, `taxid.map/3`, ... (a source lists a key once). In a gtdb-taxdump the
-genomes are nodes (no rank, named by their assembly number) and the links point to them: `gtdb.genome("GCF_013185635.1").taxon` is the node `169219442`, a child of the species. The kind of
+genomes are nodes (no rank, named by their assembly number) and the links point to them: `gtdb.link("GCF_013185635.1").taxon` is the node `169219442`, a child of the species. The kind of
 the dump is its own (`taxdump`): a taxonomy read from a dump translates to others through the genome links, as a GTDB loaded from its files does.
 
 Not written: TaxonKit's `ranks.txt` (the order of the ranks for `taxonkit lineage -r`/`reformat`), and TaxonKit's `taxid-changelog`, which compares releases.

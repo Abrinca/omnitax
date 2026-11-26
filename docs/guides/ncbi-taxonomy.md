@@ -130,7 +130,7 @@ A sequence accession finds a taxid in `accession2taxid` (`nucl_gb`: 2.5 GB, `nuc
 loader fills from `accession2taxid` yet.
 
 ```python
-ncbi.genome("GCF_000005845.2")                 # Linked(key, taxon=Escherichia coli str. K-12 ..., name, source="ncbi-assemblies", kind="genome", attrs={...})
+ncbi.link("GCF_000005845.2")                   # Linked(key, taxon=Escherichia coli str. K-12 ..., name, source="ncbi-assemblies", kind="genome", attrs={...})
 ```
 
 Two sources may disagree about an assembly (the summary is the current taxid, GTDB's metadata the one at its release): both are kept, with their source;
@@ -189,7 +189,7 @@ omnitax export-taxdump ncbi-linked/ -t ncbi --source gtdb:232   # NCBI's own ids
 
 ```python
 gtdb = omnitax.load("taxdump", "R232", files=["gtdb-taxdump-R232.tar.gz"])    # a taxdump as a taxonomy; taxid.map as genome links
-gtdb.genome("GCF_013185635.1").taxon                                           # the genome's own node (gtdb-taxdump has one per assembly)
+gtdb.link("GCF_013185635.1").taxon                                            # the genome's own node (gtdb-taxdump has one per assembly)
 ```
 
 See [taxdump](taxdump.md) for the ids, what is reproduced exactly and what is not.

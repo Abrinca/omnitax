@@ -1,0 +1,170 @@
+"""The consensus of weighted votes on nodes: who votes, which node wins, how sure it is.
+
+Pure functions over lineages (lists of ``Rec``, root first) and ids; they know no store.  :meth:`omnitax.core.Taxonomy.consensus` and
+:meth:`~omnitax.core.Taxonomy.translate` fetch the lineages and call these.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Literal, NamedTuple
+
+from .store import Rec
+
+if TYPE_CHECKING:
+    from .core import Taxon
+
+#: Relative slack of weight comparisons, so that sums of fractional weights (1/3 + 1/3 + 1/3) do not
+#: turn an exact tie into a coin toss.
+EPSILON = 1e-9
+
+
+class Defaults(NamedTuple):
+    """The consensus rule of a conversion: the ``threshold`` and the abstention guard ``min_informative`` (``False``: no abstention)."""
+
+    threshold: float
+    min_informative: float | Literal[False]
+
+
+#: What ``consensus`` and the conversions nobody measured use: the values of the measured one, for now.
+FALLBACK = Defaults(0.9, 0.2)
+#: The defaults of ``translate`` by ``(kind of the source, kind of the target)``.  Only measured conversions are entered, each with its source.
+DEFAULTS: dict[tuple[str, str], Defaults] = {
+    # GTDB 232 -> NCBI 2026-11, bacteria and archaea, leave-one-species-out and leave-one-genome-out: benchmarks/translate_weights.py
+    # (results/translate_weights.md; 0.9 for naming, 0.8 is better for placing novel genomes, see benchmarks/README.md).  ncbi -> gtdb and
+    # release -> release were not measured and use FALLBACK.
+    ("gtdb", "ncbi"): Defaults(0.9, 0.2),
+}
+
+
+class Placement(NamedTuple):
+    """A consensus with its evidence (``details=True``): the ``taxon`` (or ``None``), the weight
+    ``support`` of the votes at or below it, the ``total`` weight that counted at its level, and every vote as
+    ``(taxon, weight)``, heaviest first.  With ``min_informative`` the votes above the taxon abstained: ``abstained``
+    is their weight, ``total`` the rest (``total + abstained`` is the weight of all votes)."""
+
+    taxon: Taxon | None
+    support: float
+    total: float
+    votes: list[tuple[Taxon, float]]
+    abstained: float = 0.0
+
+    @property
+    def share(self) -> float:
+        return self.support / self.total if self.total else 0.0
+
+
+def rule_for(defaults: Defaults, threshold: float | None, top: float | None, min_informative: float | Literal[False] | None) -> tuple[float | None, float | None]:
+    """``(threshold, min_informative)`` to use: what was asked, else the defaults; ``top=`` has no abstention; no abstention is ``None``."""
+    if top is not None:
+        return threshold, None
+    guard = defaults.min_informative if min_informative is None else min_informative
+    return (defaults.threshold if threshold is None else threshold), (None if guard is False else guard)
+
+
+def tidy(weight: float) -> float:
+    """``weight`` without the noise of adding fractions (187784.99999999988 is 187785.0)."""
+    return float(f"{weight:.12g}")
+
+
+def is_formal(rec: Rec) -> bool:
+    """Informal species ("Escherichia sp. X") are marked ``specified_species`` false by NCBI."""
+    return not (rec.rank == "species" and rec.attrs.get("specified_species") == 0)
+
+
+def votes_of(lineages: Mapping[str, list[Rec]], weights: Mapping[str, float], skip: set[str], lift: bool = False, ranks: Sequence[str] | None = None) -> list[tuple[list[Rec], float]]:
+    """Who votes, as ``(lineage, weight)`` merged per leaf node: the ids with a lineage that does not pass through ``skip``.
+    ``lift``: a vote on an informal species (or below one) is a vote for its nearest formal ancestor, and when ``ranks`` are
+    given for its nearest ancestor of one of them ("unclassified X" nodes between are no taxa): it says nothing finer."""
+    merged: dict[str, tuple[list[Rec], float]] = {}
+    for key, weight in weights.items():
+        chain = lineages.get(key)
+        if chain and lift:
+            chain = chain[: next((i for i, r in enumerate(chain) if not is_formal(r)), len(chain))]
+            if ranks is not None:
+                chain = chain[: next((i + 1 for i in range(len(chain) - 1, -1, -1) if chain[i].rank in ranks), 0)]
+        if chain and not any(r.id in skip for r in chain):
+            merged[chain[-1].id] = (chain, merged.get(chain[-1].id, (chain, 0.0))[1] + weight)
+    return list(merged.values())
+
+
+def _lca(paths: Sequence[Sequence[str]]) -> str | None:
+    """The last id the paths (lineages, root first) share."""
+    common = []
+    for column in zip(*paths, strict=False):
+        if len(set(column)) > 1:
+            break
+        common.append(column[0])
+    return common[-1] if common else None
+
+
+def decide(votes: Sequence[tuple[list[Rec], float]], threshold: float | None, top: float | None, min_informative: float | None = None) -> str | None:
+    """The id of the consensus node of ``votes`` (see :meth:`omnitax.core.Taxonomy.consensus`)."""
+    if threshold is not None and top is not None:
+        raise ValueError("give threshold or top, not both")
+    paths = [([r.id for r in chain], weight) for chain, weight in votes]
+    total = sum(weight for _, weight in paths)
+    if not paths:
+        return None
+    if top is not None:
+        return _top(paths, top, total)
+    threshold = FALLBACK.threshold if threshold is None else threshold
+    if threshold >= 1.0 and min_informative is None:
+        return _lca([path for path, _ in paths])
+    return _plain_majority(paths, threshold, total) if min_informative is None else _abstaining_majority(paths, threshold, min_informative, total)
+
+
+def _top(paths: Sequence[tuple[list[str], float]], top: float, total: float) -> str | None:
+    """multitax's heuristic: the LCA of the heaviest votes that cover ``top`` of the weight."""
+    chosen, covered = [], 0.0
+    for path, weight in sorted(paths, key=lambda p: (-round(p[1], 9), -len(p[0]), p[0][-1])):
+        chosen.append(path)
+        covered += weight
+        if covered >= top * total * (1 - EPSILON):
+            break
+    return _lca(chosen)
+
+
+def _counts(paths: Sequence[tuple[list[str], float]]) -> defaultdict[str, float]:
+    """The weight each node has as ancestor-or-self."""
+    counts: defaultdict[str, float] = defaultdict(float)
+    for path, weight in paths:
+        for id in path:
+            counts[id] += weight
+    return counts
+
+
+def _plain_majority(paths: Sequence[tuple[list[str], float]], threshold: float, total: float) -> str | None:
+    """The deepest node that more than ``threshold`` of the weight has as ancestor-or-self."""
+    counts = _counts(paths)
+    limit = threshold * total * (1 + EPSILON)
+    best = min(((-depth, -counts[id], id) for path, _ in paths for depth, id in enumerate(path) if counts[id] > limit), default=None)  # the deeper node, then the heavier, then the smaller id
+    return best[2] if best else None
+
+
+def _abstaining_majority(paths: Sequence[tuple[list[str], float]], threshold: float, min_informative: float, total: float) -> str | None:
+    """The deepest node that more than ``threshold`` of the weight that does not abstain there has as ancestor-or-self: the votes that end
+    at its proper ancestors abstain, and at least ``min_informative`` of all the weight must not."""
+    counts = _counts(paths)
+    own: defaultdict[str, float] = defaultdict(float)  # the weight of the votes that end at a node
+    for path, weight in paths:
+        own[path[-1]] += weight
+    where: dict[str, tuple[int, float]] = {}  # node -> (depth, weight of the votes at its proper ancestors, which abstain there)
+    for path, _ in paths:
+        j = len(path)
+        while j and path[j - 1] not in where:  # the nodes above the first known one are known already
+            j -= 1
+        above = where[path[j - 1]][1] + own[path[j - 1]] if j else 0.0
+        for depth in range(j, len(path)):
+            where[path[depth]] = (depth, above)
+            above += own[path[depth]]
+    best = None
+    for id, (depth, above) in where.items():
+        informative = total - above
+        if informative < min_informative * total * (1 - EPSILON):
+            continue
+        if counts[id] >= informative * (1 - EPSILON) if threshold >= 1.0 else counts[id] > threshold * informative * (1 + EPSILON):
+            key = (-depth, -counts[id], id)
+            best = key if best is None or key < best else best
+    return best[2] if best else None

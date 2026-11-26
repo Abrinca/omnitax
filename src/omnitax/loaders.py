@@ -570,8 +570,10 @@ def source(
         yield rows, version, provenance
 
 
-def load(kind: str, version: str | None = None, files: Sequence[str | Path] | None = None, urls: Sequence[str] | None = None, **options: Any) -> Taxonomy:
-    """Parse a taxonomy into memory.
+def load(kind: str, version: str | None = None, files: Sequence[str | Path] | None = None, urls: Sequence[str] | None = None, *, path: str | Path | None = None, fuzzy: bool | None = None, **options: Any) -> Taxonomy:
+    """Parse a taxonomy into a SQLite file and open it: a temporary one that :meth:`Taxonomy.close` removes (``$OMNITAX_TMPDIR`` or the system's
+    temporary directory; NCBI's takes about 1.5 GB, so check that it is not a RAM disk that is too small), or ``path``, where it stays as
+    ``omnitax build`` leaves it (and replaces ``kind:version`` of that file).  ``fuzzy``: the fuzzy-search index (default: for ``path``, not for a temporary file).  See :meth:`Taxonomy.build`.
 
     ``kind``: ``ncbi``, ``gtdb``, ``silva``, ``greengenes``, ``ott``, ``custom`` or ``taxdump`` (any NCBI-style dump: ``files=`` a directory or tarball, e.g. of gtdb-taxdump or ictv-taxdump).
     ``version``: a release (default: the newest supported, see ``SPECS``); for ``ncbi`` a date (``2026-11-26``: the monthly archive,
@@ -585,4 +587,4 @@ def load(kind: str, version: str | None = None, files: Sequence[str | Path] | No
     ``convert``; downloads the metadata files too); ``custom``: ``columns``, ``sep``, ``header``.
     """
     with source(kind, version, files, urls=urls, **options) as (rows, version, provenance):
-        return Taxonomy.from_rows(rows, kind, version, provenance)
+        return Taxonomy.build(rows, kind, version, provenance, path=path, fuzzy=fuzzy)

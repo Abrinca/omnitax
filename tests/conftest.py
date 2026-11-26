@@ -1,4 +1,4 @@
-"""Shared fixtures: the fixture taxonomies on each backend (memory, SQLite file, server)."""
+"""Shared fixtures: the fixture taxonomies on each backend (SQLite file, server)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pytest
 from starlette.testclient import TestClient
 
 import omnitax
-from omnitax import Taxonomy, api
+from omnitax import Taxonomy
 from omnitax.client import Client
 from omnitax.remote import RemoteStore
 from omnitax.server import create_app
@@ -29,15 +29,18 @@ def gtdb_links() -> list[tuple]:
     return list(omnitax.loaders.gtdb_links("232", files=[DATA / "gtdb" / f"{k}_metadata_r232.tsv" for k in ("bac120", "ar53")]))
 
 
+def tree(kind: str, nodes: list[tuple], links: list[tuple] = (), names: list[tuple] = ()) -> Taxonomy:
+    """A taxonomy ``kind:t`` of ``(id, parent[, rank[, name]])`` nodes (rank ``no rank``, the id for a name), links and extra names."""
+    from omnitax.store import Rec, Rows
+
+    recs = [Rec(i, p, *(rest[0:1] or ["no rank"]), *(rest[1:2] or [i])) for i, p, *rest in nodes]
+    return Taxonomy.build(Rows(recs, names, links=links), kind, "t")
+
+
 def weight_trees() -> dict[str, Taxonomy]:
     """A pseudomonas-like pair: in ``src`` genus G has species S1 (8 genomes) and S2..S4 (1 each); clade C2
     (no standard rank) under family F holds S7.  ``dst`` has the same genomes in species T1..T4, T7 of
     genus G2 (family F2).  ``plain`` has no standard ranks at all."""
-    from omnitax.store import Rec, Rows
-
-    def tree(kind: str, nodes: list[tuple], genomes: list[tuple]) -> Taxonomy:
-        return Taxonomy.from_rows(Rows([Rec(i, p, r, i) for i, p, r in nodes], links=genomes), kind, "t")
-
     acc = lambda n: f"GCF_1000000{n:02d}.1"  # noqa: E731
     src = tree(
         "src",
@@ -91,17 +94,12 @@ def abstain_trees() -> dict[str, Taxonomy]:
             src_nodes.append(real(species, clade, "species"))
             src_genomes.append((f"GCF_{len(src_genomes) + 1:09d}.1", species))
             dst_genomes.append((f"GCF_{len(dst_genomes) + 1:09d}.1", home))
-    return {"absrc": Taxonomy.from_rows(Rows(src_nodes, links=src_genomes), "absrc", "t"), "abdst": Taxonomy.from_rows(Rows(dst_nodes, links=dst_genomes), "abdst", "t")}
+    return {"absrc": Taxonomy.build(Rows(src_nodes, links=src_genomes), "absrc", "t"), "abdst": Taxonomy.build(Rows(dst_nodes, links=dst_genomes), "abdst", "t")}
 
 
 def link_trees() -> dict[str, Taxonomy]:
     """Links that are not genomes.  ``ott`` is OTT-like: its nodes carry the NCBI taxids they came from (``ncbi`` keys, one of them a merged taxid);
     ``slv`` and ``slvn`` are a SILVA-like pair that share INSDC sequence accessions (``seq`` keys, some with a region, some without)."""
-    from omnitax.store import Rec, Rows
-
-    def tree(kind: str, nodes: list[tuple], links: list[tuple]) -> Taxonomy:
-        return Taxonomy.from_rows(Rows([Rec(i, p, r, i) for i, p, r in nodes], links=links), kind, "t")
-
     ott = tree(
         "ott",
         [("O1", None, "domain"), ("O2", "O1", "genus"), *((f"O{i}", "O2", "species") for i in (3, 4, 5, 6)), ("O7", "O1", "genus"), ("O8", "O7", "species")],
@@ -122,11 +120,6 @@ def link_trees() -> dict[str, Taxonomy]:
 def genome_trees() -> dict[str, Taxonomy]:
     """Accession versions and sources.  ``gen`` has GCF_1 in two versions (at B and C), GCF_2 in one (at B),
     GCA_3.1 at B and GCF_3.1 at C, and GCA_4.1 at B; ``gen2`` has GCF_2.2 and GCA_3.1 at X, GCF_4.1 at Y, and GCF_1.7 at Y and GCF_1.8 at X."""
-    from omnitax.store import Rec, Rows
-
-    def tree(kind: str, nodes: list[tuple], genomes: list[tuple]) -> Taxonomy:
-        return Taxonomy.from_rows(Rows([Rec(i, p, "no rank", i) for i, p in nodes], links=genomes), kind, "t")
-
     def link(source: str, *pairs: tuple[str, str]) -> list[tuple]:
         return [(acc, node, None, source) for acc, node in pairs]
 
@@ -143,15 +136,13 @@ def genome_trees() -> dict[str, Taxonomy]:
 
 def name_tree() -> Taxonomy:
     """Names that make autocomplete hard: classes, homonyms, hyphens, brackets, apostrophes, diacritics, a hybrid sign."""
-    from omnitax.store import Rec, Rows
-
     nodes = [("1", None, "no rank", "life"), ("2", "1", "species", "Homo sapiens"), ("3", "1", "genus", "Homo"), ("4", "2", "subspecies", "Homo sapiens neanderthalensis"),
              ("5", "1", "species", "Mentha x piperita"), ("6", "1", "no rank", "Gram-negative bacteria"), ("7", "1", "species", "Saccharomyces cerevisiae"),
              ("8", "1", "species", "Müller"), ("9", "1", "genus", "Morus"), ("10", "1", "genus", "Morus"), ("11", "1", "species", "[Clostridium] scindens"),
              ("12", "1", "species", "Candidatus Pelagibacter ubique"), ("13", "1", "species", "Escherichia coli"), ("14", "13", "strain", "Escherichia coli K-12")]
     names = [("2", "human", "common name"), ("2", "Homo sapiens Linnaeus, 1758", "authority"), ("7", "baker's yeast", "common name"), ("9", "Morus <bird>", "unique name"),
              ("10", "Morus <angiosperm>", "unique name"), ("14", "Escherichia coli str. K-12", "equivalent name"), ("13", "E. coli", "synonym"), ("13", "Escherichia coli (Migula 1895) Castellani and Chalmers 1919", "authority")]
-    return Taxonomy.from_rows(Rows([Rec(i, p, r, n) for i, p, r, n in nodes], names), "names", "t")
+    return tree("names", nodes, names=names)
 
 
 def multitax_trees() -> dict[str, Taxonomy]:
@@ -177,7 +168,7 @@ def ncbi_file(tmp_path_factory) -> Path:
         tree.save(path)
     ncbi = omnitax.load("ncbi", "current", files=[DATA / "ncbi"])
     ncbi.save(path)
-    Taxonomy(ncbi.with_links(gtdb_links()).store, "ncbi", "linked").save(path)
+    Taxonomy.build(ncbi.with_links(gtdb_links()).store.rows(), "ncbi", "linked", path=path)
     load_gtdb().save(path)
     omnitax.load("custom", "t", files=[DATA / "custom.tsv"]).save(path)
     for tree in (*weight_trees().values(), *genome_trees().values(), *abstain_trees().values(), *link_trees().values(), name_tree()):
@@ -192,20 +183,14 @@ def client_for_app(app) -> Client:
     return client
 
 
-@pytest.fixture(scope="module", params=["memory", "sqlite", "remote"])
+@pytest.fixture(scope="module", params=["sqlite", "remote"])
 def backend(request, ncbi_file):
     """``backend("ncbi:linked")``: that taxonomy of the fixture file on this backend."""
     app = create_app(ncbi_file) if request.param == "remote" else None
     opened: list[Taxonomy] = []
 
     def get(label: str) -> Taxonomy:
-        if request.param == "sqlite":
-            tax = omnitax.open(ncbi_file, label)
-        elif request.param == "remote":
-            tax = api._wrap(RemoteStore(client_for_app(app), label))
-        else:  # the same data, parsed into memory (raw loader rows go through test_stores.py)
-            kind, _, version = label.partition(":")
-            tax = Taxonomy.from_rows(omnitax.open(ncbi_file, label).store.rows(), kind, version or None)
+        tax = omnitax.open(ncbi_file, label) if request.param == "sqlite" else Taxonomy(RemoteStore(client_for_app(app), label))
         opened.append(tax)
         return tax
 

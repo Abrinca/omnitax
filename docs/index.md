@@ -13,9 +13,9 @@ tax.consensus({"562": 6, "564": 4}, threshold=0.5, exclude=tax.uninformative)   
 tax.translate("562", omnitax.open("taxonomies.sqlite", "gtdb:232"))   # NCBI -> GTDB, through shared genomes (any shared keys)
 ```
 
-- **One algorithm layer, three storages.** Lineages, ranks, LCA, consensus, translation, subsets and
-  export are written once against a small batched store protocol: an in-memory store, a SQLite file
-  and a client of `omnitax serve` give the same answers.
+- **One algorithm layer, two storages.** Lineages, ranks, LCA, consensus, translation, subsets and
+  export are written once against a small batched store protocol: a SQLite file (also the temporary one a loaded
+  taxonomy lives in) and a client of `omnitax serve` give the same answers.
 - **One file, many taxonomies.** `omnitax build -o taxonomies.sqlite ncbi gtdb:232 silva` fills one
   file; a reader opens it in milliseconds, read-only and thread safe.
 - **Consensus and translation built in.** Majority-rule (`threshold`) or `top` consensus with

@@ -89,7 +89,7 @@ def test_a_hashed_taxdump_read_back_has_the_genomes_as_nodes(backend, tmp_path) 
     gtdb.write_taxdump(tmp_path)
     back = omnitax.load("taxdump", "t", files=[tmp_path])
     for accession in ("GCF_000005845.2", "GCA_000000001.1"):
-        was, now = gtdb.genome(accession), back.genome(accession)
+        was, now = gtdb.link(accession), back.link(accession)
         assert now.source == "taxid.map" and now.taxon.name == accession[4:-2] and now.taxon.rank == "no rank"
         assert now.taxon.parent.name == was.taxon.name  # the species it was linked to
         assert [t.name for t in now.taxon.lineage()][1:-1] == [t.name for t in was.taxon.lineage()][1:]  # below the root 1
@@ -113,7 +113,7 @@ def test_ncbi_ids_stay_and_the_dump_reads_back_the_same(backend, tmp_path) -> No
     assert sorted(back.store.rows().aliases, key=str) == sorted(ncbi.store.rows().aliases, key=str)  # merged.dmp and delnodes.dmp
     assert back["12"].id == "562" and back.get("777") is None
     assert sorted((g.key, g.node) for g in back.store.rows().links) == sorted((g.key, g.node) for g in ncbi.store.rows().links)  # taxid.map: the genome links
-    assert back.genome("GCF_000005845.2").taxon.id == ncbi.genome("GCF_000005845.2").taxon.id
+    assert back.link("GCF_000005845.2").taxon.id == ncbi.link("GCF_000005845.2").taxon.id
 
 
 def test_ids_are_kept_or_hashed_as_asked(backend, tmp_path) -> None:
@@ -131,7 +131,7 @@ def test_ids_are_kept_or_hashed_as_asked(backend, tmp_path) -> None:
 
 def test_a_taxdump_read_and_hashed_again_has_the_ids_it_had(tmp_path) -> None:
     """The recipe on a dump made by the recipe gives its ids (on ICTV's real dump too: 20 850 of 20 850 nodes)."""
-    tree = omnitax.Taxonomy.from_rows(
+    tree = omnitax.Taxonomy.build(
         Rows([Rec("a", None, "realm", "Riboviria"), Rec("b", "a", "kingdom", "Orthornavirae"), Rec("c", "b", "genus", "Alphavirus"), Rec("d", "c", "species", "Alphavirus one"), Rec("e", "b", "genus", "Betavirus"), Rec("f", "e", "species", "Alphavirus one")]),
         "custom",
         "t",
@@ -146,7 +146,7 @@ def test_a_taxdump_read_and_hashed_again_has_the_ids_it_had(tmp_path) -> None:
 
 
 def test_aliases_with_numbers_become_merged_and_deleted(tmp_path) -> None:
-    tree = omnitax.Taxonomy.from_rows(Rows([Rec("a", None, "domain", "A"), Rec("b", "a", "species", "B")], aliases=[("5", "b"), ("6", None), ("old", "b")]), "custom", "t")
+    tree = omnitax.Taxonomy.build(Rows([Rec("a", None, "domain", "A"), Rec("b", "a", "species", "B")], aliases=[("5", "b"), ("6", None), ("old", "b")]), "custom", "t")
     summary = tree.write_taxdump(tmp_path)
     assert summary["merged"] == 1 and summary["deleted"] == 1  # "old" has no number to write
     assert (tmp_path / "merged.dmp").read_text().splitlines() == [f"5\t|\t{taxid_hash('species', 'B')}\t|"] and (tmp_path / "delnodes.dmp").read_text().splitlines() == ["6\t|"]
@@ -160,9 +160,9 @@ def test_a_dump_needs_only_nodes_and_names_and_a_map_of_several_taxids_makes_mor
     (tmp_path / "names.dmp").write_text("1\t|\troot\t|\t\t|\tscientific name\t|\n10\t|\tG\t|\t\t|\tscientific name\t|\n11\t|\tG s\t|\t\t|\tscientific name\t|\n")
     (tmp_path / "taxid.map").write_text("GCF_1.1\t11\nGCF_2.1\t10,11\n")
     tax = omnitax.load("taxdump", "t", files=[tmp_path])
-    assert tax["11"].name == "G s" and tax.genome("GCF_1.1").taxon.id == "11"
-    assert list(tax.link_sources) == ["taxid.map", "taxid.map/2"] and tax.genome("GCF_2.1") is None  # the sources disagree
-    assert tax.genome("GCF_2.1", sources="taxid.map").taxon.id == "10" and tax.genome("GCF_2.1", sources="taxid.map/2").taxon.id == "11"
+    assert tax["11"].name == "G s" and tax.link("GCF_1.1").taxon.id == "11"
+    assert list(tax.link_sources) == ["taxid.map", "taxid.map/2"] and tax.link("GCF_2.1") is None  # the sources disagree
+    assert tax.link("GCF_2.1", sources="taxid.map").taxon.id == "10" and tax.link("GCF_2.1", sources="taxid.map/2").taxon.id == "11"
     assert omnitax.load("taxdump", "t", files=[tmp_path / "nodes.dmp", tmp_path / "names.dmp"]).link_sources == {}
 
 

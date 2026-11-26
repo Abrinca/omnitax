@@ -2,13 +2,13 @@
 
 ```text
 omnitax build -o FILE SPEC... [--file KIND=PATH]... [--cache-dir DIR] [--no-fuzzy]
-              [--columns COLS] [--sep SEP] [--header] [-q] [--log-level LEVEL]
+              [--columns COLS] [--sep SEP] [--custom-header] [-q] [--log-level LEVEL]
 ```
 
 Adds taxonomies to a SQLite file (created if it does not exist). One file holds any number; the
 [query commands](query.md), [`omnitax serve`](serve.md) and
 [`omnitax.open`](../guides/python-api.md#files) read it. The files are parsed as a stream straight
-into the file, so a build needs far less memory than loading the taxonomy.
+into the file, so a build needs little memory (`omnitax.load` does the same into a temporary file, see [the Python guide](../guides/python-api.md#loading-taxonomies); `omnitax build` is `load(..., path=FILE)`).
 
 A `SPEC` is `kind[:version][+modifier]...`:
 
@@ -26,7 +26,7 @@ Add `--overlay DIR` (repeatable, applied in order to each SPEC) to change the ta
 
 Modifiers: `ncbi+assemblies` and `ncbi+gtdb:VERSION` add genomes (below), and `gtdb:VERSION+representatives`
 keeps only the species-representative genomes of that release (it also reads the release's metadata
-files; with `--file`, pass them too). `--url KIND=URL` downloads from your own URL instead of the default.
+files; with `--file`, pass them too). `--source-url KIND=URL` downloads from your own URL instead of the default.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -34,7 +34,7 @@ files; with `--file`, pass them too). `--url KIND=URL` downloads from your own U
 | `--file KIND=PATH` | download | a local file instead of a download; repeatable (`--file gtdb=bac120.tsv.gz --file gtdb=ar53.tsv.gz`). Plain, `.gz`, tarballs and directories work |
 | `--cache-dir DIR` | temporary | keep downloads there and reuse them (delete a file to refresh it) |
 | `--no-fuzzy` | off | skip the trigram index, which fuzzy and substring search need (about 5 % of an NCBI file); the word index (word starts, abbreviations) stays |
-| `--columns`, `--sep`, `--header` | `id,parent,rank,name`, tab, no | `custom`: the columns of the table (`id` and `parent` are required; name any others `-`), its separator, whether it has a header |
+| `--columns`, `--sep`, `--custom-header` | `id,parent,rank,name`, tab, no | `custom`: the columns of the table (`id` and `parent` are required; name any others `-`), its separator, whether it has a header |
 | `-q`, `--quiet` | off | no progress output (downloads, steps, counts); warnings stay |
 | `--log-level LEVEL` | `info` | the library logs to the `omnitax` logger and the command prints it: `info` the steps and the genome links per source, `warning` also the number of genomes the sources disagree on, `debug` examples of them |
 

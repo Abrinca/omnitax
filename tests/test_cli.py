@@ -36,7 +36,7 @@ class TestBuild:
         code, _, err = _main(capsys, "build", "-o", str(out), f"--file=ncbi={DATA / 'ncbi'}", *gtdb, *links, "ncbi:current+gtdb:232", "gtdb:232")
         assert code == 0 and "wrote ncbi:current" in err and "wrote gtdb:232" in err
         assert [e["label"] for e in omnitax.taxonomies(out)] == ["gtdb:232", "ncbi:current"]
-        assert omnitax.open(out, "ncbi").genome("GCF_000005845.2").taxon.id == "83333"  # the links are genomes of NCBI
+        assert omnitax.open(out, "ncbi").link("GCF_000005845.2").taxon.id == "83333"  # the links are genomes of NCBI
         assert omnitax.taxonomies(out)[1]["links"] == 6  # the metadata lists seven genomes, one has no taxid
         assert cli.main(["build", "-q", "-o", str(out), f"--file=ncbi={DATA / 'ncbi'}", "--no-fuzzy", "ncbi:current"]) == 0
         assert capsys.readouterr().err == "" and omnitax.taxonomies(out)[1]["fuzzy"] is False and omnitax.taxonomies(out)[1]["links"] == 0
@@ -46,7 +46,7 @@ class TestBuild:
         files = [f"--file=gtdb={DATA / 'gtdb' / n}" for n in ("bac120_taxonomy_r232.tsv", "ar53_taxonomy_r232.tsv", "bac120_metadata_r232.tsv", "ar53_metadata_r232.tsv")]
         assert cli.main(["build", "-q", "-o", str(out), *files, "gtdb:232+representatives"]) == 0
         assert omnitax.taxonomies(out)[0]["links"] == 3
-        assert cli.main(["build", "-q", "-o", str(out), "--url", "ncbi=http://127.0.0.1:1/x.tar.gz", "ncbi"]) == 1
+        assert cli.main(["build", "-q", "-o", str(out), "--source-url", "ncbi=http://127.0.0.1:1/x.tar.gz", "ncbi"]) == 1
         assert "127.0.0.1:1" in capsys.readouterr().err  # the given URL was used, not the default
 
     def test_custom_trees(self, tmp_path, capsys) -> None:
@@ -86,9 +86,9 @@ class TestQueries:
         assert _main(capsys, "search", "e", "--within", "9606")[1][1:] == []
 
     def test_link_sources_on_the_command_line(self, capsys) -> None:
-        code, rows, err = _main(capsys, "genome", "-t", "multi:t", "GCF_000000002.1", "GCF_000000001.1")
+        code, rows, err = _main(capsys, "link", "-t", "multi:t", "GCF_000000002.1", "GCF_000000001.1")
         assert code == 1 and rows[1][:4] == ["GCF_000000001.1", "GCF_000000001.1", "A", "X"] and "ambiguous: GCF_000000002.1 is GCF_000000002.1 [A] at X, GCF_000000002.1 [B] at Y" in err
-        assert _main(capsys, "genome", "-t", "multi:t", "--source", "B", "--source", "A", "GCF_000000002.1")[1][1][3] == "Y"
+        assert _main(capsys, "link", "-t", "multi:t", "--source", "B", "--source", "A", "GCF_000000002.1")[1][1][3] == "Y"
         base = ["translate", "-t", "multi:t", "--to", "tgt:t", "--weight", "genome", "--threshold", "0.5", "--details"]
         assert _main(capsys, *base, "--source", "B", "Y")[1][1][2] == "U" and _main(capsys, *base, "Y")[1][1][2] == ""
 
@@ -143,7 +143,7 @@ class TestQueries:
         assert _main(capsys, "search", "eubacteria", "--class", "name")[0] == 1 and _main(capsys, "search", "x", "--class", "nope")[0] == 1
 
     def test_genome_and_translate_details(self, capsys) -> None:
-        code, rows, _ = _main(capsys, "genome", "-t", "ncbi:linked", "GCF_000005845.2", "GCA_000000001", "GCF_999")
+        code, rows, _ = _main(capsys, "link", "-t", "ncbi:linked", "GCF_000005845.2", "GCA_000000001", "GCF_999")
         assert code == 1 and rows[1] == ["GCF_000005845.2", "GCF_000005845.2", "gtdb:232", "83333", "Escherichia coli K-12", "no rank", "Escherichia coli str. K-12 substr. MG1655"]
         assert rows[2][1:] == ["GCA_000000001.1", "gtdb:232", "562", "Escherichia coli", "species", "Escherichia coli"]  # the version was left out
         base = ["translate", "-t", "src:t", "--to", "dst:t", "--threshold", "0.5", "--weight", "genome", "--details"]
@@ -151,10 +151,10 @@ class TestQueries:
         assert rows[0][-2:] == ["support", "total"] and rows[1] == ["G", "G", "T1", "T1", "species", "8", "11"]
 
     def test_genome_versions_ambiguity_and_sources(self, capsys) -> None:
-        code, rows, err = _main(capsys, "genome", "-t", "gen:t", "GCF_000000002", "GCF_000000001", "GCF_000000004.1")
+        code, rows, err = _main(capsys, "link", "-t", "gen:t", "GCF_000000002", "GCF_000000001", "GCF_000000004.1")
         assert code == 1 and rows[1][:4] == ["GCF_000000002", "GCF_000000002.1", "taxonomy", "B"]
         assert "ambiguous: GCF_000000001 is GCF_000000001.1 [taxonomy] at B, GCF_000000001.2 [taxonomy] at C" in err and "not found: GCF_000000004.1" in err
-        code, rows, _ = _main(capsys, "genome", "-t", "gen:t", "--gca-gcf", "GCF_000000004.1")
+        code, rows, _ = _main(capsys, "link", "-t", "gen:t", "--gca-gcf", "GCF_000000004.1")
         assert code == 0 and rows[1][:4] == ["GCF_000000004.1", "GCA_000000004.1", "taxonomy", "B"]
         base = ["translate", "-t", "gen:t", "--to", "gen2:t", "--weight", "genome", "--threshold", "0.9", "B"]
         assert _main(capsys, *base)[1][1][2] == "X" and _main(capsys, *base, "--gca-gcf")[1][1][2] == "R2"
@@ -164,7 +164,7 @@ class TestQueries:
         assert code == 1 and rows[0][:3] == ["key", "found", "source"] and rows[1][:4] == ["AB000278", "AB000278.1.1410", "ena:t", "S2"] and "not found: nope" in err
         code, rows, _ = _main(capsys, "link", "-t", "ncbi:current", "--kind", "ncbi", "12")  # a merged id; the taxonomy's own ids are links without a source
         assert code == 0 and rows[1][:4] == ["12", "12", "identity", "562"]
-        assert _main(capsys, "genome", "-t", "slv:t", "AB000278")[0] == 1  # genome is the kind of `genome`
+        assert _main(capsys, "link", "-t", "slv:t", "AB000278")[0] == 1  # genome is the kind of `genome`
         assert _main(capsys, "translate", "-t", "ott:t", "--to", "ncbi:current", "O2")[1][1][2] == "561"
         assert _main(capsys, "translate", "-t", "ott:t", "--to", "ncbi:current", "--via", "ncbi", "O2")[1][1][2] == "561"
         code, _, err = _main(capsys, "translate", "-t", "ott:t", "--to", "ncbi:current", "--via", "genome", "O2")

@@ -15,8 +15,8 @@ import omnitax
 from omnitax import LayoutError
 from omnitax.client import Client, ClientError
 from omnitax.dbwrite import write_taxonomy
+from omnitax.schema import LAYOUT
 from omnitax.server import Catalog, taxonomy_routes
-from omnitax.sqlite import SCHEMA_VERSION
 from omnitax.store import Rows
 
 
@@ -90,6 +90,6 @@ class TestLayoutError:
                 with pytest.raises(LayoutError) as raised:
                     call()
                 error = raised.value
-                assert (error.path, error.layout, error.expected) == (path, layout, SCHEMA_VERSION)
-                assert str(error) == f"{path} is not an omnitax file of this version (layout {layout}, expected {SCHEMA_VERSION})"
+                assert (error.path, error.layout, error.expected) == (path, layout, LAYOUT)
+                assert str(error) == f"{path} is not an omnitax file of this version (layout {layout}, expected {LAYOUT})"
                 assert isinstance(error, ValueError)

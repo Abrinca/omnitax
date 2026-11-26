@@ -138,10 +138,16 @@ def _nodes(store: SqliteStore, body: dict[str, Any]) -> Any:
     return {"nodes": {i: to_wire(r) for i, r in store.nodes(_strings(body, "ids")).items()}}
 
 
+def _flag(body: dict[str, Any], name: str) -> bool:
+    """A true or false field of a request, true when absent."""
+    value = body.get(name, True)
+    if not isinstance(value, bool):
+        raise RequestError(f"{name!r} must be true or false")
+    return value
+
+
 def _ancestors(store: SqliteStore, body: dict[str, Any]) -> Any:
-    attrs = body.get("attrs", True)
-    if not isinstance(attrs, bool):
-        raise RequestError("'attrs' must be true or false")
+    attrs = _flag(body, "attrs")
     lineages = store.ancestors(_strings(body, "ids"), attrs)  # every node once: lineages share most of theirs
     return {
         "lineages": {i: [r.id for r in chain] for i, chain in lineages.items()},
@@ -182,7 +188,7 @@ def _by_name(store: SqliteStore, body: dict[str, Any]) -> Any:
 
 
 def _links(store: SqliteStore, body: dict[str, Any]) -> Any:
-    return {"links": store.links(_text(body.get("kind"), "'kind'"), _strings(body, "bases"), body.get("attrs", True) is not False)}
+    return {"links": store.links(_text(body.get("kind"), "'kind'"), _strings(body, "bases"), _flag(body, "attrs"))}
 
 
 def _ndjson(items: Iterable[Any], wire: Callable[[Any], Any]) -> StreamingResponse:

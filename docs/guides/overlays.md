@@ -58,14 +58,14 @@ Build, from the command line (`--overlay` is repeatable: overlays apply in the o
 $ omnitax build -o taxonomies.sqlite ncbi+assemblies --overlay abrinca/
 ```
 
-or in Python, on any taxonomy, with the result in memory:
+or in Python, on any taxonomy, the result being a new taxonomy (in a temporary file; one rebuild):
 
 ```python
 ncbi = omnitax.open("taxonomies.sqlite", "ncbi")
 mine = ncbi.apply("abrinca/")                     # a directory, or a list of directories and files
 mine.save("taxonomies.sqlite")                    # replaces ncbi:DATE in the file with the changed one
 [t.name for t in mine["abrinca:mag7"].lineage()]  # [..., 'Enterobacteriaceae', 'Abrincaea', 'Abrincaea mira', 'Abrincaea mira MAG 7']
-mine.genome("GCA_900000001.1").taxon              # the MAG
+mine.link("GCA_900000001.1").taxon                # the MAG
 ```
 
 A month later, **rebuild on the new dump** with the same command: `omnitax build -o taxonomies.sqlite ncbi --overlay abrinca/` (or `ncbi:2026-12-01`). The overlay is checked again against the new nodes.
@@ -99,7 +99,25 @@ Everything is checked **before anything is written**; all the problems are repor
 | the overlay changes a node of the taxonomy itself (parent, rank, name, attributes) | allowed, **one warning per node** saying what changed |
 | removing an id that is no node (removed already) | warning |
 
-The overlay's files are recorded in the provenance of the taxonomy (`tax.provenance["files"]`) with their sha256 and `"role": "overlay"`, next to the files of the source; `tax.sources` lists only the sources.
+The overlay's files are recorded in the provenance of the taxonomy (`tax.provenance["files"]`) with their sha256 and `"role": "overlay"`, next to the files of the source (the entries of the source have no `role`).
+
+## The same from Python data
+
+A script that makes its edits as it goes does not need files: `apply` takes the rows as Python data, with the columns of the files as keys (the other keys are attributes, and keep their
+types), and applies them after any files, **in one rebuild** (a copy of NCBI is about 90 s, so never one `apply` per row):
+
+```python
+mine = ncbi.apply(
+    "abrinca/",                                                          # files, if you have them too
+    nodes=[{"id": "abrinca:mag9", "parent": "abrinca:sp", "name": "MAG 9", "completeness": 98.1},
+           {"id": "564", "name": "Escherichia fergusonii"}],            # an existing node: only what is given changes
+    links=[{"key": "GCA_900000002.1", "node": "abrinca:mag9"}],
+    remove=["999"],
+)
+```
+
+Errors name the row (`nodes[1]: the parent nope is unknown`). In data, `"parent": None` makes a root (a blank cell of a file leaves the parent as it is). `ncbi.add(...)` and `ncbi.remove(...)` are
+`apply` of one row each (`remove` moves the children and the links to the parent, as it always did) and cost a rebuild each.
 
 ## Limits
 

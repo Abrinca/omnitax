@@ -1,16 +1,16 @@
-"""The three stores answer alike on raw loader output, not only on what a store has normalised.
+"""The stores answer alike on raw loader output, not only on what a store has normalised.
 
-One adversarial :class:`~omnitax.store.Rows` goes into ``MemoryStore`` and, through
-``write_taxonomy``, into ``SqliteStore`` and a ``RemoteStore`` over it; every primitive is compared.
+One adversarial :class:`~omnitax.store.Rows` goes, through ``write_taxonomy``, into a ``SqliteStore`` and a ``RemoteStore`` over it; every primitive is
+compared between the two.  The name searches are also compared with ``reference_search``, a plain Python ranking, in both of their SQL strategies.
 """
 
 from __future__ import annotations
 
 import pytest
 from conftest import client_for_app
+from reference_search import ReferenceSearch
 
 from omnitax.dbwrite import write_taxonomy
-from omnitax.memory import MemoryStore
 from omnitax.remote import RemoteStore
 from omnitax.server import create_app
 from omnitax.sqlite import SqliteStore
@@ -74,7 +74,7 @@ def stores(tmp_path_factory):
     path = tmp_path_factory.mktemp("stores") / "t.sqlite"
     write_taxonomy(path, adversarial_rows(), "custom", "t")
     sqlite, remote = SqliteStore(path), RemoteStore(client_for_app(create_app(path)))
-    yield {"memory": MemoryStore(adversarial_rows()), "sqlite": sqlite, "remote": remote}
+    yield {"sqlite": sqlite, "remote": remote}
     sqlite.close()
     remote.close()
 
@@ -83,11 +83,16 @@ IDS = ["1", "2", "3", "4", "5", "6", "7", "A", "B", "C", "D", "E", "G", "H", "l0
 BASES = ["GCF_1", "GCF_2", "GCF_3", "GCA_4", "GCF_5", "GCF_6", "GCF_7", "GCF_8", "GCF_9", "GCF_nope"]
 
 
+@pytest.fixture(scope="module")
+def reference() -> ReferenceSearch:
+    return ReferenceSearch(adversarial_rows())
+
+
 def compare(stores, call):
+    """``call`` on the file and on the server: the same answer, which is returned."""
     results = {name: call(store) for name, store in stores.items()}
-    assert results["sqlite"] == results["memory"], "sqlite differs from memory"
-    assert results["remote"] == results["memory"], "remote differs from memory"
-    return results["memory"]
+    assert results["remote"] == results["sqlite"], "remote differs from sqlite"
+    return results["sqlite"]
 
 
 def test_nodes(stores) -> None:
@@ -100,12 +105,13 @@ def test_nodes(stores) -> None:
     assert found["4"].id == "4"  # the old id of a live node is ignored
 
 
-def test_ancestors_children_names(stores) -> None:
+def test_ancestors_children_names(stores, reference) -> None:
     lineages = compare(stores, lambda s: s.ancestors(IDS))
     assert [r.id for r in lineages["A"]] == ["1", "2", "3"] and [r.id for r in lineages["7"]] == ["7"]
     children = compare(stores, lambda s: {k: sorted(v) for k, v in s.children(["1", "3", "B", "4", "nope"]).items()})  # in no particular order
     assert [r.id for r in children["B"]][:2] == ["4", "5"] and "4" not in children
     names = compare(stores, lambda s: s.names(["3", "A", "6", "4", "nope"]))
+    assert names == reference.names(["3", "A", "6", "4", "nope"])
     assert names["3"] == [("Three", "name"), ("Drei", "common name"), ("Tres", "synonym")] == names["A"]  # a name of an alias goes with the alias
     assert names["6"] == [] and names["4"] == [("Four", "name"), ("Four", "synonym")] and "nope" not in names
 
@@ -114,22 +120,30 @@ QUERIES = ["three", "t", "ur", "tres", "x", "", " ", "t ", "e. coli", "e coli k"
 
 
 @pytest.mark.parametrize("cap", [(3000, 20_000), (0, 0)])  # (0, 0): every prefix is one of very many names, every rank and class one of many
-@pytest.mark.parametrize("match", ["exact", "prefix", "substring"])  # fuzzy is a different method in memory and in a file
-def test_search(stores, match, cap, monkeypatch) -> None:
+@pytest.mark.parametrize("match", ["exact", "prefix", "substring"])  # fuzzy has no reference
+def test_search_agrees_with_the_reference(stores, reference, match, cap, monkeypatch) -> None:
     monkeypatch.setattr("omnitax.sqlite.CAP_STARTS", cap[0])
     monkeypatch.setattr("omnitax.sqlite.SMALL", cap[1])
     for text in QUERIES:
         for rank, classes in ((None, None), ("species", None), (None, ["name"]), ("strain", ["equivalent name", "authority"]), (None, ["synonym", "unique name"])):
             for limit in (1, 10):
-                compare(stores, lambda s, text=text, rank=rank, classes=classes, limit=limit: s.search(text, rank, match, limit, classes, None))
+                assert stores["sqlite"].search(text, rank, match, limit, classes, None) == reference.search(text, rank, match, limit, classes, None), (text, rank, classes, limit)
         for within in ("3", "2", "c0", "y1"):  # inside a subtree, also with a rank
             for rank in (None, "species"):
-                compare(stores, lambda s, text=text, rank=rank, within=within: s.search(text, rank, match, 10, None, within))
+                assert stores["sqlite"].search(text, rank, match, 10, None, within) == reference.search(text, rank, match, 10, None, within), (text, rank, within)
+
+
+def test_the_server_searches_as_the_file_does(stores, reference) -> None:
+    for text in QUERIES:
+        for match in ("exact", "prefix", "substring"):
+            compare(stores, lambda s, text=text, match=match: s.search(text, None, match, 10, None, None))
+        compare(stores, lambda s, text=text: s.search(text, "species", "prefix", 10, ["name", "synonym"], "2"))
+    assert compare(stores, lambda s: s.by_name(["Three", "escherichia coli", "x"])) == reference.by_name(["Three", "escherichia coli", "x"])
 
 
 def test_search_finds_what_it_should(stores) -> None:
-    ask = lambda text, match="prefix", classes=None: [h.rec.id for h in stores["memory"].search(text, None, match, 10, classes, None)]  # noqa: E731
-    assert [h.rec.id for h in stores["memory"].search("four", "species", "exact", 10, None, None)] == ["4"]  # a name and a synonym of one node: once
+    ask = lambda text, match="prefix", classes=None: [h.rec.id for h in stores["sqlite"].search(text, None, match, 10, classes, None)]  # noqa: E731
+    assert [h.rec.id for h in stores["sqlite"].search("four", "species", "exact", 10, None, None)] == ["4"]  # a name and a synonym of one node: once
     assert ask("e. coli") == ["m2", "m3"] and ask("mullers") == ["m1"] and ask("mayo") == ["m3"]
     assert ask("escherichia coli (m") == [] and ask("escherichia coli (m", classes=["authority"]) == ["m3"] and ask("escherichia coli (migula) castellani", "exact") == ["m3"]
 
@@ -177,7 +191,7 @@ def test_link_attrs_come_with_the_links_unless_not_wanted(stores) -> None:
 def test_links_come_back_in_the_order_they_went_in(tmp_path) -> None:
     rows = lambda: Rows([Rec("1", None, "no rank", "r")], links=[("Z_1.1", "1"), ("A_1.1", "1"), ("M_1.1", "1", None, "second"), ("A_1.1", "1", None, "second")])  # noqa: E731
     write_taxonomy(tmp_path / "t.sqlite", rows(), "custom", "t")
-    for store in (MemoryStore(rows()), SqliteStore(tmp_path / "t.sqlite"), RemoteStore(client_for_app(create_app(tmp_path / "t.sqlite")))):
+    for store in (SqliteStore(tmp_path / "t.sqlite"), RemoteStore(client_for_app(create_app(tmp_path / "t.sqlite")))):
         assert [(g.source, g.key) for g in store.rows().links] == [("taxonomy", "Z_1.1"), ("taxonomy", "A_1.1"), ("second", "M_1.1"), ("second", "A_1.1")]  # not sorted by key
 
 
@@ -191,7 +205,8 @@ def test_links_of_other_kinds_have_their_own_bases(stores) -> None:
 
 
 def test_matching_by_kind() -> None:
-    from omnitax.store import Link, link_bases, match_link
+    from omnitax.links import link_bases, match_link
+    from omnitax.store import Link
 
     def match(kind, key, *stored):
         by_base: dict = {}
@@ -208,10 +223,32 @@ def test_matching_by_kind() -> None:
     assert match("genome", "GCF_1", "GCF_1.2") == ["GCF_1.2"] and match("genome", "GCF_1.3", "GCF_1.2") == ["GCF_1.2"]  # genomes: a version stands for its number
 
 
+def test_matching_with_versions_databases_and_sources() -> None:
+    from omnitax.links import link_bases, match_link
+
+    def match(key, links, **options):
+        by_base: dict = {}
+        for k, node, source in links:
+            by_base.setdefault(link_bases("genome", [k])[0], []).append(Link(k, node, None, source, "genome"))
+        return [(g.key, g.node, g.source) for g in match_link("genome", key, by_base, **options)]
+
+    both = [("GCF_1.1", "x", "A"), ("GCA_1.1", "y", "A")]
+    assert match("GCF_1.1", both) == [("GCF_1.1", "x", "A")] and match("GCA_1.1", both) == [("GCA_1.1", "y", "A")]  # rule 1: the same key
+    assert match("GCF_1.1", both, gca_gcf=True) == [("GCF_1.1", "x", "A")]  # ... also when the other database is joined
+    assert match("GCF_1.2", both, gca_gcf=True) == [("GCA_1.1", "y", "A"), ("GCF_1.1", "x", "A")]  # no same key or version: every key of the number, so ambiguous
+    assert match("GCF_1.2", [("GCA_1.2", "y", "A"), ("GCF_1.1", "x", "A")], gca_gcf=True) == [("GCA_1.2", "y", "A")]  # rule 2: the same version, of the other database
+    assert match("GCF_1.2", [("GCA_1.2", "y", "A")]) == []  # without gca_gcf the other database is another genome
+
+    two = [("GCF_1.1", "x", "A"), ("GCF_1.1", "y", "B")]  # one key, two sources that disagree
+    assert match("GCF_1.1", two) == [("GCF_1.1", "x", "A")]  # first=True: the best source
+    assert match("GCF_1.1", two, first=False) == two  # first=False: they must agree, so it is ambiguous
+    assert match("GCF_1.1", two, sources=["B", "A"]) == [("GCF_1.1", "y", "B")] and match("GCF_1.1", two, sources=["B"]) == [("GCF_1.1", "y", "B")]
+    assert match("GCF_1.1", two, sources=["C"]) == []
+    assert match("GCF_1.1", [("GCF_1.1", "x", "A"), ("GCF_1.1", "x", "B")], first=False) == [("GCF_1.1", "x", "A")]  # they agree: the best
+
+
 def test_a_source_has_one_kind(tmp_path) -> None:
     rows = Rows([Rec("1", None, "no rank", "r")], links=[("GCF_1.1", "1", None, "s"), ("AB1", "1", None, "s", "seq", None)])
-    with pytest.raises(ValueError, match="two kinds"):
-        MemoryStore(rows)
     with pytest.raises(ValueError, match="two kinds"):
         write_taxonomy(tmp_path / "t.sqlite", rows, "custom", "t")
 
@@ -232,8 +269,6 @@ def test_link_sources_are_listed_in_build_order(stores) -> None:
 
 def test_a_genome_listed_twice_by_one_source_is_an_error_in_every_store(tmp_path) -> None:
     rows = Rows([Rec("1", None, "no rank", "r")], links=[("RS_GCF_1.1", "1"), ("GCF_1.1", "1")])  # one source lists it twice
-    with pytest.raises(ValueError, match="twice"):
-        MemoryStore(rows)
     with pytest.raises(ValueError, match="twice"):
         write_taxonomy(tmp_path / "t.sqlite", rows, "custom", "t")
     assert not (tmp_path / "t.sqlite").exists()  # nothing is left behind

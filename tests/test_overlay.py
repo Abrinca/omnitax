@@ -37,7 +37,7 @@ def test_nodes_and_links_are_added(backend, tmp_path) -> None:
     mag = ncbi["abrinca:mag7"]
     assert [t.name for t in mag.lineage()][1:] == ["Bacteria", "Abrincaea", "Abrincaea mira", "MAG 7"]
     assert mag.attrs == {"note": 7}  # a number stays a number
-    assert ncbi.genome("GCA_900000001.1").taxon.id == "abrinca:mag7"
+    assert ncbi.link("GCA_900000001.1").taxon.id == "abrinca:mag7"
     assert ncbi.link("mag7", "seq").taxon.id == "abrinca:mag7"
     assert ncbi["562"].name == "Escherichia coli"  # the rest is untouched
 
@@ -105,7 +105,7 @@ def test_links_are_checked_too(backend, tmp_path) -> None:
         with pytest.raises(OverlayError, match=problem):
             backend("ncbi:current").apply(overlay(tmp_path, "id\tparent\n", links))
     fixed = backend("ncbi:current").apply(overlay(tmp_path, "id\tparent\n", "key\tnode\nA_1.1\t12\n"))
-    assert fixed.genome("A_1.1").taxon.id == "562"
+    assert fixed.link("A_1.1").taxon.id == "562"
 
 
 def test_taxonomies_of_strings_may_have_new_ids_that_are_numbers(backend, tmp_path) -> None:
@@ -120,7 +120,7 @@ def test_the_files_are_in_the_provenance_with_their_role(tmp_path) -> None:
     entries = [f for f in ncbi.provenance["files"] if f.get("role") == "overlay"]
     assert {Path(f["source"]).name for f in entries} == {"nodes.tsv", "links.tsv"}
     assert entries[0]["sha256"] == hashlib.sha256((tmp_path / "nodes.tsv").read_bytes()).hexdigest()
-    assert all("overlay" not in s for s in ncbi.sources) and len(ncbi.sources) == 6
+    assert len(ncbi.provenance["files"]) == 6 + 2
 
 
 def test_build_applies_overlays_and_a_failure_leaves_the_file_alone(tmp_path) -> None:

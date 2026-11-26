@@ -93,6 +93,25 @@ schema 1 file) is replaced and files must be rebuilt.
   `Link`/`LinkSource`, `Genome` to `Linked(key, taxon, name, source, kind)`, `Rows.genomes`, `with_genomes`, `genome_sources`, the store primitives `genomes`/`genomes_under` and the endpoints `/genomes`, `/genomes_under`,
   `rows/genomes` to `links`/`links_under` (`POST /{taxonomy}/links` takes a `kind`), the `list`/`/taxonomies` fields to `links` and `link_sources`.  New: `Taxonomy.link`, `links`, `link_kinds`; `omnitax link --kind`, `translate --via`, `annotate --by link --kind`.
   Files written before this change must be rebuilt (the layout number is not bumped before the first release).
+- **No in-memory store; temporary files.** `MemoryStore` is gone: `load`, `subset`, `prune`, `apply`, `add`, `remove` and `with_links` build a SQLite file in a private
+  temporary directory (`$OMNITAX_TMPDIR`, else the system's; NCBI's is about 1.2 GB, so mind a RAM-disk `/tmp`) that its `Taxonomy` owns: `close()` removes it, and so does garbage
+  collection or the end of the program. `Taxonomy.build(rows, kind, version, provenance, path=None, fuzzy=None)` is the one way to make a taxonomy, `load(..., path=FILE, fuzzy=)` keeps the
+  file (`omnitax build` is that), `Taxonomy(store)` reads kind, version and provenance from the store, the temporary file has no fuzzy index unless asked, and `save()` of one copies the file to a new path
+  (`VACUUM INTO`) when the `fuzzy` matches. An edit is a rebuild (NCBI about 80 s), so `apply` takes Python data too, `apply(overlay, nodes=[...], links=[...], remove=[...])`,
+  for many edits in one rebuild; `add` and `remove` stay, as `apply` of one row. Measured on the real NCBI new_taxdump: temporary file 90.4 s and 1.25 GB before, 80.5 s and 1.18 GB after the
+  secondary indexes are created after the bulk insert (file with the fuzzy index 98.3 s, 1.33 GB, to 83.9 s, 1.27 GB); `temp_store = MEMORY` made it slower (138 s) and was not kept. GTDB 232: 7.5 s, 231 MB.
+  A record cache in `SqliteStore` (100,000 records, the upper levels every lineage passes through) takes 2,000 `consensus` of 20 GTDB species from 1.14 s to 0.67 s, and 2,000 `lineage_string` from 0.31 s to 0.12 s
+  (the dicts did 0.22 s and 0.01 s). The memory search ranking moved to `tests/reference_search.py` as the oracle of the SQL strategies.
+- **Layout number derived from the DDL** (`omnitax.schema.LAYOUT`, a CRC of the tables, indexes and index templates), so a file of an older development layout is refused at open with `LayoutError`
+  instead of failing in a query. Every file built before must be rebuilt (once).
+- **One link vocabulary.** `genome()` and `genomes()`, the `genome` command and `annotate --by genome` are gone: `link()` and `links()` default to the kind `genome`. `Taxonomy.sources` is gone
+  (`provenance["files"]` has the files); `write_taxdump(links=)` is `kind=` (`export-taxdump --kind`); `omnitax build --url` and `--header` are `--source-url` and `--custom-header` (they clashed with the
+  address options of the other commands). `links()` of the taxonomy's own kind with `sources` or `gca_gcf` is a `ValueError`.
+- Fixes: `search(classes=[])` is no filter on a server too (it was a 400); `write(columns=["leaves"])` no longer keeps a list per node (gigabytes on NCBI); `annotate --ambiguous first` is one batched lookup instead of one
+  per key, `lookup` two batched calls; the CLI's log handler follows `sys.stderr`.
+- Code: `consensus.py` (voting, `Placement`, the per-conversion defaults: `Defaults` lost `measured`, `DEFAULT_THRESHOLD` went), `_majority` split into the plain and the abstaining rule; `links.py` (key rules, `match_link` unfolded into its three
+  steps, `as_link`, `checked_links`) and `names.py` out of `store.py`, whose name ranking and tree numbering moved next to their only user, `dbwrite.py`; `read_overlay` has one reader per file kind. Sources: 4,950 lines before, 4,853 after;
+  tests 3,523, 3,830.
 - **Overlays.** `Taxonomy.apply(overlay)` and `omnitax build --overlay DIR` (repeatable) add, change and remove taxa and links from `nodes.tsv`, `links.tsv`, `remove.tsv` (the `custom` format; declarative, so it applies again to
   every newer dump); everything is checked before anything is written (merged parents followed, deleted or unknown parents, `parent_name` guard against reused taxids, numeric new ids, cycles, orphans), changes to the
   taxonomy's own nodes warn, the files are in the provenance with `"role": "overlay"`. A taxdump of an overlaid NCBI keeps NCBI's taxids and gives the new nodes TaxonKit-style ones, never one of NCBI's. Guide: *Adding your own taxa*.
