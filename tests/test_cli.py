@@ -129,6 +129,11 @@ class TestQueries:
         assert _main(capsys, *base, "--weight", "genome", "--cap", "G")[1][1][2:] == ["G2", "G2", "genus"]
         assert _main(capsys, *base, "C2")[1][1][2] == "T7" and _main(capsys, *base, "--cap", "C2")[1][1][2] == "F2"
 
+    def test_translate_min_informative(self, capsys) -> None:
+        base = ["translate", "-t", "absrc:t", "--to", "abdst:t"]
+        assert _main(capsys, *base, "Sg1")[1][1][2] == "XF" and _main(capsys, *base, "--min-informative", "0.2", "Sg1")[1][1][2] == "AG"
+        assert _main(capsys, *base, "--top", "0.9", "--min-informative", "0.2", "Sg1")[0] == 1  # abstention is for threshold
+
     def test_search_matches(self, capsys) -> None:
         assert [r[0] for r in _main(capsys, "search", "coli", "--match", "substring")[1][1:]] == ["562", "83333"]
         assert _main(capsys, "search", "zzz")[0] == 1 and _main(capsys, "search", "e. coli", "--match", "exact")[1][1][0] == "562"

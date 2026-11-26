@@ -153,6 +153,7 @@ class Bench:
                         tab[lvl, cid][node] += 1
             self.clades[variant] = {k: Clade(c, self.paths) for k, c in tab.items()}
         self.memo: dict = {}
+        self.judge = Judge(data)
 
     # -- the two rules on (clade - hidden) --
 
@@ -246,24 +247,148 @@ class Bench:
 # -- scoring ------------------------------------------------------------------
 
 
-class Score:
-    """Weighted outcome counts per (scenario, variant, rule, formal, level)."""
+class Judge:
+    """Scores a prediction against a truth, both nodes of standard rank.  The truth is lifted to its nearest *formal* ancestor
+    first (an informal species such as "Xanthomonadaceae bacterium" only says its family), so a prediction is
+
+    * ``correct``: an ancestor-or-self of the lifted truth;
+    * ``deeper``: a descendant of it, which the truth cannot contradict ("consistent, more specific");
+    * ``wrong``: in another branch.
+
+    Per rank R: the truth is *eligible* when it has an ancestor-or-self of rank R; a prediction is *judged* when it reaches R
+    and the truth is eligible, and *right* when its R-ancestor is the truth's."""
+
+    def __init__(self, data: dict) -> None:
+        self.paths, self.ridx, self.formal = data["paths"], data["ridx"], data["lift"][True]
+        self.where: dict = {}  # any node on a lineage -> (a lineage through it, its index there)
+        for path in self.paths.values():
+            for i, n in enumerate(path):
+                self.where.setdefault(n, (path, i))
+        self._ranks: dict = {}
+        self._memo: dict = {}
+        self.outcomes: list = []  # the distinct outcomes, by id
+        self._oid: dict = {}
+        self._ids: dict = {}
+
+    def ranks(self, n: int) -> tuple:
+        """The standard-rank ancestor-or-self of ``n`` at each rank index (0: none)."""
+        got = self._ranks.get(n)
+        if got is None:
+            path, i = self.where[n]
+            arr = [0] * len(LEVELS)
+            for m in path[: i + 1]:
+                if (k := self.ridx.get(m)) is not None:
+                    arr[k] = m
+            got = self._ranks[n] = tuple(arr)
+        return got
+
+    def lifted(self, truth: int) -> int:
+        return self.formal.get(truth) or truth
+
+    def oid(self, pred: int, truth: int) -> int:
+        """The id of the outcome of ``pred`` against ``truth`` (a few thousand distinct ones, so counting them is cheap)."""
+        key = (pred, truth)
+        got = self._oid.get(key)
+        if got is None:
+            outcome = self._compute(pred, truth)
+            got = self._oid[key] = self._ids.setdefault(outcome, len(self._ids))
+            if got == len(self.outcomes):
+                self.outcomes.append(outcome)
+        return got
+
+    def outcome(self, pred: int, truth: int) -> tuple:
+        """``(kind, predicted rank, truth rank, judged, right)``; kind 0 correct, 1 deeper, 2 wrong."""
+        key = (pred, truth)
+        got = self._memo.get(key)
+        if got is None:
+            got = self._memo[key] = self._compute(pred, truth)
+        return got
+
+    def _compute(self, pred: int, truth: int) -> tuple:
+        tf = self.lifted(truth)
+        pr, tr = self.ranks(pred), self.ranks(tf)
+        pi, ti = self.ridx[pred], self.ridx[tf]
+        kind = (0 if tr[pi] == pred else 2) if pi <= ti else (1 if pr[ti] == tf else 2)
+        judged = tuple(int(r <= pi and r <= ti) for r in range(len(LEVELS)))
+        return kind, pi, ti, judged, tuple(int(j and pr[r] == tr[r]) for r, j in enumerate(judged))
+
+
+class Stats:
+    """Weighted outcome counts of one group of queries."""
+
+    @classmethod
+    def from_outcomes(cls, judge: Judge, truths: Counter, outcomes: Counter) -> Stats:
+        """From the weights of the truths' rank indexes (every query) and of the outcome ids of the predictions (``Judge.oid``)."""
+        self = cls()
+        self.n = sum(truths.values())
+        self.elig = [sum(w for ti, w in truths.items() if ti >= r) for r in range(len(LEVELS))]
+        self.none = self.n - sum(outcomes.values())
+        for oid, w in outcomes.items():
+            kind, pi, ti, judged, right = judge.outcomes[oid]
+            self.ph[pi] += w
+            if kind == 2:
+                self.wrong += w
+            else:
+                self.ok += w * (kind == 0)
+                self.deeper += w * (kind == 1)
+                self.okhist[pi] += w
+                self.dist += w * (ti - pi)
+            for r in range(len(LEVELS)):
+                if judged[r]:
+                    self.judged[r] += w
+                    self.right[r] += w * right[r]
+        return self
 
     def __init__(self) -> None:
-        self.cells: dict = defaultdict(lambda: [0.0, 0.0, 0.0, [0.0] * 7, [0.0] * 7, 0.0])  # n ok none predhist okhist dist
+        n = len(LEVELS)
+        self.n = self.none = self.ok = self.deeper = self.wrong = self.dist = 0.0
+        self.ph, self.okhist, self.elig, self.judged, self.right = ([0.0] * n for _ in range(5))
 
-    def add(self, key, weight, bench: Bench, pred: int | None, truth: int):
-        cell = self.cells[key]
-        cell[0] += weight
+    def add(self, judge: Judge, weight: float, pred: int | None, truth: int) -> None:
+        self.n += weight
+        ti = judge.ridx[judge.lifted(truth)]
+        for r in range(ti + 1):
+            self.elig[r] += weight
         if pred is None:
-            cell[2] += weight
+            self.none += weight
             return
-        r = bench.ridx[pred]
-        cell[3][r] += weight
-        if pred in bench.paths[truth]:
-            cell[1] += weight
-            cell[4][r] += weight
-            cell[5] += weight * (bench.ridx[truth] - r)
+        kind, pi, ti, judged, right = judge.outcome(pred, truth)
+        self.ph[pi] += weight
+        if kind == 2:
+            self.wrong += weight
+        else:
+            self.ok += weight * (kind == 0)
+            self.deeper += weight * (kind == 1)
+            self.okhist[pi] += weight
+            self.dist += weight * (ti - pi)
+        for r in range(len(LEVELS)):
+            if judged[r]:
+                self.judged[r] += weight
+                self.right[r] += weight * right[r]
+
+    def __iadd__(self, other: Stats) -> Stats:
+        for f in ("n", "none", "ok", "deeper", "wrong", "dist"):
+            setattr(self, f, getattr(self, f) + getattr(other, f))
+        for f in ("ph", "okhist", "elig", "judged", "right"):
+            setattr(self, f, [a + b for a, b in zip(getattr(self, f), getattr(other, f))])
+        return self
+
+
+class Score:
+    """Outcomes per (scenario, variant, rule, formal, level): weights of the distinct (prediction, truth) pairs, tallied at the end."""
+
+    def __init__(self, judge: Judge) -> None:
+        self.judge, self.counts = judge, Counter()
+
+    def add(self, key, weight, pred: int | None, truth: int):
+        self.counts[(*key, pred, truth)] += weight
+
+    @property
+    def cells(self) -> dict:
+        cells: dict = defaultdict(Stats)
+        for (*key, pred, truth), w in self.counts.items():
+            cells[tuple(key)].add(self.judge, w, pred, truth)
+        return cells
 
 
 def run_logo(bench: Bench, score: Score, rng: random.Random, n_sample: int) -> dict:
@@ -314,43 +439,53 @@ def record(score: Score, key, res, truths, bench: Bench) -> None:
         for node, w in truths:
             for formal in (False, True):
                 if res[i] is None:
-                    score.add((*key, rule, formal, "none"), w, bench, None, node)
+                    score.add((*key, rule, formal, "none"), w, None, node)
                 else:
                     std, fml, lvl = res[i]
-                    score.add((*key, rule, formal, LEVELS[lvl]), w, bench, fml if formal else std, node)
+                    score.add((*key, rule, formal, LEVELS[lvl]), w, fml if formal else std, node)
 
 
 # -- reports ------------------------------------------------------------------
 
 
-def combine(cells, pred) -> list:
-    out = [0.0, 0.0, 0.0, [0.0] * 7, [0.0] * 7, 0.0]
+def combine(cells, pred) -> Stats:
+    out = Stats()
     for k, c in cells.items():
         if pred(k):
-            out[0] += c[0]; out[1] += c[1]; out[2] += c[2]; out[5] += c[5]
-            for j in range(7):
-                out[3][j] += c[3][j]; out[4][j] += c[4][j]
+            out += c
     return out
 
 
-def summary(c) -> dict:
-    n, ok, none, ph, oh, dist = c
-    pred = n - none
+def summary(c: Stats) -> dict:
+    """``precision``: (correct + deeper) / predicted, i.e. not wrong (a deeper prediction is consistent with a truth that is an
+    informal placeholder); ``strict``: correct only; ``correct``: not wrong, of all queries."""
+    n, pred = c.n, c.n - c.none
+    ok, deeper = c.ok + c.deeper, c.deeper
     return dict(
         n=n,
-        none=none / n if n else 0,
+        none=c.none / n if n else 0,
         precision=ok / pred if pred else 0,
+        strict=c.ok / pred if pred else 0,
+        deeper=deeper / pred if pred else 0,
         correct=ok / n if n else 0,
-        wrong=(pred - ok) / n if n else 0,
-        mean_rank=sum(i * w for i, w in enumerate(ph)) / pred if pred else 0,
-        mean_rank_correct=sum(i * w for i, w in enumerate(oh)) / ok if ok else 0,
-        rank_dist=dist / ok if ok else 0,
-        yield_=sum(i * w for i, w in enumerate(oh)) / n if n else 0,
-        correct_genus_plus=(oh[5] + oh[6]) / n if n else 0,
-        species=ph[6] / n if n else 0,
-        genus_plus=(ph[5] + ph[6]) / n if n else 0,
-        hist=[w / pred if pred else 0 for w in ph],
+        wrong=c.wrong / n if n else 0,
+        mean_rank=sum(i * w for i, w in enumerate(c.ph)) / pred if pred else 0,
+        mean_rank_correct=sum(i * w for i, w in enumerate(c.okhist)) / ok if ok else 0,
+        rank_dist=c.dist / ok if ok else 0,
+        yield_=sum(i * w for i, w in enumerate(c.okhist)) / n if n else 0,
+        correct_genus_plus=(c.okhist[5] + c.okhist[6]) / n if n else 0,
+        species=c.ph[6] / n if n else 0,
+        genus_plus=(c.ph[5] + c.ph[6]) / n if n else 0,
+        hist=[w / pred if pred else 0 for w in c.ph],
+        rank_precision=[r / j if j else 0 for r, j in zip(c.right, c.judged)],
+        rank_recall=[r / e if e else 0 for r, e in zip(c.right, c.elig)],
     )
+
+
+def rank_row(label: str, c: Stats) -> list[str]:
+    """``precision / recall`` (%) at each rank, domain .. species."""
+    s = summary(c)
+    return [label] + [f"{100 * p:.1f} / {100 * r:.1f}" for p, r in zip(s["rank_precision"], s["rank_recall"])]
 
 
 def table(rows, header) -> str:
@@ -374,6 +509,8 @@ def report(score: Score, outdir: Path, runtime: float, rss: float, info: dict) -
                         rule_name(rule),
                         f"{s['n']:.0f}",
                         f"{100 * s['precision']:.2f}",
+                        f"{100 * s['strict']:.2f}",
+                        f"{100 * s['deeper']:.2f}",
                         f"{100 * s['correct']:.2f}",
                         f"{100 * s['wrong']:.2f}",
                         f"{100 * s['none']:.2f}",
@@ -387,7 +524,7 @@ def report(score: Score, outdir: Path, runtime: float, rss: float, info: dict) -
                 )
             md.append(
                 f"### {title}{', formal=True' if formal else ''} (members under uninformative subtrees excluded)\n\n"
-                + table(rows, ["rule", "n", "precision %", "correct %", "wrong %", "none %", "mean rank", "species %", "genus+ %", "rank dist (correct)", "yield", "correct genus+ %"])
+                + table(rows, ["rule", "n", "precision % (not wrong)", "strict % (correct only)", "deeper % (consistent, finer than a placeholder truth)", "correct %", "wrong %", "none %", "mean rank", "species %", "genus+ %", "rank dist (correct)", "yield", "correct genus+ %"])
             )
     for scenario, title in (("logo_sample", "Leave-one-genome-out, species-balanced sample"), ("logo_small", "Leave-one-genome-out, small species (all genomes)")):
         rows = []
@@ -402,9 +539,9 @@ def report(score: Score, outdir: Path, runtime: float, rss: float, info: dict) -
         for rule in RULES:
             for lvl in LEVELS[::-1] + ("none",):
                 c = combine(cells, lambda k: k[:2] == (scenario, "excl") and k[2] == rule and not k[3] and k[4] == lvl)
-                if c[0]:
+                if c.n:
                     s = summary(c)
-                    rows.append([rule_name(rule), lvl, f"{c[0]:.0f}", f"{100 * s['precision']:.2f}", f"{s['mean_rank']:.2f}", f"{s['rank_dist']:.2f}"])
+                    rows.append([rule_name(rule), lvl, f"{c.n:.0f}", f"{100 * s['precision']:.2f}", f"{s['mean_rank']:.2f}", f"{s['rank_dist']:.2f}"])
         md.append(f"### {title}: by GTDB clade level used\n\n" + table(rows, ["rule", "level", "n", "precision %", "mean pred rank", "rank dist"]))
         rows = []
         for rule in RULES:
@@ -419,13 +556,16 @@ def report(score: Score, outdir: Path, runtime: float, rss: float, info: dict) -
             b = summary(combine(cells, lambda k: k[:2] == (scenario, "all") and k[2] == rule and not k[3]))
             rows.append([scenario, rule_name(rule), f"{100 * a['precision']:.2f}", f"{a['mean_rank']:.2f}", f"{100 * b['precision']:.2f}", f"{b['mean_rank']:.2f}"])
     md.append("### Without excluding uninformative members (`all`) vs excluding (`excl`)\n\n" + table(rows, ["scenario", "rule", "excl precision %", "excl mean rank", "all precision %", "all mean rank"]))
+    for scenario, title in (("logo", "Leave-one-genome-out"), ("lso", "Leave-one-species-out")):
+        rows = [rank_row(rule_name(rule), combine(cells, lambda k: k[:2] == (scenario, "excl") and k[2] == rule and not k[3])) for rule in RULES]
+        md.append(f"### {title}: precision / recall (%) at each rank\n\nprecision = right / (predictions that reach the rank, truth has it); recall = right / (truths that have the rank).\n\n" + table(rows, ["rule"] + list(STANDARD_RANKS)))
     md.append(f"Runtime {runtime:.0f} s, peak RSS {rss / 1024:.0f} MB.  Sample: {info}")
     text = "\n\n".join(md) + "\n"
     (outdir / "consensus.md").write_text(text)
     with open(outdir / "consensus.csv", "w") as out:
-        out.write("scenario,variant,rule,param,formal,level,n,correct,none,dist_sum," + ",".join(f"pred_{r}" for r in STANDARD_RANKS) + "," + ",".join(f"ok_{r}" for r in STANDARD_RANKS) + "\n")
+        out.write("scenario,variant,rule,param,formal,level,n,correct,deeper,wrong,none,dist_sum," + ",".join(f"{f}_{r}" for f in ("pred", "ok", "elig", "judged", "right") for r in STANDARD_RANKS) + "\n")
         for (scenario, variant, rule, formal, lvl), c in sorted(cells.items(), key=str):
-            out.write(f"{scenario},{variant},{rule[0]},{rule[1]},{int(formal)},{lvl},{c[0]:.4f},{c[1]:.4f},{c[2]:.4f},{c[5]:.4f}," + ",".join(f"{x:.4f}" for x in c[3] + c[4]) + "\n")
+            out.write(f"{scenario},{variant},{rule[0]},{rule[1]},{int(formal)},{lvl},{c.n:.4f},{c.ok:.4f},{c.deeper:.4f},{c.wrong:.4f},{c.none:.4f},{c.dist:.4f}," + ",".join(f"{x:.4f}" for f in (c.ph, c.okhist, c.elig, c.judged, c.right) for x in f) + "\n")
     plot(best, outdir)
     return text
 
@@ -517,7 +657,7 @@ def main() -> None:
             cache.write_bytes(pickle.dumps({k: v for k, v in data.items() if k != "ncbi"}))
     bench = Bench(data)
     rng = random.Random(args.seed)
-    score = Score()
+    score = Score(bench.judge)
     info = {}
     info["logo"] = run_logo(bench, score, rng, args.sample)
     log("leave-one-genome-out done", info["logo"])

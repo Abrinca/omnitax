@@ -18,7 +18,7 @@ from omnitax.store import name_pref, node_key
 
 def test_save_and_open_several_taxonomies(ncbi_file: Path) -> None:
     labels = [e["label"] for e in omnitax.taxonomies(ncbi_file)]
-    assert labels == ["custom:unit", "custom:t", "dst:t", "gen:t", "gen2:t", "gtdb:mt", "gtdb:v1", "gtdb:v2", "gtdb:232", "multi:t", "names:t", "ncbi:mt", "ncbi:current", "ncbi:linked", "plain:t", "src:t", "tgt:t"]
+    assert labels == ["abdst:t", "absrc:t", "custom:unit", "custom:t", "dst:t", "gen:t", "gen2:t", "gtdb:mt", "gtdb:v1", "gtdb:v2", "gtdb:232", "multi:t", "names:t", "ncbi:mt", "ncbi:current", "ncbi:linked", "plain:t", "src:t", "tgt:t"]
     entry = next(e for e in omnitax.taxonomies(ncbi_file) if e["label"] == "ncbi:current")
     assert entry["nodes"] == 13 and entry["aliases"] == 2 and entry["fuzzy"] is True
     assert omnitax.open(ncbi_file, "gtdb")["g__Escherichia"].name == "Escherichia"  # a bare kind

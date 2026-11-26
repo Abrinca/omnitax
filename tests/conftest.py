@@ -58,6 +58,42 @@ def weight_trees() -> dict[str, Taxonomy]:
     return {"src": src, "dst": dst, "plain": plain}
 
 
+def abstain_trees() -> dict[str, Taxonomy]:
+    """GlobDB-like trouble: members that NCBI files as informal species ("Xanthomonadaceae bacterium", ``specified_species`` 0) under a
+    family, class, phylum or domain.  ``absrc`` has three GTDB clades of one genome per species: ``Sg1`` (g__Arenimonas: 3 genomes in genus
+    Arenimonas of ``abdst``, 7 informal under its family), ``Sg2`` (g__Ruminococcoides: 3 in genus Ruminococcus, 3 informal under
+    the family, 2 under the class) and ``So`` (o__Aenigmatarchaeales: 6 informal under the phylum, 4 under the domain)."""
+    from omnitax.store import Rec, Rows
+
+    def real(i: str, p: str | None, rank: str, name: str | None = None) -> Rec:
+        return Rec(i, p, rank, name or i)
+
+    def informal(i: str, p: str) -> Rec:
+        return Rec(i, p, "species", f"{p} bacterium {i}", {"specified_species": 0})
+
+    dst_nodes = [
+        real("D1", None, "domain"), real("PH", "D1", "phylum"), real("GC", "PH", "class"), real("XF", "GC", "family"), real("AG", "XF", "genus"), real("SG", "XF", "genus"),
+        *(real(f"A{i}", "AG", "species") for i in (1, 2, 3)), real("St1", "SG", "species"), informal("PX1", "XF"), informal("PX2", "XF"),
+        real("BP", "D1", "phylum"), real("CC", "BP", "class"), real("OF", "CC", "family"), real("RG", "OF", "genus"),
+        *(real(f"r{i}", "RG", "species") for i in (1, 2, 3)), *(informal(f"PO{i}", "OF") for i in (1, 2, 3)), *(informal(f"PC{i}", "CC") for i in (1, 2)),
+        real("D2", None, "domain"), real("AP", "D2", "phylum"), *(informal(f"PA{i}", "AP") for i in range(1, 7)), *(informal(f"PD{i}", "D2") for i in range(1, 5)),
+    ]
+    homes = {  # the NCBI node of each genome of the three clades, in order
+        "Sg1": ["A1", "A2", "A3", "PX1", "PX1", "PX1", "PX1", "PX2", "PX2", "PX2"],
+        "Sg2": ["r1", "r2", "r3", "PO1", "PO2", "PO3", "PC1", "PC2"],
+        "So": ["PA1", "PA2", "PA3", "PA4", "PA5", "PA6", "PD1", "PD2", "PD3", "PD4"],
+    }
+    src_nodes = [real("SB", None, "domain"), real("SA", None, "domain"), real("Sg1", "SB", "genus", "g__Arenimonas"), real("Sg2", "SB", "genus", "g__Ruminococcoides"), real("So", "SA", "order", "o__Aenigmatarchaeales")]
+    src_genomes, dst_genomes = [], []
+    for clade, nodes in homes.items():
+        for n, home in enumerate(nodes):
+            species = f"{clade}s{n}"
+            src_nodes.append(real(species, clade, "species"))
+            src_genomes.append((f"GCF_{len(src_genomes) + 1:09d}.1", species))
+            dst_genomes.append((f"GCF_{len(dst_genomes) + 1:09d}.1", home))
+    return {"absrc": Taxonomy.from_rows(Rows(src_nodes, genomes=src_genomes), "absrc", "t"), "abdst": Taxonomy.from_rows(Rows(dst_nodes, genomes=dst_genomes), "abdst", "t")}
+
+
 def genome_trees() -> dict[str, Taxonomy]:
     """Accession versions and sources.  ``gen`` has GCF_1 in two versions (at B and C), GCF_2 in one (at B),
     GCA_3.1 at B and GCF_3.1 at C, and GCA_4.1 at B; ``gen2`` has GCF_2.2 and GCA_3.1 at X, GCF_4.1 at Y, and GCF_1.7 at Y and GCF_1.8 at X."""
@@ -119,7 +155,7 @@ def ncbi_file(tmp_path_factory) -> Path:
     Taxonomy(ncbi.with_genomes(gtdb_links()).store, "ncbi", "linked").save(path)
     load_gtdb().save(path)
     omnitax.load("custom", "t", files=[DATA / "custom.tsv"]).save(path)
-    for tree in (*weight_trees().values(), *genome_trees().values(), name_tree()):
+    for tree in (*weight_trees().values(), *genome_trees().values(), *abstain_trees().values(), name_tree()):
         tree.save(path)
     return path
 

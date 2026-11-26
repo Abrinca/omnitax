@@ -87,6 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--cap", action="store_true", help="never answer finer than the source node (compared on standard ranks)")
             command.add_argument("--threshold", type=float, default=None, help="the deepest node holding more than this share of the genomes [0.9]")
             command.add_argument("--top", type=float, metavar="SHARE", help="instead: the LCA of the most common nodes covering this share")
+            command.add_argument("--min-informative", type=float, metavar="SHARE", help="votes above a node abstain there (informal species count as their family, ...), if at least this share of the weight does not abstain [off]")
         if name in ("translate", "genome"):
             command.add_argument("--gca-gcf", action="store_true", help="GCA_ and GCF_ accessions of one number are one genome [two]")
             command.add_argument("--source", action="append", metavar="LABEL", help="use only the genome links of this source; repeat for several, best first [all; they must agree]")
@@ -289,7 +290,7 @@ def cmd_translate(args: argparse.Namespace) -> int:
     with _connect(args) as tax, _connect(args, args.to) as other:
         _row("id", "name", "to_id", "to_name", "to_rank", *(("support", "total") if args.details else ()))
         for query in args.queries:
-            result = tax.translate(query, other, weight=args.weight, cap=args.cap, gca_gcf=args.gca_gcf, sources=args.source, other_sources=args.to_source, threshold=args.threshold, top=args.top, details=args.details)
+            result = tax.translate(query, other, weight=args.weight, cap=args.cap, gca_gcf=args.gca_gcf, sources=args.source, other_sources=args.to_source, threshold=args.threshold, top=args.top, min_informative=args.min_informative, details=args.details)
             target = result.taxon if args.details else result
             extra = (f"{result.support:.4g}", f"{result.total:.4g}") if args.details else ()
             _row(query, tax[query].name, *((target.id, target.name, target.rank) if target else (None, None, None)), *extra)

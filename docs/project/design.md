@@ -228,6 +228,14 @@ the number of genomes behind it):
   `ValueError`.
 * Ties are broken the same way everywhere, so the input order never matters: the deeper node, then
   (for `threshold`) the heavier, then the smaller id.
+* `min_informative=f` (off by default; with `threshold` only): **abstention**.  Votes on informal species are lifted to their nearest
+  formal ancestor (with `ranks`, to the nearest ancestor of one of them), and when a node X is judged the votes whose node is a *proper
+  ancestor* of X are not in X's total (they say nothing below their node); votes in other branches still count against, and the weight
+  left must be at least `f` of all the weight (the guard against one informative vote among many placeholders).
+  Passing means `support(X) > threshold * (total - abstaining(X))`, which is monotone down the tree (a failing node fails all its descendants),
+  so the deepest passing node is found among `where[id] = (depth, abstaining weight)` of one pass over the vote paths.  `top=` has no
+  abstention (it is a different rule: a fixed share of the heaviest votes); asking for both is a `ValueError`.  A `Placement` has the
+  `support`, the informative `total` and the `abstained` weight.  The benchmark (below) picked the guard and shows precision and recall per rank.
 * `exclude`: subtrees whose members do not vote (for NCBI: *unclassified
   sequences*, *other sequences*, *environmental samples*;
   `tax.uninformative`).

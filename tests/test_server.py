@@ -141,7 +141,7 @@ def test_routes_mount_into_another_starlette_app(ncbi_file) -> None:
     """A host app mounts the routes of a catalog under any prefix; they share no state with it."""
     app = Starlette(routes=[Mount("/taxonomy", routes=taxonomy_routes(Catalog(ncbi_file)))])
     with TestClient(app) as client:
-        assert len(client.get("/taxonomy/taxonomies").json()["taxonomies"]) == 17
+        assert len(client.get("/taxonomy/taxonomies").json()["taxonomies"]) == 19
         assert client.post("/taxonomy/ncbi:current/nodes", json={"ids": ["562"]}).json()["nodes"]["562"][3] == "Escherichia coli"
         assert client.post("/taxonomy/ncbi:current/nodes", json={}).status_code == 400
         assert not hasattr(app.state, "catalog")

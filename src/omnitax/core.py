@@ -42,13 +42,15 @@ type Sources = str | Sequence[str] | None
 
 class Placement(NamedTuple):
     """A consensus with its evidence (``details=True``): the ``taxon`` (or ``None``), the weight
-    ``support`` of the votes at or below it, the ``total`` voting weight, and every vote as
-    ``(taxon, weight)``, heaviest first."""
+    ``support`` of the votes at or below it, the ``total`` weight that counted at its level, and every vote as
+    ``(taxon, weight)``, heaviest first.  With ``min_informative`` the votes above the taxon abstained: ``abstained``
+    is their weight, ``total`` the rest (``total + abstained`` is the weight of all votes)."""
 
     taxon: Taxon | None
     support: float
     total: float
     votes: list[tuple[Taxon, float]]
+    abstained: float = 0.0
 
     @property
     def share(self) -> float:
@@ -201,11 +203,17 @@ def _tidy(weight: float) -> float:
     return float(f"{weight:.12g}")
 
 
-def _votes(lineages: Mapping[str, list[Rec]], weights: Mapping[str, float], skip: set[str]) -> list[tuple[list[Rec], float]]:
-    """Who votes, as ``(lineage, weight)`` merged per leaf node: the ids with a lineage that does not pass through ``skip``."""
+def _votes(lineages: Mapping[str, list[Rec]], weights: Mapping[str, float], skip: set[str], lift: bool = False, ranks: Sequence[str] | None = None) -> list[tuple[list[Rec], float]]:
+    """Who votes, as ``(lineage, weight)`` merged per leaf node: the ids with a lineage that does not pass through ``skip``.
+    ``lift``: a vote on an informal species (or below one) is a vote for its nearest formal ancestor, and when ``ranks`` are
+    given for its nearest ancestor of one of them ("unclassified X" nodes between are no taxa): it says nothing finer."""
     merged: dict[str, tuple[list[Rec], float]] = {}
     for key, weight in weights.items():
         chain = lineages.get(key)
+        if chain and lift:
+            chain = chain[: next((i for i, r in enumerate(chain) if not _formal(r)), len(chain))]
+            if ranks is not None:
+                chain = chain[: next((i + 1 for i in range(len(chain) - 1, -1, -1) if chain[i].rank in ranks), 0)]
         if chain and not any(r.id in skip for r in chain):
             merged[chain[-1].id] = (chain, merged.get(chain[-1].id, (chain, 0.0))[1] + weight)
     return list(merged.values())
@@ -221,33 +229,65 @@ def _lca(paths: Sequence[Sequence[str]]) -> str | None:
     return common[-1] if common else None
 
 
-def _decide(votes: Sequence[tuple[list[Rec], float]], threshold: float | None, top: float | None) -> str | None:
+def _decide(votes: Sequence[tuple[list[Rec], float]], threshold: float | None, top: float | None, min_informative: float | None = None) -> str | None:
     """The id of the consensus node of ``votes`` (see :meth:`Taxonomy.consensus`)."""
     if threshold is not None and top is not None:
         raise ValueError("give threshold or top, not both")
+    if min_informative is not None and top is not None:
+        raise ValueError("min_informative goes with threshold, not top")
     paths = [([r.id for r in chain], weight) for chain, weight in votes]
     total = sum(weight for _, weight in paths)
     if not paths:
         return None
     if top is not None:
-        chosen, covered = [], 0.0
-        for path, weight in sorted(paths, key=lambda p: (-round(p[1], 9), -len(p[0]), p[0][-1])):
-            chosen.append(path)
-            covered += weight
-            if covered >= top * total * (1 - EPSILON):
-                break
-        return _lca(chosen)
+        return _top(paths, top, total)
     threshold = DEFAULT_THRESHOLD if threshold is None else threshold
-    if threshold >= 1.0:
+    if threshold >= 1.0 and min_informative is None:
         return _lca([path for path, _ in paths])
-    counts: Counter[str] = Counter()
+    return _majority(paths, threshold, min_informative, total)
+
+
+def _top(paths: Sequence[tuple[list[str], float]], top: float, total: float) -> str | None:
+    """multitax's heuristic: the LCA of the heaviest votes that cover ``top`` of the weight."""
+    chosen, covered = [], 0.0
+    for path, weight in sorted(paths, key=lambda p: (-round(p[1], 9), -len(p[0]), p[0][-1])):
+        chosen.append(path)
+        covered += weight
+        if covered >= top * total * (1 - EPSILON):
+            break
+    return _lca(chosen)
+
+
+def _majority(paths: Sequence[tuple[list[str], float]], threshold: float, min_informative: float | None, total: float) -> str | None:
+    """The deepest node that more than ``threshold`` of the weight that does not abstain there has as ancestor-or-self."""
+    counts: defaultdict[str, float] = defaultdict(float)
     for path, weight in paths:
         for id in path:
             counts[id] += weight
-    best = min(  # the deeper node, then the heavier, then the smaller id
-        ((-depth, -counts[id], id) for path, _ in paths for depth, id in enumerate(path) if counts[id] > threshold * total * (1 + EPSILON)),
-        default=None,
-    )
+    if min_informative is None:
+        limit = threshold * total * (1 + EPSILON)
+        best = min(((-depth, -counts[id], id) for path, _ in paths for depth, id in enumerate(path) if counts[id] > limit), default=None)  # the deeper node, then the heavier, then the smaller id
+        return best[2] if best else None
+    own: defaultdict[str, float] = defaultdict(float)  # the weight of the votes that end at a node
+    for path, weight in paths:
+        own[path[-1]] += weight
+    where: dict[str, tuple[int, float]] = {}  # node -> (depth, weight of the votes at its proper ancestors, which abstain there)
+    for path, _ in paths:
+        j = len(path)
+        while j and path[j - 1] not in where:  # the nodes above the first known one are known already
+            j -= 1
+        above = where[path[j - 1]][1] + own[path[j - 1]] if j else 0.0
+        for depth in range(j, len(path)):
+            where[path[depth]] = (depth, above)
+            above += own[path[depth]]
+    best = None
+    for id, (depth, above) in where.items():
+        informative = total - above
+        if informative < min_informative * total * (1 - EPSILON):
+            continue
+        if counts[id] >= informative * (1 - EPSILON) if threshold >= 1.0 else counts[id] > threshold * informative * (1 + EPSILON):
+            key = (-depth, -counts[id], id)
+            best = key if best is None or key < best else best
     return best[2] if best else None
 
 
@@ -481,10 +521,10 @@ class Taxonomy:
         return self.consensus(nodes, threshold=1.0)
 
     @overload
-    def consensus(self, nodes: Mapping[Id, float] | Ids, threshold: float | None = None, *, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, details: Literal[False] = False) -> Taxon | None: ...
+    def consensus(self, nodes: Mapping[Id, float] | Ids, threshold: float | None = None, *, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | None = None, details: Literal[False] = False) -> Taxon | None: ...
     @overload
-    def consensus(self, nodes: Mapping[Id, float] | Ids, threshold: float | None = None, *, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, details: Literal[True]) -> Placement: ...
-    def consensus(self, nodes, threshold=None, *, top=None, exclude=(), ranks=None, formal=False, details=False):
+    def consensus(self, nodes: Mapping[Id, float] | Ids, threshold: float | None = None, *, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | None = None, details: Literal[True]) -> Placement: ...
+    def consensus(self, nodes, threshold=None, *, top=None, exclude=(), ranks=None, formal=False, min_informative=None, details=False):
         """The node that best summarizes ``nodes`` (ids, or ``{id: weight}``).
 
         ``threshold=t`` (default 0.9): the deepest node that strictly more than ``t`` of the
@@ -494,14 +534,23 @@ class Taxonomy:
         Nodes in or below ``exclude`` and unknown ids do not vote.  ``ranks``/``formal`` lift the
         answer to :meth:`Taxon.closest`, which is ``None`` when nothing at or above the result has
         one of the ``ranks``: the signal to try a larger clade.  ``details=True`` returns a
-        :class:`Placement` (the taxon, its support, the voting weight and the votes) instead of the taxon.
+        :class:`Placement` (the taxon, its support, the weight that counted, the weight that abstained and the votes) instead of the taxon.
+
+        ``min_informative=f`` (``None``: off; goes with ``threshold``, not ``top``) lets votes **abstain**.  A vote on an informal
+        species (``specified_species`` false: "Xanthomonadaceae bacterium") is first lifted to its nearest formal ancestor (and with ``ranks``
+        to its nearest ancestor of one of them: NCBI files such species under "unclassified X" nodes, which are no taxa); then, when a
+        node is judged, the votes on its proper ancestors abstain: they say nothing against it, since they say nothing below
+        their own node (votes in other branches still count against).  So 99 genomes only known as the family and one as the genus
+        *Arenimonas* would give the genus.  The guard: the weight that did not abstain at a node must be at least ``f`` of all
+        the weight, so that the one genome cannot decide alone (``f=0`` has no guard; the 99 and 1 above need ``f`` of at most
+        0.01 to give the genus).  A :class:`Placement` has the ``support`` and the informative ``total`` of the answer and the ``abstained`` weight.
         """
         weights = {_id(k): w for k, w in nodes.items()} if isinstance(nodes, Mapping) else Counter(_ids(nodes))
-        lineages = self.store.ancestors(list(weights), attrs=formal or details)  # only ids vote; attrs tell the informal species (and fill the taxa of a Placement)
+        lineages = self.store.ancestors(list(weights), attrs=formal or details or min_informative is not None)  # only ids vote; attrs tell the informal species (and fill the taxa of a Placement)
         skip = {r.id for r in self.store.nodes(_ids(exclude)).values()}
-        votes = _votes(lineages, weights, skip)
-        taxon = self._answer(_decide(votes, threshold, top), votes, ranks, formal)
-        return self._placement(taxon, votes) if details else taxon
+        votes = _votes(lineages, weights, skip, min_informative is not None, ranks)
+        taxon = self._answer(_decide(votes, threshold, top, min_informative), votes, ranks, formal)
+        return self._placement(taxon, votes, min_informative is not None) if details else taxon
 
     def _answer(self, found: str | None, votes: Sequence[tuple[list[Rec], float]], ranks: Sequence[str] | None, formal: bool) -> Taxon | None:
         """The node ``found`` (on the lineage of some vote), lifted to its closest of ``ranks``."""
@@ -512,18 +561,23 @@ class Taxonomy:
         rec = _closest(chain, ranks, formal) if ranks is not None or formal else chain[-1]
         return self.get(rec.id) if rec else None  # fetched again: the lineage may have come without attrs
 
-    def _placement(self, taxon: Taxon | None, votes: Sequence[tuple[list[Rec], float]]) -> Placement:
+    def _placement(self, taxon: Taxon | None, votes: Sequence[tuple[list[Rec], float]], abstain: bool = False) -> Placement:
         """The evidence of an answer; the lineages of the votes came with their attributes (``details``), so no fetch.  The
         weights are sums of fractions: rounded to 12 significant digits, which is far above their float noise."""
         support = sum(w for chain, w in votes if taxon and any(r.id == taxon.id for r in chain))
+        above: set[str] = set()  # the proper ancestors of the taxon: votes that end there abstain
+        if abstain and taxon:
+            chain = next(c for c, _ in votes if any(r.id == taxon.id for r in c))
+            above = {r.id for r in chain[: next(i for i, r in enumerate(chain) if r.id == taxon.id)]}
+        abstained = sum(w for chain, w in votes if chain[-1].id in above)
         ordered = sorted(((self._taxon(chain[-1]), _tidy(w)) for chain, w in votes), key=lambda v: (-v[1], v[0].id))
-        return Placement(taxon, _tidy(support), _tidy(sum(w for _, w in votes)), ordered)
+        return Placement(taxon, _tidy(support), _tidy(sum(w for _, w in votes) - abstained), ordered, _tidy(abstained))
 
     @overload
-    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool = False, gca_gcf: bool = False, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, details: Literal[False] = False) -> Taxon | None: ...
+    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool = False, gca_gcf: bool = False, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | None = None, details: Literal[False] = False) -> Taxon | None: ...
     @overload
-    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool = False, gca_gcf: bool = False, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, details: Literal[True]) -> Placement: ...
-    def translate(self, node, other, *, weight="leaf", cap=False, gca_gcf=False, sources=None, other_sources=None, threshold=None, top=None, exclude=(), ranks=None, formal=False, details=False):
+    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool = False, gca_gcf: bool = False, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | None = None, details: Literal[True]) -> Placement: ...
+    def translate(self, node, other, *, weight="leaf", cap=False, gca_gcf=False, sources=None, other_sources=None, threshold=None, top=None, exclude=(), ranks=None, formal=False, min_informative=None, details=False):
         """``node`` as a node of ``other``: the consensus (see :meth:`consensus`) of the nodes of
         ``other`` that hold the genomes below ``node``.  Needs genomes in both taxonomies, joined
         by accession as in :meth:`genomes` (``gca_gcf`` as there; an ambiguous accession does not vote).
@@ -550,7 +604,7 @@ class Taxonomy:
         under = self._genomes_under(source.id, self._precedence(sources))  # accession -> the source node holding it
         mapped = {a: m[0].node for a, m in other._matches(under, gca_gcf, other._precedence(other_sources), first=True) if len(m) == 1}
         skip = {r.id for r in other.store.nodes(_ids(exclude)).values()}
-        lineages = other.store.ancestors(sorted(set(mapped.values())), attrs=formal or details)  # one fetch, for the exclusion, the vote and the Placement
+        lineages = other.store.ancestors(sorted(set(mapped.values())), attrs=formal or details or min_informative is not None)  # one fetch, for the exclusion, the vote and the Placement
         if skip:  # genomes of excluded nodes do not vote, nor share a leaf's weight
             excluded = {n for n in set(mapped.values()) if any(r.id in skip for r in lineages.get(n, ()))}  # per node, not per genome
             mapped = {a: n for a, n in mapped.items() if n not in excluded}
@@ -561,11 +615,11 @@ class Taxonomy:
             counts = Counter()
             for accession, target in mapped.items():
                 counts[target] += 1 / size[under[accession]]
-        votes = _votes(lineages, counts, skip)
-        taxon = other._answer(_decide(votes, threshold, top), votes, ranks, formal)
+        votes = _votes(lineages, counts, skip, min_informative is not None, ranks)
+        taxon = other._answer(_decide(votes, threshold, top, min_informative), votes, ranks, formal)
         if taxon and cap:
             taxon = self._capped(source, taxon)
-        return other._placement(taxon, votes) if details else taxon
+        return other._placement(taxon, votes, min_informative is not None) if details else taxon
 
     @staticmethod
     def _capped(source: Taxon, result: Taxon) -> Taxon:

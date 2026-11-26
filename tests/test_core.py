@@ -810,3 +810,55 @@ def test_translate_between_gtdb_releases(v1, v2) -> None:
     split = v1.translate("g__GGG", v2, details=True)  # one genus split in two
     assert split.taxon.id == "f__F" and {t.id for t, _ in split.votes} == {"s__GGG 1 H", "s__GGG 2 H"}
     assert v1.translate("g__GGG", v2, top=0.5, cap=True).id == "g__GGG 1"  # the tie goes to the smaller id
+
+
+# -- abstention ---------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def absrc(backend):
+    return backend("absrc:t")
+
+
+@pytest.fixture(scope="module")
+def abdst(backend):
+    return backend("abdst:t")
+
+
+def test_without_abstention_placeholders_vote_against_the_lower_ranks(absrc, abdst) -> None:
+    kw = {"ranks": STANDARD_RANKS}
+    assert absrc.translate("Sg1", abdst, **kw).id == "XF"  # 3 of 10 are in the genus
+    assert absrc.translate("Sg2", abdst, **kw).id == "CC"  # the family has 6 of 8, the class all
+    assert absrc.translate("So", abdst, **kw).id == "D2"  # 6 of 10 under the phylum
+
+
+def test_votes_above_a_node_abstain_there_and_the_guard_keeps_thin_evidence_out(absrc, abdst) -> None:
+    kw = {"ranks": STANDARD_RANKS}
+    assert absrc.translate("Sg1", abdst, min_informative=0.2, **kw).id == "AG"  # g__Arenimonas: the 7 placeholders say nothing below the family
+    assert absrc.translate("Sg1", abdst, min_informative=0.3, **kw).id == "AG" and absrc.translate("Sg1", abdst, min_informative=0.31, **kw).id == "XF"  # 3 of 10 informative
+    assert absrc.translate("Sg2", abdst, min_informative=0.2, **kw).id == "RG"  # g__Ruminococcoides, not the class
+    assert absrc.translate("So", abdst, min_informative=0.5, **kw).id == "AP"  # o__Aenigmatarchaeales: the phylum, not the domain
+    assert absrc.translate("So", abdst, min_informative=0.7, **kw).id == "D2"  # only 6 of 10 informative at the phylum
+    assert absrc.translate("Sg1", abdst, threshold=0.5, min_informative=0.0, **kw).id == "AG" and absrc.translate("Sg1", abdst, weight="genome", min_informative=0.0, **kw).id == "AG"
+
+
+def test_a_vote_in_another_branch_still_counts_against(abdst) -> None:
+    votes = {"A1": 3, "A2": 3, "A3": 2, "St1": 2, "PX1": 5}  # St1 is a sibling genus: against Arenimonas; the family vote abstains
+    assert abdst.consensus(votes, 0.5, min_informative=0.0).id == "AG"  # 8 of the 10 that do not abstain at the genus
+    assert abdst.consensus(votes, 0.9, min_informative=0.0).id == "XF"  # 8 of 10 is not 0.9
+    thin = {"A1": 1, "A2": 1, "PX1": 98}
+    assert abdst.consensus(thin, 0.9, min_informative=0.0).id == "AG" and abdst.consensus(thin, 0.9, min_informative=0.05).id == "XF"
+    assert abdst.consensus(thin, 0.9, formal=True).id == "XF"  # off by default: the placeholder (98 of 100) is the answer, lifted by formal
+
+
+def test_abstention_details_and_options(absrc, abdst) -> None:
+    placement = absrc.translate("Sg1", abdst, min_informative=0.2, details=True)
+    assert placement.taxon.id == "AG" and (placement.support, placement.total, placement.abstained) == (3, 3, 7) and placement.share == 1
+    assert sum(w for _, w in placement.votes) == 10 and {t.id for t, _ in placement.votes} == {"A1", "A2", "A3", "XF"}  # informal votes are lifted to the family
+    plain = absrc.translate("Sg1", abdst, details=True)
+    assert plain.taxon.id == "XF" and plain.abstained == 0 and plain.total == 10 and {t.id for t, _ in plain.votes} >= {"PX1", "PX2"}
+    assert abdst.consensus({"A1": 1, "PX1": 1}, min_informative=0.5, details=True).abstained == 1  # at the genus the family vote abstains
+    with pytest.raises(ValueError, match="min_informative goes with threshold"):
+        abdst.consensus({"A1": 1}, top=0.9, min_informative=0.1)
+    assert abdst.consensus({"A1": 1, "r1": 1}, 1.0, min_informative=0.0).id == "D1"  # strict: the votes agree on the domain only
+    assert abdst.consensus({"A1": 1, "PX1": 1}, 1.0, min_informative=0.0).id == "A1"  # strict, and the family vote abstains
