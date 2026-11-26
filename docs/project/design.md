@@ -172,6 +172,8 @@ resolution collapses.  0.9 is the elbow, hence the default.
   ties stay deterministic, and comparisons carry a relative slack of 1e-9 so that 1/3 + 1/3 + 1/3 is not a
   coin toss).  Rank-free, so it works for any taxonomy pair; for one leaf it equals genome weighting.
   Genomes sit on the node they are attached to, which is a leaf in GTDB and mostly in NCBI.
+  Genomes whose target node falls under `exclude` are dropped before the weights are split, so a leaf's
+  vote is shared only among its voting genomes, and a leaf left with none contributes nothing.
 * `cap=False` (default) or `True`: never answer finer than the source, compared on `STANDARD_RANKS`
   (a non-standard source counts as its nearest standard ancestor; a finer result is lifted to the nearest
   ancestor whose own rank is standard and at most the source's; with no standard rank in either lineage

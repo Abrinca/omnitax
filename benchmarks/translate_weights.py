@@ -248,7 +248,7 @@ def verify(t: Tables, args, n: int, seed: int) -> None:
     ncbi = load("ncbi", "current", files=[args.taxdump])
     gtdb = load("gtdb", "232", files=sorted(gdir.glob("*_taxonomy_r232.tsv.gz")))
     links = list(gtdb_links("232", files=sorted(gdir.glob("*_metadata_r232.tsv.gz"))))
-    target = ncbi.with_genomes(links).prune(ncbi.uninformative)  # uninformative genomes never vote, as in the tables
+    target = ncbi.with_genomes(links)
     rng = random.Random(seed)
     clades = sorted(k for k in t.clade["leaf"] if k[0] >= 3 and t.total["genome"][k] >= 2)
     checked = bad = 0
@@ -259,7 +259,7 @@ def verify(t: Tables, args, n: int, seed: int) -> None:
                     mine = t.place(mode, (lvl, cid), {}, 0.0, thr)
                     if mine is not None and cap:
                         mine = t.cap(mine, lvl)
-                    ref = gtdb.translate(cid, target, weight=mode, cap=cap, threshold=thr, ranks=STANDARD_RANKS)
+                    ref = gtdb.translate(cid, target, weight=mode, cap=cap, threshold=thr, ranks=STANDARD_RANKS, exclude=ncbi.uninformative)
                     checked += 1
                     if (str(mine) if mine else None) != (ref.id if ref else None):
                         bad += 1

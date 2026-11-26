@@ -284,7 +284,8 @@ class Taxonomy:
 
         ``weight="leaf"`` (default): every node of the subtree that holds genomes (the leaves, in
         practice) votes with total weight 1, split equally among its genomes in ``other``, so a
-        heavily sequenced species does not outvote its genus.  ``"genome"``: every genome votes 1.
+        heavily sequenced species does not outvote its genus (genomes under ``exclude`` do not vote and
+        do not share a leaf's weight).  ``"genome"``: every genome votes 1.
         ``cap=True``: never return something finer than ``node``: both are placed on
         :data:`STANDARD_RANKS` (a node of another rank by its nearest ancestor with a standard
         one) and a finer result is lifted to its nearest ancestor of a standard rank at most
@@ -296,6 +297,9 @@ class Taxonomy:
             raise ValueError("weight is 'leaf' or 'genome'")
         source = self[node]
         mapped = other.store.genomes(list((under := self.store.genomes_under(source.id))))
+        if skip := {r.id for r in other.store.nodes(_ids(options.get("exclude", ()))).values()}:
+            lineages = other.store.ancestors(sorted(set(mapped.values())), attrs=False)  # genomes of excluded nodes do not vote,
+            mapped = {k: n for k, n in mapped.items() if not any(r.id in skip for r in lineages.get(n, ()))}  # nor share a leaf's weight
         if weight == "genome":
             votes: Counter[str] = Counter(mapped.values())
         else:

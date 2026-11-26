@@ -260,6 +260,19 @@ def test_cap_falls_back_to_no_cap_without_standard_ranks(src, dst, plain) -> Non
     assert src.translate("G", plain, weight="genome", threshold=0.5).id == "Q1"
 
 
+def test_excluded_genomes_do_not_share_a_leafs_weight(src, dst) -> None:
+    # S1's eight genomes: seven now in T5, one in T1; S2, S3, S4 have one each (T2, T3, T4)
+    moved = dst.add("T5", "G2", rank="species").with_genomes([(f"GCF_1000000{n:02d}.1", "T5") for n in range(2, 9)])
+    assert src.translate("G", moved, threshold=0.3).id == "G2"
+    # excluding T5: S1 keeps its whole vote for the genome that still votes, so four leaves weigh 1/4 each
+    # (sharing S1's weight with the excluded genomes would leave T2, T3, T4 at 0.32 each, and T4 would win)
+    assert src.translate("G", moved, threshold=0.3, exclude=["T5"]).id == "G2"
+    assert src.translate("G", moved, weight="genome", threshold=0.3, exclude=["T5"]).id == "G2"  # 1/4 each as well
+    # a leaf without a voting genome contributes nothing; with all of them excluded there is no vote
+    assert src.translate("G", moved, exclude=["T2", "T3", "T4", "T5"]).id == "T1"
+    assert src.translate("G", moved, exclude=["G2"]) is None
+
+
 def test_translate_options_still_reach_consensus(src, dst) -> None:
     assert src.translate("G", dst, weight="genome", threshold=0.5, ranks=["genus"]).id == "G2"
     with pytest.raises(ValueError, match="not both"):
