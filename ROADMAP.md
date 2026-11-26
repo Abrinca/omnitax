@@ -11,6 +11,16 @@ here under "Decided against" so they are not re-proposed.
   against the code; remove claims about unsupported taxonomies, e.g. in
   `docs/guides/python-api.md`; credit get-tax-info next to sylphd and
   multitax).
+- **Drop MemoryStore** (owner decision): SQLite is the only local store;
+  `load()` and copying edits write a SQLite file (caller's path, or a
+  temporary file / `:memory:`; design comes from the final review).
+- **Windows**: CPython has no `socket.AF_UNIX` on Windows, so `serve
+  --socket` / `connect(socket=)` cannot work there. `serve --tcp
+  127.0.0.1:PORT` + `connect(url=...)` already work. To do: make the default
+  address fall back to TCP on localhost when Unix sockets are unavailable,
+  document "on Windows use a file or TCP on 127.0.0.1" (optionally a token
+  via `headers=`), and add a Windows CI job once CI exists. Untested on
+  Windows so far.
 - **CI/CD, tags, PyPI** – on hold until the owner says so.
 - **sylphd switch** – sylphd pins omnitax by path today (expected commit in
   a comment); becomes a real pin once omnitax is on GitHub/PyPI.
