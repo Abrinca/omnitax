@@ -7,14 +7,14 @@ import logging
 from collections.abc import Iterable, Iterator, Sequence
 from itertools import batched
 
-from .core import Genome, Taxon, Taxonomy, _lineage_string
-from .store import GTDB_RANKS, Rec
+from .core import Linked, Taxon, Taxonomy, _lineage_string
+from .store import GENOME, GTDB_RANKS, Rec
 
 log = logging.getLogger("omnitax")
 
 #: The columns that can be added besides a rank (``genus``, ``species``, ...: the name of the node's ancestor of that rank).
 COLUMNS = ("id", "name", "rank", "lineage", "lineage_string")
-BY = ("id", "name", "genome")
+BY = ("id", "name", "genome", "link")
 
 
 def _cell(column: str, taxon: Taxon, chain: Sequence[Rec]) -> str:
@@ -45,11 +45,12 @@ def annotate(
     ambiguous: str = "empty",
     sources: str | Sequence[str] | None = None,
     gca_gcf: bool = False,
+    kind: str = GENOME,
     batch: int = 1000,
 ) -> Iterator[list[str]]:
     """Each of ``rows`` with ``add`` appended, for the taxon its ``column`` (counting from 0) holds: ``by="id"`` its id (an old,
-    merged id gives the current node), ``"name"`` its exact name (``Taxonomy.lookup``) or ``"genome"`` an accession (``Taxonomy.genomes``,
-    with ``gca_gcf`` and ``sources``).  ``add``: ``id``, ``name``, ``rank``, ``lineage`` (ids, ``|``), ``lineage_string``
+    merged id gives the current node), ``"name"`` its exact name (``Taxonomy.lookup``) ``"genome"`` an accession (``Taxonomy.genomes``,
+    with ``gca_gcf`` and ``sources``) or ``"link"`` a key of the ``kind`` given (``Taxonomy.links``).  ``add``: ``id``, ``name``, ``rank``, ``lineage`` (ids, ``|``), ``lineage_string``
     (GTDB's ``d__...;s__...``) or the name of a rank in the taxonomy (``genus``: the name of the ancestor of that rank).
     A value that is empty or names nothing gives empty cells; one that names several taxa (homonyms, or an accession of several
     versions or sources) gives empty cells too, or with ``ambiguous="first"`` those of the best.  How many were not found or ambiguous is logged
@@ -62,7 +63,7 @@ def annotate(
     for block in batched(rows, batch):
         keys = list(dict.fromkeys(row[column].strip() for row in block if len(row) > column and row[column].strip()))
         found: dict[str, Taxon | None] = {}
-        for key, taxon in _resolve(tax, keys, by, ambiguous, sources, gca_gcf).items():
+        for key, taxon in _resolve(tax, keys, by, ambiguous, sources, gca_gcf, kind).items():
             found[key] = taxon
         chains = tax.store.ancestors([t.id for t in found.values() if t], attrs=False) if any(found.values()) else {}
         for row in block:
@@ -73,7 +74,7 @@ def annotate(
             missing += bool(key) and key not in found
             unclear += bool(key) and key in found and taxon is None
             yield [*row, *([_cell(c, taxon, chains[taxon.id]) for c in add] if taxon else [""] * len(add))]
-    what = "accession" if by == "genome" else "name" if by == "name" else "id"
+    what = {"genome": "accession", "link": "key", "name": "name"}.get(by, "id")
     resolved = rows_seen - empty - missing - unclear
     parts = [f"{rows_seen:,} rows", f"{resolved:,} resolved", f"{missing:,} {what}s not found", f"{unclear:,} ambiguous"]
     if empty:
@@ -81,7 +82,7 @@ def annotate(
     log.log(logging.WARNING if missing or unclear else logging.INFO, "annotate: %s%s", ", ".join(parts), " (left empty)" if missing or unclear else "")
 
 
-def _resolve(tax: Taxonomy, keys: list[str], by: str, ambiguous: str, sources: str | Sequence[str] | None, gca_gcf: bool) -> dict[str, Taxon | None]:
+def _resolve(tax: Taxonomy, keys: list[str], by: str, ambiguous: str, sources: str | Sequence[str] | None, gca_gcf: bool, kind: str) -> dict[str, Taxon | None]:
     """The taxon of each key that names one; ``None`` for a key that names several and ``ambiguous`` says empty; keys that name nothing are left out."""
     if by == "id":
         return {k: t for k, t in zip(keys, tax.many(keys), strict=True) if t}
@@ -90,8 +91,8 @@ def _resolve(tax: Taxonomy, keys: list[str], by: str, ambiguous: str, sources: s
         for key, hits in tax.lookup(keys).items():
             out[key] = hits[0] if len(hits) == 1 or ambiguous == "first" else None
         return out
-    for key, found in tax.genomes(keys, gca_gcf, sources).items():
-        if isinstance(found, Genome):
+    for key, found in tax.links(keys, kind if by == "link" else GENOME, gca_gcf=gca_gcf, sources=sources).items():
+        if isinstance(found, Linked):
             out[key] = found.taxon
         else:  # several versions or sources that disagree
             out[key] = tax.get(found[0].node) if ambiguous == "first" else None

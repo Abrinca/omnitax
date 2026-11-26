@@ -37,15 +37,15 @@ class TestBuild:
         assert code == 0 and "wrote ncbi:current" in err and "wrote gtdb:232" in err
         assert [e["label"] for e in omnitax.taxonomies(out)] == ["gtdb:232", "ncbi:current"]
         assert omnitax.open(out, "ncbi").genome("GCF_000005845.2").taxon.id == "83333"  # the links are genomes of NCBI
-        assert omnitax.taxonomies(out)[1]["genomes"] == 6  # the metadata lists seven genomes, one has no taxid
+        assert omnitax.taxonomies(out)[1]["links"] == 6  # the metadata lists seven genomes, one has no taxid
         assert cli.main(["build", "-q", "-o", str(out), f"--file=ncbi={DATA / 'ncbi'}", "--no-fuzzy", "ncbi:current"]) == 0
-        assert capsys.readouterr().err == "" and omnitax.taxonomies(out)[1]["fuzzy"] is False and omnitax.taxonomies(out)[1]["genomes"] == 0
+        assert capsys.readouterr().err == "" and omnitax.taxonomies(out)[1]["fuzzy"] is False and omnitax.taxonomies(out)[1]["links"] == 0
 
     def test_representatives_and_urls(self, tmp_path, capsys) -> None:
         out = tmp_path / "t.sqlite"
         files = [f"--file=gtdb={DATA / 'gtdb' / n}" for n in ("bac120_taxonomy_r232.tsv", "ar53_taxonomy_r232.tsv", "bac120_metadata_r232.tsv", "ar53_metadata_r232.tsv")]
         assert cli.main(["build", "-q", "-o", str(out), *files, "gtdb:232+representatives"]) == 0
-        assert omnitax.taxonomies(out)[0]["genomes"] == 3
+        assert omnitax.taxonomies(out)[0]["links"] == 3
         assert cli.main(["build", "-q", "-o", str(out), "--url", "ncbi=http://127.0.0.1:1/x.tar.gz", "ncbi"]) == 1
         assert "127.0.0.1:1" in capsys.readouterr().err  # the given URL was used, not the default
 
@@ -79,13 +79,13 @@ class TestQueries:
 
         assert cli.main(["list", "--json"]) == 0
         entry = next(e for e in json.loads(capsys.readouterr().out) if e["label"] == "ncbi:current")
-        assert entry["provenance"]["omnitax"] == omnitax.__version__ and len(entry["provenance"]["files"]) == 6 and entry["genome_sources"] == {}
+        assert entry["provenance"]["omnitax"] == omnitax.__version__ and len(entry["provenance"]["files"]) == 6 and entry["link_sources"] == {}
 
     def test_search_within(self, capsys) -> None:
         assert {r[0] for r in _main(capsys, "search", "e", "--within", "561", "--limit", "50")[1][1:]} == {"561", "562", "564", "999", "83333"}
         assert _main(capsys, "search", "e", "--within", "9606")[1][1:] == []
 
-    def test_genome_sources_on_the_command_line(self, capsys) -> None:
+    def test_link_sources_on_the_command_line(self, capsys) -> None:
         code, rows, err = _main(capsys, "genome", "-t", "multi:t", "GCF_000000002.1", "GCF_000000001.1")
         assert code == 1 and rows[1][:4] == ["GCF_000000001.1", "GCF_000000001.1", "A", "X"] and "ambiguous: GCF_000000002.1 is GCF_000000002.1 [A] at X, GCF_000000002.1 [B] at Y" in err
         assert _main(capsys, "genome", "-t", "multi:t", "--source", "B", "--source", "A", "GCF_000000002.1")[1][1][3] == "Y"
@@ -158,6 +158,17 @@ class TestQueries:
         assert code == 0 and rows[1][:4] == ["GCF_000000004.1", "GCA_000000004.1", "taxonomy", "B"]
         base = ["translate", "-t", "gen:t", "--to", "gen2:t", "--weight", "genome", "--threshold", "0.9", "B"]
         assert _main(capsys, *base)[1][1][2] == "X" and _main(capsys, *base, "--gca-gcf")[1][1][2] == "R2"
+
+    def test_links_of_any_kind_and_translation_via_a_kind(self, capsys) -> None:
+        code, rows, err = _main(capsys, "link", "-t", "slv:t", "--kind", "seq", "AB000278", "nope")
+        assert code == 1 and rows[0][:3] == ["key", "found", "source"] and rows[1][:4] == ["AB000278", "AB000278.1.1410", "ena:t", "S2"] and "not found: nope" in err
+        code, rows, _ = _main(capsys, "link", "-t", "ncbi:current", "--kind", "ncbi", "12")  # a merged id; the taxonomy's own ids are links without a source
+        assert code == 0 and rows[1][:4] == ["12", "12", "identity", "562"]
+        assert _main(capsys, "genome", "-t", "slv:t", "AB000278")[0] == 1  # genome is the kind of `genome`
+        assert _main(capsys, "translate", "-t", "ott:t", "--to", "ncbi:current", "O2")[1][1][2] == "561"
+        assert _main(capsys, "translate", "-t", "ott:t", "--to", "ncbi:current", "--via", "ncbi", "O2")[1][1][2] == "561"
+        code, _, err = _main(capsys, "translate", "-t", "ott:t", "--to", "ncbi:current", "--via", "genome", "O2")
+        assert code == 1 and "share no links of kind genome" in err
 
     def test_a_named_taxonomy_that_is_not_there(self, capsys) -> None:
         code, _, err = _main(capsys, "lookup", "-t", "silva", "562")

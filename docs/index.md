@@ -10,7 +10,7 @@ import omnitax
 tax = omnitax.open("taxonomies.sqlite", "ncbi")
 tax["562"].lineage(ranks=omnitax.GTDB_RANKS)       # domain ... species, None where missing
 tax.consensus({"562": 6, "564": 4}, threshold=0.5, exclude=tax.uninformative)   # majority rule over taxids
-tax.translate("562", omnitax.open("taxonomies.sqlite", "gtdb:232"))   # NCBI -> GTDB, through genomes
+tax.translate("562", omnitax.open("taxonomies.sqlite", "gtdb:232"))   # NCBI -> GTDB, through shared genomes (any shared keys)
 ```
 
 - **One algorithm layer, three storages.** Lineages, ranks, LCA, consensus, translation, subsets and
@@ -20,7 +20,7 @@ tax.translate("562", omnitax.open("taxonomies.sqlite", "gtdb:232"))   # NCBI -> 
   file; a reader opens it in milliseconds, read-only and thread safe.
 - **Consensus and translation built in.** Majority-rule (`threshold`) or `top` consensus with
   exclusion of uninformative subtrees; translation between taxonomies and between releases through
-  shared genomes.
+  shared keys (genome accessions, sequence accessions, ids of another taxonomy).
 - **Light.** Importing `omnitax` needs only the standard library; `httpx` is loaded when something is
   downloaded or a server is used, `starlette` only by the server module.
 - **A small server.** `omnitax serve` answers [batched requests](reference/http-api.md) on a Unix

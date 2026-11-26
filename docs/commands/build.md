@@ -47,7 +47,7 @@ omnitax build -o taxonomies.sqlite --file gtdb=bac120.tsv.gz --file gtdb=ar53.ts
 
 ## Genomes and translation
 
-Genomes link taxonomies: GTDB's own files name the genome (`RS_GCF_000005845.2`) of each species;
+Genomes link taxonomies (they are *links* of kind `genome`; sequence accessions and the ids of other taxonomies are links too, see the [Python guide](../guides/python-api.md#links-genomes-sequences-other-taxonomies-ids)): GTDB's own files name the genome (`RS_GCF_000005845.2`) of each species;
 NCBI's assembly summaries name its taxid. Two modifiers of `ncbi` add them as genomes of NCBI:
 
 - `ncbi+assemblies`: NCBI's RefSeq and GenBank assembly summaries (about 2.5 million genomes, with their

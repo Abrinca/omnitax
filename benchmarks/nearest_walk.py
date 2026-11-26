@@ -20,7 +20,7 @@ from omnitax import GTDB_RANKS
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("lineages", help="tab separated: key, GTDB lineage string")
-    ap.add_argument("db", help="an omnitax file with gtdb:232 (or --gtdb) and ncbi, linked by genomes")
+    ap.add_argument("db", help="an omnitax file with gtdb:232 (or --gtdb) and ncbi, linked by genomes (kind genome)")
     ap.add_argument("--gtdb", default="gtdb:232")
     ap.add_argument("--ncbi", default="ncbi")
     ap.add_argument("--threshold", type=float)

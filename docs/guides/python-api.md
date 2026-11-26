@@ -111,8 +111,9 @@ It is *not* a universal ladder: it has no kingdom (eukaryotes have one, and so d
 `ranks=` (`lineage`, `consensus`, `translate`, `lineage_string`, `write`), so pass your own ladder there; the only places that fall back to `GTDB_RANKS` are `cap=True`
 and `lineage_string`, and `cap=` takes a ladder too (below).
 
-`translate` goes through **keys that both taxonomies share**: today genome accessions (NCBI's assembly summaries, GTDB's metadata), so it converts between
-NCBI and GTDB and between GTDB releases, and **cannot yet translate SILVA, Greengenes or OTT**, which have no genomes linked.
+`translate` goes through **keys that both taxonomies share** ([links](#links-genomes-sequences-other-taxonomies-ids)): today genome accessions (NCBI's assembly summaries, GTDB's metadata), so it converts between
+NCBI and GTDB and between GTDB releases. Taxonomies whose loaders do not yet make links (SILVA, Greengenes, OTT) cannot be translated until they do, but the mechanism is in place:
+sequence accessions and the ids of another taxonomy are keys too.
 The consensus rule has [defaults per conversion](#defaults-per-conversion), in either direction (and between releases of one taxonomy):
 
 ```python
@@ -121,7 +122,7 @@ ncbi = omnitax.load("ncbi", assemblies=links)       # or assemblies=True for NCB
 gtdb.translate("g__Escherichia", ncbi)              # -> NCBI node
 ncbi.translate("562", gtdb, threshold=0.5)          # default 0.9; options are those of consensus
 gtdb.translate("g__Pseudomonas", ncbi, weight="genome", cap=True, top=0.95)   # multitax's behaviour
-ncbi.genome("GCF_000005845.2")                      # -> Genome(accession, taxon, organism); see Genomes below
+ncbi.genome("GCF_000005845.2")                      # -> Linked(key, taxon, name, source, kind); see Links below
 gtdb.translate("g__Escherichia", ncbi, gca_gcf=True)  # GCA_ and GCF_ accessions of one number are one genome
 ```
 
@@ -201,7 +202,7 @@ ancestors abstaining, votes for a node and for its own ancestor give the node (`
 pass `min_informative=False` when ancestors should count against.
 
 Accessions are accepted raw everywhere (`GCF_000005845.2`, `RS_GCF_000005845.2`, any case):
-`genome`, `with_genomes`, `save` and the loaders turn them into genome keys (`omnitax.store.genome_key`:
+`genome`, `with_links`, `save` and the loaders turn them into keys (`omnitax.store.link_key`; for genomes `genome_key`:
 upper case, without `RS_`/`GB_`, the version stays) and the stores only ever see keys. Ties of `threshold`
 and `top` are broken the same way: the deeper node, then (for `threshold`) the heavier, then the smaller id.
 
@@ -220,52 +221,71 @@ p.taxon, p.share                       # Escherichia (genus), 0.97
 
 With `cap=True` or `ranks=` the support is that of the final taxon. Excluded and unknown nodes are not votes.
 
-### Genomes
+### Links: genomes, sequences, other taxonomies' ids
+
+A **link** attaches a *key* to a node of a taxonomy; `translate` joins two taxonomies through the keys they share. Every link has a **kind**, which says what
+its key is and how it is matched (one rule per kind, in `omnitax.store.match_link`):
+
+| kind | key | matching |
+|---|---|---|
+| `genome` | an assembly accession, `GCF_000005845.2` (any case, `RS_`/`GB_` dropped) | the same accession; else the same version (`gca_gcf`: of the other database); else the one stored version of the number. Versions are different genomes, and so are `GCA_` and `GCF_` unless `gca_gcf=True` |
+| `seq` | an INSDC sequence accession, with or without a region: `AB000278`, `A16379.1.1485` (SILVA's `acc.start.stop`) | the same key; else the same accession whatever the region, so an accession stands for its regions as a genome's number for its versions |
+| a taxonomy kind (`ncbi`, `gbif`, ...) | the id in that taxonomy, `562` | the same key |
+
+One is a match, several are *ambiguous* (several versions or regions, sources that disagree): `link()` says `None`, `links()` answers the list of stored candidates,
+and `translate` lets such a key not vote.
 
 ```python
-ncbi.genome("GCF_000005845.2")                         # Genome(accession, taxon, organism), or None
-ncbi.genomes(["GCF_000005845.2", "GCA_000000001"])     # {accession as given: Genome | [candidates]}, one batch
+ncbi.genome("GCF_000005845.2")                         # Linked(key, taxon, name, source, kind), or None
+ncbi.genomes(["GCF_000005845.2", "GCA_000000001"])     # {key as given: Linked | [candidates]}, one batch
 ncbi.genome("GCF_000005845.2", gca_gcf=True)           # GCA_ and GCF_ of one number are one genome
+silva.link("A16379.1.1485", "seq")                     # the general form: link(key, kind) and links(keys, kind); genome() is link(.., "genome")
+silva.link("A16379", "seq")                            # an accession without its region finds the one stored region
+ott.link("562", "ncbi")                                # the OTT node that carries the NCBI taxid 562
+ncbi.link("12", "ncbi")                                # a taxonomy's own ids are links too (no rows stored): the node 12 was merged into, source "identity"
+ncbi.link_kinds                                        # ("genome", "ncbi"): the kinds of its link sources, then its own
 ```
 
-Versions are different genomes (`GCF_000005845.1` and `.2` can sit at different nodes), and so are `GCA_`
-and `GCF_` accessions unless `gca_gcf=True`. A lookup finds, in this order: the genome stored under the
-accession; for an accession with a version, the genomes of that version (the other source's with
-`gca_gcf`); else all genomes of the number. One is a match, several are *ambiguous*: `genome()` says
-`None`, `genomes()` answers the list of stored accessions that match, and `translate` lets such a genome
-not vote. So `GCF_000005845` finds the only stored `GCF_000005845.2`, but not one of two versions.
-A genome listed twice by one source (in the rows of a taxonomy, or in `with_genomes`) is a `ValueError`.
+**Every taxonomy carries an implicit link `<its kind>:<id>` for each of its own nodes**, resolved through the aliases, so an id that was merged reaches its
+current node. That is what lets an OTT-like taxonomy whose nodes list NCBI taxids (`("562", node, None, "ott:3.7.3/ncbi", "ncbi")`) translate to NCBI and back with
+no NCBI links stored. A list of links is `(key, node[, name[, source[, kind]]])`, the kind `genome` unless given, and **a source has one kind** (a loader
+with two kinds of keys uses two labels, `ott:3.7.3/ncbi` and `ott:3.7.3/gbif`). A key listed twice by one source (in the rows of a taxonomy, or in
+`with_links`) is a `ValueError`.
 
-#### Genome sources
+#### Link sources
 
 The links of a taxonomy can come from several sources, each with a label: `ncbi-assemblies`, `gtdb:232`, `taxonomy`
-(a loader's own links; the default of `with_genomes(links, source=...)` too). They are all kept, and may disagree:
+(a loader's own links; the default of `with_links(links, source=...)` too). They are all kept, and may disagree:
 
 ```python
 ncbi = omnitax.open("taxonomies.sqlite", "ncbi")      # built with ncbi+assemblies+gtdb:232
-ncbi.genome_sources                                    # {"ncbi-assemblies": GenomeSource(links, provenance), "gtdb:232": ...}, in the order they were built
-ncbi.genome_sources["gtdb:232"].provenance["files"]    # the files its links came from; ncbi.provenance is the tree's
-ncbi.genome("GCF_000005845.2")                         # the sources agree: the Genome (its .source is the first)
+ncbi.link_sources                                      # {"ncbi-assemblies": LinkSource(kind, links, provenance), "gtdb:232": ...}, in the order they were built
+ncbi.link_sources["gtdb:232"].provenance["files"]      # the files its links came from; ncbi.provenance is the tree's
+ncbi.genome("GCF_000005845.2")                         # the sources agree: the Linked (its .source is the first)
 ncbi.genome("GCF_000005845.2")                         # they disagree: None; genomes() lists the candidates with their sources
-ncbi.genomes(["GCF_000005845.2"])["GCF_000005845.2"]   # [GenomeRow(accession, node, organism, source), ...]
+ncbi.genomes(["GCF_000005845.2"])["GCF_000005845.2"]   # [Link(key, node, name, source, kind), ...]
 ncbi.genome("GCF_000005845.2", sources="gtdb:232")                      # only that source
 ncbi.genome("GCF_000005845.2", sources=["ncbi-assemblies", "gtdb:232"]) # the first source that has it wins
 gtdb.translate("g__Escherichia", ncbi, other_sources="ncbi-assemblies") # `sources` is for gtdb, `other_sources` for ncbi
 ```
 
-`translate` lets a genome vote once, with the node of the first source that has it (the order of `sources`, else of
+`translate` lets a key vote once, with the node of the first source that has it (the order of `sources`, else of
 the build); this is the order to put the source you trust most first. `omnitax build` logs the links per source and
-warns how many accessions the sources put on different nodes.
+warns how many keys the sources put on different nodes.
 
-The organism name comes from NCBI's assembly summaries and GTDB's metadata (`ncbi_organism_name`);
-`with_genomes` takes `(accession, node)` or `(accession, node, organism)`.
+The `name` of a link is the organism name of a genome, from NCBI's assembly summaries and GTDB's metadata (`ncbi_organism_name`).
+
+**Translation through links.** `translate` uses every kind the two taxonomies share: a kind is shared when one has links of it and the other has links of it *or
+is of that kind itself* (its ids are the keys). `via="ncbi"` (or a list) restricts it, a kind they do not share is a `ValueError`. A node that is its own key (an id link) means
+every node of the source subtree holds a link: use `cap=` when an answer finer than the source node is unwanted.
 
 **Links may carry old taxids.** Real NCBI assembly summaries and GTDB's metadata name taxids that NCBI has since merged
 into another node, and some that it deleted. A link of a merged id is **resolved to the current node** when the taxonomy
 is built or loaded (through a chain of merges, at most 100 steps; `omnitax.load("ncbi", assemblies=...)`,
-`with_genomes`, `save`), so `ncbi.genome("GCA_000000005.1").taxon` is the current node and you never see the old id. A link
+`with_links`, `save`), so `ncbi.genome("GCA_000000005.1").taxon` is the current node and you never see the old id. A link
 of a **deleted** taxid, of an unknown one, or one that sits in a cycle of merges is **dropped**, silently, as if it was not
-there (`omnitax.taxonomies(path)[...]["genomes"]` counts the links that were kept).
+there (`omnitax.taxonomies(path)[...]["links"]` counts the links that were kept). (The same for the *keys* that are ids: a key `12` of kind `ncbi` is followed
+to its current node when it is looked up, in the taxonomy that owns the ids.)
 
 ### Lineage strings
 
@@ -339,7 +359,7 @@ small = ncbi.subset(["561"], descendants=True)      # nodes, their ancestors, op
 ncbi.prune(["2157"])                                # without Archaea (keep=True: the node stays, as a leaf)
 ncbi.add("my_strain", parent="562", name="Mine", rank="strain", color="red")
 ncbi.remove("562")                                  # children and genomes move to the parent
-ncbi.with_genomes(pairs)                            # more (accession, node) pairs
+ncbi.with_links(pairs)                              # more (key, node) pairs; kind genome unless given
 ncbi.stats()                                        # nodes, leaves, ranks, leaf_ranks, aliases, genomes
 small.write("tax.tsv", columns=["id", "rank", "name_lineage"], ranks=omnitax.GTDB_RANKS)
 ```

@@ -14,7 +14,7 @@ from omnitax.memory import MemoryStore
 from omnitax.remote import RemoteStore
 from omnitax.server import create_app
 from omnitax.sqlite import SqliteStore
-from omnitax.store import MAX_ALIAS_HOPS, GenomeRow, Rec, Rows
+from omnitax.store import MAX_ALIAS_HOPS, Link, Rec, Rows
 
 
 def adversarial_rows() -> Rows:
@@ -59,6 +59,12 @@ def adversarial_rows() -> Rows:
         ("GCF_1.1", "3", None, "second"),  # a second source: it agrees (through the alias chain), and another one disagrees
         ("GCF_9", "c1", None, "second"),
         ("GCF_10.1", "nope", None, "third"),  # a source whose only link is dropped
+        ("a16379.1.1485", "3", "Haemophilus", "silva", "seq"),  # a sequence with a region (the key is upper case), and another region of it
+        ("A16379.1486.2000", "5", None, "silva", "seq"),
+        ("AB000278", "A", None, "silva", "seq"),  # an accession without a region, on a merged node
+        ("X1", "D", None, "silva", "seq"),  # on a deleted node
+        ("562", "3", None, "xrefs", "ncbi"),  # keys that are the ids of another taxonomy
+        ("12", "A", "merged there", "xrefs", "ncbi"),
     ]
     return Rows(nodes, names, aliases, genomes, {"table": {"k": [1, 2]}})
 
@@ -136,7 +142,7 @@ def test_subtrees_in_pre_order(stores) -> None:
     assert trees["1"][:5] == [("1", False), ("2", False), ("3", False), ("4", True), ("5", True)] and len(trees["1"]) == 10
     assert [i for i, _ in trees["3"]] == ["3", "4", "5", "c0", "c1", "m1", "m2", "m3"]  # children in the order of their ids
     assert trees["B"] == trees["3"] and trees["y1"] == [("y1", True)] and trees["nope"] == [] and trees["7"] == [("7", True)]
-    assert compare(stores, lambda s: sorted(s.genomes_under("2")))
+    assert compare(stores, lambda s: sorted(s.links_under("2")))
 
 
 def test_of_rank_and_meta(stores) -> None:
@@ -145,35 +151,71 @@ def test_of_rank_and_meta(stores) -> None:
 
 
 def test_genomes(stores) -> None:
-    found = compare(stores, lambda s: s.genomes(BASES))
+    found = compare(stores, lambda s: s.links("genome", BASES))
     assert {b: [tuple(g) for g in gs] for b, gs in found.items()} == {
-        "GCF_1": [("GCF_1.1", "3", None, "taxonomy"), ("GCF_1.1", "3", None, "second"), ("GCF_1.2", "4", "Organism 1", "taxonomy")],  # RS_ goes, a chain is followed
-        "GCF_6": [("GCF_6.1", "5", None, "taxonomy")],
-        "GCF_7": [("GCF_7.1", "5", None, "taxonomy")],
-        "GCF_8": [("GCF_8.1", "5", "Organism 8", "taxonomy")],
-        "GCF_9": [("GCF_9", "c0", None, "taxonomy"), ("GCF_9", "c1", None, "second")],
+        "GCF_1": [("GCF_1.1", "3", None, "taxonomy", "genome"), ("GCF_1.1", "3", None, "second", "genome"), ("GCF_1.2", "4", "Organism 1", "taxonomy", "genome")],  # RS_ goes, a chain is followed
+        "GCF_6": [("GCF_6.1", "5", None, "taxonomy", "genome")],
+        "GCF_7": [("GCF_7.1", "5", None, "taxonomy", "genome")],
+        "GCF_8": [("GCF_8.1", "5", "Organism 8", "taxonomy", "genome")],
+        "GCF_9": [("GCF_9", "c0", None, "taxonomy", "genome"), ("GCF_9", "c1", None, "second", "genome")],
     }  # deleted, unknown, cycle and too long: gone
-    under = compare(stores, lambda s: sorted(s.genomes_under("2")))
-    assert sorted(under) == sorted([("GCF_1.1", "3", "taxonomy"), ("GCF_1.1", "3", "second"), ("GCF_1.2", "4", "taxonomy"), ("GCF_6.1", "5", "taxonomy"), ("GCF_7.1", "5", "taxonomy"), ("GCF_8.1", "5", "taxonomy"), ("GCF_9", "c0", "taxonomy"), ("GCF_9", "c1", "second")])
-    assert compare(stores, lambda s: list(s.genomes_under("nope"))) == [] and compare(stores, lambda s: sorted(s.genomes_under("A"))) == sorted(under)
+    under = compare(stores, lambda s: sorted(s.links_under("2")))
+    assert sorted(under) == sorted([("GCF_1.1", "3", "taxonomy"), ("GCF_1.1", "3", "second"), ("GCF_1.2", "4", "taxonomy"), ("GCF_6.1", "5", "taxonomy"), ("GCF_7.1", "5", "taxonomy"), ("GCF_8.1", "5", "taxonomy"), ("GCF_9", "c0", "taxonomy"), ("GCF_9", "c1", "second"),
+                                    ("A16379.1.1485", "3", "silva"), ("A16379.1486.2000", "5", "silva"), ("AB000278", "3", "silva"), ("562", "3", "xrefs"), ("12", "3", "xrefs")])  # every kind
+    assert compare(stores, lambda s: list(s.links_under("nope"))) == [] and compare(stores, lambda s: sorted(s.links_under("A"))) == sorted(under)
+
+
+def test_links_of_other_kinds_have_their_own_bases(stores) -> None:
+    seq = compare(stores, lambda s: {b: [tuple(g) for g in gs] for b, gs in s.links("seq", ["A16379", "AB000278", "X1", "GCF_1", "562"]).items()})
+    assert seq == {"A16379": [("A16379.1.1485", "3", "Haemophilus", "silva", "seq"), ("A16379.1486.2000", "5", None, "silva", "seq")],  # the regions of one accession; case folded
+                   "AB000278": [("AB000278", "3", None, "silva", "seq")]}  # a merged node followed; the deleted one's link and the other kinds' keys are not here
+    xref = compare(stores, lambda s: {b: [tuple(g) for g in gs] for b, gs in s.links("ncbi", ["562", "12", "GCF_1"]).items()})
+    assert xref == {"562": [("562", "3", None, "xrefs", "ncbi")], "12": [("12", "3", "merged there", "xrefs", "ncbi")]}
+    assert compare(stores, lambda s: s.links("gbif", ["562"])) == {}  # no source of that kind
+
+
+def test_matching_by_kind() -> None:
+    from omnitax.store import Link, link_bases, match_link
+
+    def match(kind, key, *stored):
+        by_base: dict = {}
+        for k in stored:
+            by_base.setdefault(link_bases(kind, [k])[0], []).append(Link(k, "n", None, "s", kind))
+        return [g.key for g in match_link(kind, key, by_base)]
+
+    assert match("seq", "AB000278", "AB000278.1.100", "AB000278.5.90") == ["AB000278.1.100", "AB000278.5.90"]  # an accession stands for all its regions: ambiguous
+    assert match("seq", "AB000278.1.100", "AB000278.1.100", "AB000278.5.90") == ["AB000278.1.100"]  # a region matches itself
+    assert match("seq", "AB000278.9.9", "AB000278.1.100") == ["AB000278.1.100"]  # another region finds the accession's only one, as a version finds a genome's
+    assert match("seq", "AB000278.9.9", "AB000278.1.100", "AB000278.5.90") == ["AB000278.1.100", "AB000278.5.90"] and match("seq", "CP1", "AB000278") == []  # ambiguous, or unknown
+    assert match("seq", "ab000278.1.100", "AB000278.1.100") == ["AB000278.1.100"] and match("seq", "AB000278", "AB000278") == ["AB000278"]
+    assert match("ncbi", "562", "562") == ["562"] and match("ncbi", "563", "562") == []
+    assert match("genome", "GCF_1", "GCF_1.2") == ["GCF_1.2"] and match("genome", "GCF_1.3", "GCF_1.2") == ["GCF_1.2"]  # genomes: a version stands for its number
+
+
+def test_a_source_has_one_kind(tmp_path) -> None:
+    rows = Rows([Rec("1", None, "no rank", "r")], links=[("GCF_1.1", "1", None, "s"), ("AB1", "1", None, "s", "seq")])
+    with pytest.raises(ValueError, match="two kinds"):
+        MemoryStore(rows)
+    with pytest.raises(ValueError, match="two kinds"):
+        write_taxonomy(tmp_path / "t.sqlite", rows, "custom", "t")
 
 
 def test_rows_come_back_the_same(stores) -> None:
     def everything(s):
         rows = s.rows()
-        return (sorted(rows.nodes), sorted(rows.names), sorted(rows.aliases, key=str), sorted(rows.genomes), dict(rows.meta))
+        return (sorted(rows.nodes), sorted(rows.names), sorted(rows.aliases, key=str), sorted(rows.links), dict(rows.meta))
 
     _, names, aliases, genomes, meta = compare(stores, everything)
     assert "4" not in dict(aliases) and ("nope", "Ghost", "synonym") not in names  # normalised
-    assert all(isinstance(g, GenomeRow) for g in genomes) and meta == {"table": {"k": [1, 2]}}
+    assert all(isinstance(g, Link) for g in genomes) and meta == {"table": {"k": [1, 2]}}
 
 
-def test_genome_sources_are_listed_in_build_order(stores) -> None:
-    assert compare(stores, lambda s: list(s.genome_sources)) == ["taxonomy", "second", "third"]  # also the one whose links were dropped
+def test_link_sources_are_listed_in_build_order(stores) -> None:
+    assert compare(stores, lambda s: [(label, g.kind) for label, g in s.link_sources.items()]) == [("taxonomy", "genome"), ("second", "genome"), ("third", "genome"), ("silva", "seq"), ("xrefs", "ncbi")]  # also the one whose links were dropped
 
 
 def test_a_genome_listed_twice_by_one_source_is_an_error_in_every_store(tmp_path) -> None:
-    rows = Rows([Rec("1", None, "no rank", "r")], genomes=[("RS_GCF_1.1", "1"), ("GCF_1.1", "1")])  # one source lists it twice
+    rows = Rows([Rec("1", None, "no rank", "r")], links=[("RS_GCF_1.1", "1"), ("GCF_1.1", "1")])  # one source lists it twice
     with pytest.raises(ValueError, match="twice"):
         MemoryStore(rows)
     with pytest.raises(ValueError, match="twice"):

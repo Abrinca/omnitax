@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import __version__
 from .sqlite import SCHEMA_VERSION, LayoutError, list_taxonomies
-from .store import GTDB_RANKS, MAX_ALIAS_HOPS, NONSTANDARD, NOT_INDEXED, GenomeRow, Rows, genome_key, name_pref, name_pref_of, normalize, number_tree, split_accession
+from .store import GTDB_RANKS, MAX_ALIAS_HOPS, NONSTANDARD, NOT_INDEXED, Link, Rows, link_key, name_pref, name_pref_of, normalize, number_tree, split_key
 
 log = logging.getLogger("omnitax")  # the library adds no handler; the command line does
 
@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS taxonomy (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, version TEXT NOT NULL,
     provenance TEXT NOT NULL DEFAULT '{{}}',                    -- JSON: the omnitax that wrote it and the files its tree came from
     built TEXT NOT NULL, fuzzy INTEGER NOT NULL,
-    nodes INTEGER, names INTEGER, aliases INTEGER, genomes INTEGER, meta TEXT NOT NULL DEFAULT '{{}}',
+    nodes INTEGER, names INTEGER, aliases INTEGER, links INTEGER, meta TEXT NOT NULL DEFAULT '{{}}',
     ranks TEXT NOT NULL DEFAULT '{{}}',                         -- a cache: JSON {{rank: nodes}}, what the node table says
     name_from INTEGER, name_to INTEGER, UNIQUE (kind, version));
 CREATE TABLE IF NOT EXISTS attrs (
@@ -56,14 +56,17 @@ CREATE TABLE IF NOT EXISTS name (                               -- the ids of a 
 CREATE TABLE IF NOT EXISTS alias (
     taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, old TEXT NOT NULL, new TEXT,
     PRIMARY KEY (taxonomy, old)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS genome_source (                      -- where genome links come from: ncbi-assemblies, gtdb:232, taxonomy
+CREATE TABLE IF NOT EXISTS link_source (                        -- where links come from: ncbi-assemblies, gtdb:232, taxonomy
     id INTEGER PRIMARY KEY, taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, label TEXT NOT NULL,
+    kind TEXT NOT NULL,                                         -- what its keys are (genome, seq, ncbi, ...): one for all the links of a source
     links INTEGER NOT NULL DEFAULT 0, provenance TEXT NOT NULL DEFAULT '{{}}',  -- JSON: the files the links came from
     UNIQUE (taxonomy, label));
-CREATE TABLE IF NOT EXISTS genome (
-    taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, accession TEXT NOT NULL,
-    source INTEGER NOT NULL REFERENCES genome_source (id) {_DEFER}, base TEXT NOT NULL, node TEXT NOT NULL, organism TEXT,
-    PRIMARY KEY (taxonomy, accession, source),
+CREATE TABLE IF NOT EXISTS link (                               -- a key attached to a node
+    taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, key TEXT NOT NULL,
+    source INTEGER NOT NULL REFERENCES link_source (id) {_DEFER},
+    base TEXT NOT NULL,                                         -- the key without its version or region: what lookups ask for (store.split_key)
+    node TEXT NOT NULL, name TEXT,
+    PRIMARY KEY (taxonomy, key, source),
     FOREIGN KEY (taxonomy, node) REFERENCES node (taxonomy, id) {_DEFER}) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS node_by_parent ON node (taxonomy, parent);
 CREATE INDEX IF NOT EXISTS node_by_lft ON node (taxonomy, lft);
@@ -71,8 +74,8 @@ CREATE INDEX IF NOT EXISTS name_by_lc ON name (taxonomy, lc);
 CREATE INDEX IF NOT EXISTS name_by_rank ON name (taxonomy, rank);
 CREATE INDEX IF NOT EXISTS name_by_class ON name (taxonomy, class);
 CREATE INDEX IF NOT EXISTS name_by_node ON name (taxonomy, node);
-CREATE INDEX IF NOT EXISTS genome_by_node ON genome (taxonomy, node);
-CREATE INDEX IF NOT EXISTS genome_by_base ON genome (taxonomy, base);
+CREATE INDEX IF NOT EXISTS link_by_node ON link (taxonomy, node);
+CREATE INDEX IF NOT EXISTS link_by_base ON link (taxonomy, base);
 """
 
 # store.node_key in SQL: ids of digits (up to 18) by number, then the others as text
@@ -128,7 +131,7 @@ def _number_nodes(db: sqlite3.Connection, tid: int) -> None:
 
 
 def _drop(db: sqlite3.Connection, tid: int) -> None:
-    for table in ("genome", "genome_source", "alias", "name", "name_class", "node", "attrs"):
+    for table in ("link", "link_source", "alias", "name", "name_class", "node", "attrs"):
         db.execute(f"DELETE FROM {table} WHERE taxonomy = ?", (tid,))
     for table in (f"ft{tid}", f"fg{tid}", f"fw{tid}", f"fv{tid}"):
         db.execute(f"DROP TABLE IF EXISTS {table}")
@@ -175,49 +178,53 @@ def _sort_names(db: sqlite3.Connection, tid: int) -> None:
     db.execute("UPDATE node SET parent = NULL WHERE taxonomy = ? AND parent IS NOT NULL AND NOT EXISTS (SELECT 1 FROM node p WHERE p.taxonomy = node.taxonomy AND p.id = node.parent)", (tid,))
 
 
-def _insert_genomes(db: sqlite3.Connection, tid: int, rows: Rows) -> dict[str, int]:
-    """Genome links in, each source a row of ``genome_source`` as it first appears; returns the ids by label, in that order."""
+def _insert_links(db: sqlite3.Connection, tid: int, rows: Rows) -> dict[str, int]:
+    """Links in, each source a row of ``link_source`` as it first appears; returns the ids by label, in that order."""
     ids: dict[str, int] = {}
+    kinds: dict[str, str] = {}
 
-    def source(label: str) -> int:
-        if label not in ids:
-            ids[label] = db.execute("INSERT INTO genome_source (taxonomy, label) VALUES (?, ?)", (tid, label)).lastrowid
-        return ids[label]
+    def source(link: Link) -> int:
+        if kinds.setdefault(link.source, link.kind) != link.kind:
+            raise ValueError(f"the source {link.source} has links of two kinds: {kinds[link.source]} and {link.kind}")
+        if link.source not in ids:
+            ids[link.source] = db.execute("INSERT INTO link_source (taxonomy, label, kind) VALUES (?, ?, ?)", (tid, link.source, link.kind)).lastrowid
+        return ids[link.source]
 
-    for batch in batched(rows.genomes, BATCH):
-        links = [GenomeRow(genome_key(a), node, *more) for a, node, *more in batch]
+    for batch in batched(rows.links, BATCH):
+        links = [(lambda link: link._replace(key=link_key(link.kind, link.key)))(Link(*row)) for row in batch]
         try:
-            db.executemany("INSERT INTO genome VALUES (?,?,?,?,?,?)", [(tid, g.accession, source(g.source), split_accession(g.accession)[0], g.node, g.organism or None) for g in links])
+            db.executemany("INSERT INTO link VALUES (?,?,?,?,?,?)", [(tid, g.key, source(g), split_key(g.kind, g.key)[0], g.node, g.name or None) for g in links])
         except sqlite3.IntegrityError as error:
-            raise ValueError("a source lists a genome twice (every accession may appear once per source)") from error
+            raise ValueError("a source lists a key twice (every key may appear once per source)") from error
     for _ in range(MAX_ALIAS_HOPS):  # merged ids move to their replacement, a hop at a time (they may chain)
         moved = db.execute(
-            "UPDATE genome SET node = (SELECT new FROM alias WHERE alias.taxonomy = genome.taxonomy AND alias.old = genome.node) "
-            "WHERE taxonomy = ? AND NOT EXISTS (SELECT 1 FROM node WHERE node.taxonomy = genome.taxonomy AND node.id = genome.node) "
-            "AND EXISTS (SELECT 1 FROM alias WHERE alias.taxonomy = genome.taxonomy AND alias.old = genome.node AND alias.new IS NOT NULL)",
+            "UPDATE link SET node = (SELECT new FROM alias WHERE alias.taxonomy = link.taxonomy AND alias.old = link.node) "
+            "WHERE taxonomy = ? AND NOT EXISTS (SELECT 1 FROM node WHERE node.taxonomy = link.taxonomy AND node.id = link.node) "
+            "AND EXISTS (SELECT 1 FROM alias WHERE alias.taxonomy = link.taxonomy AND alias.old = link.node AND alias.new IS NOT NULL)",
             (tid,),
         ).rowcount
         if not moved:
             break
-    db.execute("DELETE FROM genome WHERE taxonomy = ? AND NOT EXISTS (SELECT 1 FROM node WHERE node.taxonomy = genome.taxonomy AND node.id = genome.node)", (tid,))  # unknown and deleted ids
+    db.execute("DELETE FROM link WHERE taxonomy = ? AND NOT EXISTS (SELECT 1 FROM node WHERE node.taxonomy = link.taxonomy AND node.id = link.node)", (tid,))  # unknown and deleted ids
     return ids
 
 
-def _report_genomes(db: sqlite3.Connection, tid: int, ids: dict[str, int], provenance: Mapping[str, Mapping]) -> None:
-    """The links of each source counted and its files recorded; the counts logged, and a warning for accessions the sources
+def _report_links(db: sqlite3.Connection, tid: int, ids: dict[str, int], provenance: Mapping[str, Mapping]) -> None:
+    """The links of each source counted and its files recorded; the counts logged, and a warning for keys the sources
     put on different nodes."""
-    counts = dict(db.execute("SELECT source, count(*) FROM genome WHERE taxonomy = ? GROUP BY source", (tid,)).fetchall())
+    counts = dict(db.execute("SELECT source, count(*) FROM link WHERE taxonomy = ? GROUP BY source", (tid,)).fetchall())
     for label, ident in ids.items():
-        log.info("genomes from %s: %s", label, f"{counts.get(ident, 0):,}")
-        db.execute("UPDATE genome_source SET links = ?, provenance = ? WHERE id = ?", (counts.get(ident, 0), json.dumps(provenance.get(label, {})), ident))
+        log.info("links from %s: %s", label, f"{counts.get(ident, 0):,}")
+        db.execute("UPDATE link_source SET links = ?, provenance = ? WHERE id = ?", (counts.get(ident, 0), json.dumps(provenance.get(label, {})), ident))
     if len(ids) > 1:
-        sql = "SELECT accession, group_concat(source || '=' || node) FROM genome WHERE taxonomy = ? GROUP BY accession HAVING count(DISTINCT node) > 1"
+        sql = ("SELECT l.key, group_concat(l.source || '=' || l.node) FROM link l JOIN link_source s ON s.id = l.source WHERE l.taxonomy = ? "
+               "GROUP BY l.key, s.kind HAVING count(DISTINCT l.node) > 1")
         disagree = db.execute(sql, (tid,)).fetchall()
         if disagree:
-            log.warning("the sources disagree on the node of %s genomes (the first source wins in translations)", f"{len(disagree):,}")
+            log.warning("the sources disagree on the node of %s links (the first source wins in translations)", f"{len(disagree):,}")
             labels = {ident: label for label, ident in ids.items()}
-            for accession, nodes in disagree[:5]:
-                log.debug("disagreement: %s %s", accession, ", ".join(f"{labels[int(s)]}={n}" for s, n in (p.split("=") for p in nodes.split(","))))
+            for key, nodes in disagree[:5]:
+                log.debug("disagreement: %s %s", key, ", ".join(f"{labels[int(s)]}={n}" for s, n in (p.split("=") for p in nodes.split(","))))
 
 
 def write_taxonomy(
@@ -232,8 +239,8 @@ def write_taxonomy(
     """Add ``rows`` to the file ``path`` as ``kind:version`` (replacing that taxonomy if it is
     there) and return its entry of :func:`omnitax.sqlite.list_taxonomies`.  ``provenance``: where the rows came from (the
     files, see :mod:`omnitax.loaders`); the version of omnitax that wrote the file is added.  ``fuzzy`` adds
-    the trigram index of fuzzy and substring search (about a third of the size of a taxonomy of names).  A genome listed
-    twice by one source is a ``ValueError``.  Progress goes to the ``omnitax`` logger (INFO)."""
+    the trigram index of fuzzy and substring search (about a third of the size of a taxonomy of names).  A key listed
+    twice by one source is a ``ValueError``, and so is a source of links of two kinds.  Progress goes to the ``omnitax`` logger (INFO)."""
     version = version or ""
     path = Path(path)
     new = not path.exists()
@@ -281,19 +288,19 @@ def write_taxonomy(
         live = "EXISTS (SELECT 1 FROM node WHERE node.taxonomy = {t}.taxonomy AND node.id = {t}.{c})"
         db.execute(f"DELETE FROM alias WHERE taxonomy = ? AND {live.format(t='alias', c='old')}", (tid,))
         _sort_names(db, tid)
-        log.info("genomes")
-        _report_genomes(db, tid, _insert_genomes(db, tid, rows), (provenance or {}).get("genome_sources", {}))
+        log.info("links")
+        _report_links(db, tid, _insert_links(db, tid, rows), (provenance or {}).get("link_sources", {}))
         log.info("word index")
         _word_index(db, tid)
         if fuzzy:
             log.info("trigram index")
             _trigram_index(db, tid)
-        counts = [db.execute(f"SELECT count(*) FROM {t} WHERE taxonomy = ?", (tid,)).fetchone()[0] for t in ("node", "name", "alias", "genome")]
+        counts = [db.execute(f"SELECT count(*) FROM {t} WHERE taxonomy = ?", (tid,)).fetchone()[0] for t in ("node", "name", "alias", "link")]
         ranks = dict(db.execute("SELECT rank, count(*) FROM node WHERE taxonomy = ? GROUP BY rank ORDER BY count(*) DESC", (tid,)).fetchall())
         first, last = db.execute("SELECT min(id), max(id) FROM name WHERE taxonomy = ?", (tid,)).fetchone()
         db.execute(
-            "UPDATE taxonomy SET nodes=?, names=?, aliases=?, genomes=?, ranks=?, name_from=?, name_to=?, provenance=? WHERE id=?",
-            (*counts, json.dumps(ranks), first, last, json.dumps({**{k: v for k, v in (provenance or {}).items() if k != "genome_sources"}, "omnitax": __version__}), tid),  # the provenance now: streamed sources add their files as they end
+            "UPDATE taxonomy SET nodes=?, names=?, aliases=?, links=?, ranks=?, name_from=?, name_to=?, provenance=? WHERE id=?",
+            (*counts, json.dumps(ranks), first, last, json.dumps({**{k: v for k, v in (provenance or {}).items() if k != "link_sources"}, "omnitax": __version__}), tid),  # the provenance now: streamed sources add their files as they end
         )
         db.execute("COMMIT")
         if replaced:  # the old copy's pages would stay in the file for ever

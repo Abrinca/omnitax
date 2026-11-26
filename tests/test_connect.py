@@ -44,7 +44,7 @@ def test_a_socket_client_reaches_routes_under_a_prefix(mounted, ncbi_file) -> No
         assert [t.id for t in tax["562"].lineage()] == [t.id for t in local["562"].lineage()]  # lookups
         assert tax.subset(["562"]).stats()["nodes"] == 4 and len(tax["561"].descendants()) == len(local["561"].descendants())  # streams
     with omnitax.connect(socket=mounted, prefix="taxonomy/", taxonomy="gtdb") as gtdb, omnitax.connect(socket=mounted, prefix="/taxonomy", taxonomy="ncbi:linked") as ncbi:
-        assert gtdb.translate("g__Escherichia", ncbi).id == "561"  # genomes_under streams too
+        assert gtdb.translate("g__Escherichia", ncbi).id == "561"  # links_under streams too
 
 
 def test_without_the_prefix_the_routes_are_not_found(mounted) -> None:

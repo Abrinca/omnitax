@@ -2,7 +2,7 @@
 
 One file serves every taxonomy in it.  The endpoints are the batched primitives of
 :class:`omnitax.store.Store` (``nodes``, ``ancestors``, ``children``, ``names``, ``search``,
-``genomes``, ``genomes_under``), ``meta``, and ``rank`` and ``rows`` to stream, so
+``links``, ``links_under``), ``meta``, and ``rank`` and ``rows`` to stream, so
 :class:`omnitax.remote.RemoteStore` gets the same answers from a server as
 :class:`omnitax.sqlite.SqliteStore` from the file, and every algorithm runs in the client.
 Records travel as ``[id, parent, rank, name, attrs]`` (see :func:`omnitax.store.to_wire`);
@@ -181,8 +181,8 @@ def _by_name(store: SqliteStore, body: dict[str, Any]) -> Any:
     return {"hits": {t: [[*to_wire(h.rec), h.name, h.name_class] for h in hits] for t, hits in store.by_name(_strings(body, "texts")).items()}}
 
 
-def _genomes(store: SqliteStore, body: dict[str, Any]) -> Any:
-    return {"genomes": store.genomes(_strings(body, "bases"))}
+def _links(store: SqliteStore, body: dict[str, Any]) -> Any:
+    return {"links": store.links(_text(body.get("kind"), "'kind'"), _strings(body, "bases"))}
 
 
 def _ndjson(items: Iterable[Any], wire: Callable[[Any], Any]) -> StreamingResponse:
@@ -222,10 +222,10 @@ def taxonomy_routes(catalog: Catalog) -> list[Route]:
 
     @answers_errors
     async def rows(request: Request) -> StreamingResponse:
-        """``rows/{nodes,names,aliases,genomes}`` of a taxonomy, streamed."""
+        """``rows/{nodes,names,aliases,links}`` of a taxonomy, streamed."""
         store, part = _exported(request), request.path_params["part"]
-        if part not in ("nodes", "names", "aliases", "genomes"):
-            raise RequestError("the parts are nodes, names, aliases and genomes", 404)
+        if part not in ("nodes", "names", "aliases", "links"):
+            raise RequestError("the parts are nodes, names, aliases and links", 404)
         return _ndjson(getattr(store.rows(), part), to_wire if part == "nodes" else list)
 
     @answers_errors
@@ -235,11 +235,11 @@ def taxonomy_routes(catalog: Catalog) -> list[Route]:
         return _ndjson(_exported(request).subtree(id), lambda item: [*to_wire(item[0]), item[1]])
 
     @answers_errors
-    async def genomes_under(request: Request) -> StreamingResponse:
-        """``genomes_under?id=``: ``[accession, node id, source]`` of the links at and below a node, streamed at any size (``translate`` needs
+    async def links_under(request: Request) -> StreamingResponse:
+        """``links_under?id=``: ``[key, node id, source]`` of the links at and below a node, of every kind, streamed at any size (``translate`` needs
         them, so ``--no-export`` does not refuse it)."""
         id = _text(request.query_params.get("id"), "'id'")
-        return _ndjson(catalog.store(request.path_params["taxonomy"]).genomes_under(id), list)
+        return _ndjson(catalog.store(request.path_params["taxonomy"]).links_under(id), list)
 
     @answers_errors
     async def of_rank(request: Request) -> StreamingResponse:
@@ -256,7 +256,7 @@ def taxonomy_routes(catalog: Catalog) -> list[Route]:
         Route("/{taxonomy}/rows/{part}", rows, methods=["GET"]),
         Route("/{taxonomy}/rank/{rank}", of_rank, methods=["GET"]),
         Route("/{taxonomy}/subtree", subtree, methods=["GET"]),
-        Route("/{taxonomy}/genomes_under", genomes_under, methods=["GET"]),
+        Route("/{taxonomy}/links_under", links_under, methods=["GET"]),
         Route("/{taxonomy}/meta", meta, methods=["GET"]),
         post("nodes", _nodes),
         post("ancestors", _ancestors),
@@ -264,7 +264,7 @@ def taxonomy_routes(catalog: Catalog) -> list[Route]:
         post("names", _names),
         post("search", _search),
         post("by_name", _by_name),
-        post("genomes", _genomes),
+        post("links", _links),
     ]
 
 
@@ -281,8 +281,8 @@ def _json_http_error(request: Request, error: Exception) -> JSONResponse:
 ENDPOINTS = [
     "/health",
     "/taxonomies",
-    "/{taxonomy}/{nodes,ancestors,children,names,search,by_name,genomes}",
-    "/{taxonomy}/{meta,rank/RANK,subtree?id=ID,rows/{nodes,names,aliases,genomes}}",
+    "/{taxonomy}/{nodes,ancestors,children,names,search,by_name,links}",
+    "/{taxonomy}/{meta,rank/RANK,subtree?id=ID,links_under?id=ID,rows/{nodes,names,aliases,links}}",
 ]
 
 

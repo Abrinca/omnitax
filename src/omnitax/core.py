@@ -3,7 +3,7 @@
 Nothing here knows whether the nodes sit in a dict, a SQLite file or behind a
 server; it only calls the batched primitives of :class:`~omnitax.store.Store`.
 Taxonomies are read-only: ``subset``, ``prune``, ``add``, ``remove`` and
-``with_genomes`` return new in-memory taxonomies.
+``with_links`` return new in-memory taxonomies.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from itertools import batched, chain
 from typing import Any, Literal, NamedTuple, overload
 
 from .memory import MemoryStore
-from .store import EMPTY, GTDB_RANKS, MATCHES, MAX_QUERY, GenomeRow, GenomeSource, Rec, Rows, Store, genome_bases, match_genome
+from .store import EMPTY, GENOME, GTDB_RANKS, MATCHES, MAX_QUERY, Link, LinkSource, Rec, Rows, Store, link_bases, link_key, match_link
 
 #: Ids that carry no taxonomic information and should not vote in a consensus.
 UNINFORMATIVE = {"ncbi": ("12908", "28384", "48479")}  # unclassified, other, environmental samples
@@ -91,14 +91,19 @@ class Match(NamedTuple):
     name_class: str
 
 
-class Genome(NamedTuple):
-    """What a taxonomy knows of a genome: the ``accession`` it is stored under, its ``taxon``,
-    (when recorded) its ``organism`` name and the ``source`` of the link."""
+#: The ``source`` of the implicit links of a taxonomy to its own nodes.
+IMPLICIT = "identity"
 
-    accession: str
+
+class Linked(NamedTuple):
+    """What a taxonomy knows of a key: the ``key`` it is stored under, its ``taxon``, (when recorded) its ``name`` (the organism of a genome),
+    the ``source`` of the link and the ``kind`` of the key."""
+
+    key: str
     taxon: Taxon
-    organism: str | None
+    name: str | None
     source: str
+    kind: str = GENOME
 
 
 def _id(node: Id) -> str:
@@ -322,19 +327,19 @@ class Taxonomy:
 
     @classmethod
     def from_rows(cls, rows: Rows, kind: str = "custom", version: str | None = None, provenance: Mapping[str, Any] | None = None) -> Taxonomy:
-        """``provenance``: ``{"files": [...]}`` of the tree and, under ``"genome_sources"``, ``{label: {"files": [...]}}`` of each source of genome links."""
+        """``provenance``: ``{"files": [...]}`` of the tree and, under ``"link_sources"``, ``{label: {"files": [...]}}`` of each source of links."""
         provenance = dict(provenance or {})
-        genomes = provenance.pop("genome_sources", {})
-        return cls(MemoryStore(rows, genomes), kind, version, provenance)
+        links = provenance.pop("link_sources", {})
+        return cls(MemoryStore(rows, links), kind, version, provenance)
 
     @property
-    def genome_sources(self) -> Mapping[str, GenomeSource]:
-        """The sources of the genome links, by label, in the order they were built: ``GenomeSource(links, provenance)``, the
+    def link_sources(self) -> Mapping[str, LinkSource]:
+        """The sources of the links, by label, in the order they were built: ``LinkSource(kind, links, provenance)``, the
         provenance being the files the links came from (the assembly summaries, GTDB's metadata)."""
-        return self.store.genome_sources
+        return self.store.link_sources
 
     def _whole_provenance(self) -> dict[str, Any]:
-        return {**self.provenance, "genome_sources": {label: dict(g.provenance) for label, g in self.genome_sources.items()}}
+        return {**self.provenance, "link_sources": {label: dict(g.provenance) for label, g in self.link_sources.items()}}
 
     @property
     def sources(self) -> tuple[str, ...]:
@@ -470,73 +475,117 @@ class Taxonomy:
     def uninformative(self) -> tuple[str, ...]:
         return UNINFORMATIVE.get(self.kind, ())
 
-    # -- genomes ------------------------------------------------------------
+    # -- links ----------------------------------------------------------------
 
-    def _precedence(self, sources: Sources) -> list[str]:
-        """The genome sources to use, best first: the labels asked for, or all in the order they were built."""
-        known = list(self.store.genome_sources)
-        if sources is None:
-            return known
-        wanted = [sources] if isinstance(sources, str) else list(sources)
+    @property
+    def link_kinds(self) -> tuple[str, ...]:
+        """The kinds of keys this taxonomy has links for: those of its link sources, in the order they were built, and its own kind
+        last (every taxonomy implicitly carries ``<kind>:<id>`` for its nodes, merged ids reaching their current node)."""
+        return (*dict.fromkeys(s.kind for s in self.store.link_sources.values() if s.kind != self.kind), self.kind)
+
+    def _precedence(self, sources: Sources, kind: str | None = None) -> list[str]:
+        """The link sources to use, best first: the labels asked for, or all in the order they were built; of one ``kind`` if given."""
+        known = list(self.store.link_sources)
+        wanted = known if sources is None else [sources] if isinstance(sources, str) else list(sources)
         if bad := [s for s in wanted if s not in known]:
-            raise ValueError(f"no genome source {', '.join(bad)} in {self!r} (there is: {', '.join(known) or 'none'})")
-        return wanted
+            raise ValueError(f"no link source {', '.join(bad)} in {self!r} (there is: {', '.join(known) or 'none'})")
+        return [s for s in wanted if kind is None or self.store.link_sources[s].kind == kind]
 
-    def _match(self, accessions: Iterable[str], gca_gcf: bool, sources: list[str], first: bool) -> dict[str, list[GenomeRow]]:
-        """The links each accession stands for (:func:`~omnitax.store.match_genome`); unknown ones are left out."""
-        return dict(self._matches(accessions, gca_gcf, sources, first))
+    def _match(self, kind: str, keys: Iterable[str], gca_gcf: bool, sources: list[str], first: bool) -> dict[str, list[Link]]:
+        """The links each key stands for (:func:`~omnitax.store.match_link`); unknown ones are left out."""
+        return dict(self._matches(kind, keys, gca_gcf, sources, first))
 
-    def _matches(self, accessions: Iterable[str], gca_gcf: bool, sources: list[str], first: bool) -> Iterator[tuple[str, list[GenomeRow]]]:
-        """:meth:`_match` lazily, ``MATCH_BATCH`` accessions at a time, so that a million accessions never have all their links in memory."""
-        for chunk in batched(accessions, MATCH_BATCH):
-            stored = self.store.genomes(genome_bases(chunk, gca_gcf))
-            for accession in chunk:
-                if found := match_genome(accession, stored, gca_gcf, sources, first):
-                    yield accession, found
+    def _matches(self, kind: str, keys: Iterable[str], gca_gcf: bool, sources: list[str], first: bool) -> Iterator[tuple[str, list[Link]]]:
+        """:meth:`_match` lazily, ``MATCH_BATCH`` keys at a time, so that a million keys never have all their links in memory."""
+        for chunk in batched(keys, MATCH_BATCH):
+            stored = self.store.links(kind, link_bases(kind, chunk, gca_gcf))
+            for key in chunk:
+                if found := match_link(kind, key, stored, gca_gcf, sources, first):
+                    yield key, found
 
-    def _genomes_under(self, id: str, sources: list[str]) -> dict[str, str]:
-        """``{accession: node}`` of the genomes below ``id``, each by the first of ``sources`` that links it
-        (a genome whose first link lies elsewhere is not below ``id``)."""
-        rank = {s: i for i, s in enumerate(sources)}
-        best: dict[str, tuple[int, str]] = {}
-        for accession, node, source in self.store.genomes_under(id):
-            if source in rank and rank[source] < best.get(accession, (len(rank), ""))[0]:
-                best[accession] = (rank[source], node)
-        later = [a for a, (r, _) in best.items() if r > 0]
-        for links in (self.store.genomes(genome_bases(later)).values() if later else ()):
-            for link in links:
-                if link.accession in best and link.source in rank and rank[link.source] < best[link.accession][0]:
-                    del best[link.accession]
-        return {a: node for a, (_, node) in best.items()}
+    def _own_nodes(self, keys: Iterable[str]) -> dict[str, str]:
+        """``{key: node id}`` for the implicit keys of this taxonomy: its own ids, merged ones reaching their current node."""
+        found: dict[str, str] = {}
+        for chunk in batched(keys, MATCH_BATCH):
+            found.update((k, rec.id) for k, rec in self.store.nodes(list(chunk)).items())
+        return found
 
-    def genomes(self, accessions: Iterable[str], gca_gcf: bool = False, sources: Sources = None) -> dict[str, Genome | list[GenomeRow]]:
-        """Several genomes at once, keyed by the accession as given.  An accession finds the genome
-        stored under it; failing that (``RS_``/``GB_`` prefixes and upper or lower case do not matter),
-        the one stored version of its number if there is exactly one (``GCF_000005845.2`` finds
-        ``GCF_000005845.1``, ``GCF_000005845`` finds the only version).  ``gca_gcf``: ``GCA_`` and
-        ``GCF_`` accessions of one number are one genome, otherwise they are two.
+    def _links_under(self, id: str, kinds: Sequence[str], sources: list[str]) -> dict[str, dict[str, str]]:
+        """``{kind: {key: node}}`` of the links below ``id``, each key by the first of ``sources`` that links it (a key whose first link lies
+        elsewhere is not below ``id``); of this taxonomy's own kind, its nodes' implicit keys."""
+        link_sources = self.store.link_sources
+        rank = {kind: {s: i for i, s in enumerate(sources) if link_sources[s].kind == kind} for kind in kinds}
+        best: dict[str, dict[str, tuple[int, str]]] = {kind: {} for kind in kinds}
+        for key, node, source in self.store.links_under(id):
+            kind = link_sources[source].kind
+            if kind in rank and source in rank[kind] and rank[kind][source] < best[kind].get(key, (len(rank[kind]), ""))[0]:
+                best[kind][key] = (rank[kind][source], node)
+        for kind in kinds:
+            if later := [k for k, (r, _) in best[kind].items() if r > 0]:
+                for links in self.store.links(kind, link_bases(kind, later)).values():
+                    for link in links:
+                        if link.key in best[kind] and link.source in rank[kind] and rank[kind][link.source] < best[kind][link.key][0]:
+                            del best[kind][link.key]
+        under = {kind: {k: node for k, (_, node) in found.items()} for kind, found in best.items()}
+        if self.kind in kinds:
+            under[self.kind] = {rec.id: rec.id for rec, _ in self.store.subtree(id)}
+        return under
 
-        ``sources``: the genome sources to look in (a label, or labels best first, for the first that
-        has the genome); ``None``: all of them, which must then agree on the node.
+    def links(self, keys: Iterable[str], kind: str = GENOME, *, gca_gcf: bool = False, sources: Sources = None) -> dict[str, Linked | list[Link]]:
+        """Several links of one ``kind`` at once, keyed by the key as given: what a taxonomy knows of genomes (``kind="genome"``: assembly
+        accessions), sequences (``"seq"``: INSDC accessions, with or without a region ``ACC.start.stop``) or the nodes of another taxonomy
+        (``"ncbi"``: ``562``).  Each kind has its own matching rule (:func:`omnitax.store.match_link`): a genome accession finds the genome stored under it;
+        failing that (``RS_``/``GB_`` prefixes and upper or lower case do not matter) the one stored version of its number if there is exactly one
+        (``GCF_000005845.2`` finds ``GCF_000005845.1``, ``GCF_000005845`` finds the only version; ``gca_gcf``: ``GCA_`` and ``GCF_`` of one number
+        are one genome, otherwise they are two); a sequence accession without a region stands for its regions, one with a region matches only itself;
+        any other key must be the same.  The kind of this taxonomy itself needs no stored links: its ids are its keys (``ncbi.links(["12"], "ncbi")``
+        finds the node 562 that 12 was merged into; the ``source`` is :data:`IMPLICIT`).
 
-        The answer holds a :class:`Genome` for each accession that finds one genome, the list of the
-        candidate links (:class:`~omnitax.store.GenomeRow`, with their sources) for each one that is
-        ambiguous (several versions, sources that disagree) and nothing for the unknown."""
-        matches = self._match(accessions, gca_gcf, self._precedence(sources), first=sources is not None)
+        ``sources``: the link sources to look in (a label, or labels best first, for the first that has the key); ``None``: all of the kind, which
+        must then agree on the node.
+
+        The answer holds a :class:`Linked` for each key that finds one link, the list of the candidate links (:class:`~omnitax.store.Link`, with
+        their sources) for each one that is ambiguous (several versions or regions, sources that disagree) and nothing for the unknown."""
+        if kind == self.kind:
+            found = self._own_nodes(link_key(kind, k) for k in keys)
+            taxa = dict(zip(found, self.many(list(found.values())), strict=True))
+            return {k: Linked(link_key(kind, k), taxa[link_key(kind, k)], None, IMPLICIT, kind) for k in keys if link_key(kind, k) in found}
+        matches = self._match(kind, keys, gca_gcf, self._precedence(sources, kind), first=sources is not None)
         nodes = sorted({m[0].node for m in matches.values() if len(m) == 1})
         taxa = dict(zip(nodes, self.many(nodes), strict=True))
-        out: dict[str, Genome | list[GenomeRow]] = {}
-        for accession, found in matches.items():
+        out: dict[str, Linked | list[Link]] = {}
+        for key, found in matches.items():
             if len(found) > 1:
-                out[accession] = found
+                out[key] = found
             elif taxon := taxa[found[0].node]:
-                out[accession] = Genome(found[0].accession, taxon, found[0].organism, found[0].source)
+                out[key] = Linked(found[0].key, taxon, found[0].name, found[0].source, kind)
         return out
 
-    def genome(self, accession: str, gca_gcf: bool = False, sources: Sources = None) -> Genome | None:
-        """One genome by accession (see :meth:`genomes`); ``None`` when unknown or ambiguous."""
-        found = self.genomes([accession], gca_gcf, sources).get(accession)
-        return found if isinstance(found, Genome) else None
+    def link(self, key: str, kind: str = GENOME, *, gca_gcf: bool = False, sources: Sources = None) -> Linked | None:
+        """One link by key (see :meth:`links`); ``None`` when unknown or ambiguous."""
+        found = self.links([key], kind, gca_gcf=gca_gcf, sources=sources).get(key)
+        return found if isinstance(found, Linked) else None
+
+    def genomes(self, accessions: Iterable[str], gca_gcf: bool = False, sources: Sources = None) -> dict[str, Linked | list[Link]]:
+        """:meth:`links` of kind ``genome``: several genomes by assembly accession."""
+        return self.links(accessions, GENOME, gca_gcf=gca_gcf, sources=sources)
+
+    def genome(self, accession: str, gca_gcf: bool = False, sources: Sources = None) -> Linked | None:
+        """:meth:`link` of kind ``genome``: one genome by accession; ``None`` when unknown or ambiguous."""
+        return self.link(accession, GENOME, gca_gcf=gca_gcf, sources=sources)
+
+    def _via(self, other: Taxonomy, via: str | Sequence[str] | None) -> list[str]:
+        """The kinds of keys a translation to ``other`` goes through: the ``via`` asked for, or every kind the two share.  A kind is shared when one
+        has stored links of it and the other has stored links of it or is of that kind itself (its ids are the keys)."""
+        mine, theirs = set(self.link_kinds[:-1]), set(other.link_kinds[:-1])
+        shared = [k for k in (*self.link_kinds, *other.link_kinds) if (k in mine and (k in theirs or k == other.kind)) or (k in theirs and k == self.kind)]
+        shared = list(dict.fromkeys(shared))
+        if via is None:
+            return shared
+        wanted = [via] if isinstance(via, str) else list(via)
+        if bad := [k for k in wanted if k not in shared]:
+            raise ValueError(f"{self!r} and {other!r} share no links of kind {', '.join(bad)} (they share: {', '.join(shared) or 'none'})")
+        return wanted
 
     # -- consensus ----------------------------------------------------------
 
@@ -603,53 +652,65 @@ class Taxonomy:
         return Placement(taxon, _tidy(support), _tidy(sum(w for _, w in votes) - abstained), ordered, _tidy(abstained))
 
     @overload
-    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool | Sequence[str] = False, gca_gcf: bool = False, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | Literal[False] | None = None, details: Literal[False] = False) -> Taxon | None: ...
+    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool | Sequence[str] = False, gca_gcf: bool = False, via: str | Sequence[str] | None = None, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | Literal[False] | None = None, details: Literal[False] = False) -> Taxon | None: ...
     @overload
-    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool = False, gca_gcf: bool = False, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | Literal[False] | None = None, details: Literal[True]) -> Placement: ...
-    def translate(self, node, other, *, weight="leaf", cap=False, gca_gcf=False, sources=None, other_sources=None, threshold=None, top=None, exclude=(), ranks=None, formal=False, min_informative=None, details=False):
+    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool | Sequence[str] = False, gca_gcf: bool = False, via: str | Sequence[str] | None = None, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | Literal[False] | None = None, details: Literal[True]) -> Placement: ...
+    def translate(self, node, other, *, weight="leaf", cap=False, gca_gcf=False, via=None, sources=None, other_sources=None, threshold=None, top=None, exclude=(), ranks=None, formal=False, min_informative=None, details=False):
         """``node`` as a node of ``other``: the consensus (see :meth:`consensus`) of the nodes of
-        ``other`` that hold the genomes below ``node``.  Needs genomes in both taxonomies, joined
-        by accession as in :meth:`genomes` (``gca_gcf`` as there; an ambiguous accession does not vote).
-        ``sources`` and ``other_sources`` choose the genome sources of this taxonomy and of ``other``
-        (a label, or labels best first; ``None``: all, in the order they were built).  A genome linked
+        ``other`` that hold the keys below ``node``.  Needs keys that both taxonomies share, joined as in :meth:`links` (an ambiguous key does
+        not vote): genome accessions (NCBI's assemblies, GTDB's metadata), sequence accessions, or the ids of the taxonomy of one side that
+        the other has links to (OTT nodes linking ``ncbi:562``).  ``via``: the kinds to use (a kind, or kinds; default: every kind the two share).
+        ``gca_gcf`` as in :meth:`links`.  ``sources`` and ``other_sources`` choose the link sources of this taxonomy and of ``other``
+        (a label, or labels best first; ``None``: all, in the order they were built).  A key linked
         by several sources votes once, with the node of the first one, whether they agree or not.
 
-        ``weight="leaf"`` (default): every node of the subtree that holds genomes (the leaves, in
-        practice) votes with total weight 1, split equally among its genomes in ``other``, so a
-        heavily sequenced species does not outvote its genus (genomes under ``exclude`` do not vote and
-        do not share a leaf's weight).  ``"genome"``: every genome votes 1.
+        ``weight="leaf"`` (default): every node of the subtree that holds links (the leaves, in
+        practice, with genomes) votes with total weight 1, split equally among its keys in ``other``, so a
+        heavily sequenced species does not outvote its genus (keys under ``exclude`` do not vote and
+        do not share a leaf's weight).  ``"genome"``: every key votes 1.  (With keys that are the ids of the nodes themselves, every node
+        holds one: use ``cap`` when an answer finer than ``node`` is unwanted.)
         ``cap=True``: never return something finer than ``node``: both are placed on a ladder of ranks,
         :data:`GTDB_RANKS` or the ranks (coarse to fine) of a sequence given as ``cap`` (a node of another rank by its nearest ancestor on
         the ladder) and a finer result is lifted to its nearest ancestor on the ladder at most
         ``node``'s.  Without a ladder rank in either lineage nothing is capped.  multitax's
         translation is ``weight="genome", cap=True`` with ``top=``.  The rest is as in
         :meth:`consensus` (``threshold`` and ``min_informative`` default to :meth:`defaults_for` the conversion); ``details=True`` returns a
-        :class:`Placement` whose ``votes`` are the distribution of the genomes over ``other``
+        :class:`Placement` whose ``votes`` are the distribution of the keys over ``other``
         (multitax's ``translate(counts=True)``).
         """
         if weight not in WEIGHTS:
             raise ValueError(f"weight is one of {', '.join(WEIGHTS)}")
         threshold, min_informative = _rule(self.defaults_for(other), threshold, top, min_informative)
         source = self[node]
-        under = self._genomes_under(source.id, self._precedence(sources))  # accession -> the source node holding it
-        mapped = {a: m[0].node for a, m in other._matches(under, gca_gcf, other._precedence(other_sources), first=True) if len(m) == 1}
+        pairs = self._voters(other, source.id, self._via(other, via), gca_gcf, sources, other_sources)  # (node of other, node of this holding the key), one per key
         skip = {r.id for r in other.store.nodes(_ids(exclude)).values()}
-        lineages = other.store.ancestors(sorted(set(mapped.values())), attrs=formal or details or min_informative is not None)  # one fetch, for the exclusion, the vote and the Placement
-        if skip:  # genomes of excluded nodes do not vote, nor share a leaf's weight
-            excluded = {n for n in set(mapped.values()) if any(r.id in skip for r in lineages.get(n, ()))}  # per node, not per genome
-            mapped = {a: n for a, n in mapped.items() if n not in excluded}
+        lineages = other.store.ancestors(sorted({t for t, _ in pairs}), attrs=formal or details or min_informative is not None)  # one fetch, for the exclusion, the vote and the Placement
+        if skip:  # keys of excluded nodes do not vote, nor share a leaf's weight
+            excluded = {t for t in {t for t, _ in pairs} if any(r.id in skip for r in lineages.get(t, ()))}  # per node, not per key
+            pairs = [(t, s) for t, s in pairs if t not in excluded]
         if weight == "genome":
-            counts: Counter[str] = Counter(mapped.values())
+            counts: Counter[str] = Counter(t for t, _ in pairs)
         else:
-            size = Counter(under[a] for a in mapped)  # genomes with a node in ``other``, per source node
+            size = Counter(s for _, s in pairs)  # keys with a node in ``other``, per source node
             counts = Counter()
-            for accession, target in mapped.items():
-                counts[target] += 1 / size[under[accession]]
+            for target, held in pairs:
+                counts[target] += 1 / size[held]
         votes = _votes(lineages, counts, skip, min_informative is not None, ranks)
         taxon = other._answer(_decide(votes, threshold, top, min_informative), votes, ranks, formal)
         if taxon and cap:
             taxon = self._capped(source, taxon, GTDB_RANKS if cap is True else tuple(cap))
         return other._placement(taxon, votes, min_informative is not None) if details else taxon
+
+    def _voters(self, other: Taxonomy, id: str, kinds: Sequence[str], gca_gcf: bool, sources: Sources, other_sources: Sources) -> list[tuple[str, str]]:
+        """``(node of other, node of this)`` for each key below ``id`` of the ``kinds`` that finds exactly one node of ``other``."""
+        pairs: list[tuple[str, str]] = []
+        for kind, keys in self._links_under(id, kinds, self._precedence(sources)).items():
+            if kind == other.kind:  # the ids of ``other`` are the keys
+                found = other._own_nodes(keys)
+            else:
+                found = {k: m[0].node for k, m in other._matches(kind, keys, gca_gcf, other._precedence(other_sources, kind), first=True) if len(m) == 1}
+            pairs.extend((found[k], keys[k]) for k in found)
+        return pairs
 
     @staticmethod
     def _capped(source: Taxon, result: Taxon, ladder: Sequence[str]) -> Taxon:
@@ -675,7 +736,7 @@ class Taxonomy:
 
     def prune(self, ids: Ids, keep: bool = False) -> Taxonomy:
         """Without the nodes ``ids`` and everything below them (``keep``: they stay, as leaves, unless
-        another of them lies above).  Genomes of removed nodes are dropped."""
+        another of them lies above).  Links of removed nodes are dropped."""
         start = self.store.nodes(_ids(ids))
         return self._derive(self._filtered({r.id for r, _ in self._subtrees(start.values(), below=keep)}, invert=True))
 
@@ -686,7 +747,7 @@ class Taxonomy:
             (r for r in rows.nodes if ok(r.id)),
             (n for n in rows.names if ok(n[0])),
             ((old, new) for old, new in rows.aliases if new is None or ok(new)),
-            (g for g in rows.genomes if ok(g.node)),
+            (g for g in rows.links if ok(g.node)),
             rows.meta,
         )
 
@@ -700,7 +761,7 @@ class Taxonomy:
         return self._derive(rows._replace(nodes=chain(rows.nodes, [rec])))
 
     def remove(self, id: Id) -> Taxonomy:
-        """Without one node; its children and genomes move to its parent."""
+        """Without one node; its children and links move to its parent."""
         gone = self[id]._rec
         rows = self.store.rows()
         return self._derive(
@@ -708,18 +769,18 @@ class Taxonomy:
                 (r._replace(parent=gone.parent) if r.parent == gone.id else r for r in rows.nodes if r.id != gone.id),
                 (n for n in rows.names if n[0] != gone.id),
                 ((old, gone.parent if new == gone.id else new) for old, new in rows.aliases),
-                (g._replace(node=gone.parent) if g.node == gone.id else g for g in rows.genomes if g.node != gone.id or gone.parent),
+                (g._replace(node=gone.parent) if g.node == gone.id else g for g in rows.links if g.node != gone.id or gone.parent),
                 rows.meta,
             )
         )
 
-    def with_genomes(self, genomes: Iterable[tuple], source: str | None = None) -> Taxonomy:
-        """With more genome links, ``(accession, node id[, organism[, source]])``, e.g. GTDB's genome to
-        NCBI taxid links.  ``source`` labels them (default: their own label, else ``"taxonomy"``).
-        A source that links an accession the taxonomy has from it already is an error."""
+    def with_links(self, links: Iterable[tuple], source: str | None = None, kind: str | None = None) -> Taxonomy:
+        """With more links, ``(key, node id[, name[, source[, kind]]])``, e.g. GTDB's genome to NCBI taxid links.  ``source`` and ``kind`` label them
+        (default: their own, else ``"taxonomy"`` and ``"genome"``).  A source that links a key the taxonomy has from it already is an error, and so
+        is a source of two kinds."""
         rows = self.store.rows()
-        links = (GenomeRow(*g) if source is None else GenomeRow(*g)._replace(source=source) for g in genomes)
-        return self._derive(rows._replace(genomes=chain(rows.genomes, links)))
+        given = {k: v for k, v in (("source", source), ("kind", kind)) if v is not None}
+        return self._derive(rows._replace(links=chain(rows.links, (Link(*g)._replace(**given) for g in links))))
 
     def save(self, path: str, *, fuzzy: bool = True) -> None:
         """Add this taxonomy to a SQLite file as ``kind:version``, replacing that taxonomy if the
@@ -743,7 +804,7 @@ class Taxonomy:
             "ranks": Counter(rank_of.values()),
             "leaf_ranks": leaf_ranks,
             "aliases": sum(1 for _ in rows.aliases),
-            "genomes": sum(1 for _ in rows.genomes),
+            "links": sum(1 for _ in rows.links),
         }
 
     def write(

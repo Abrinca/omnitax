@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from .client import Client
 from .sqlite import pick
-from .store import API_VERSION, GenomeRow, GenomeSource, Hit, Rec, Rows, from_wire
+from .store import API_VERSION, Hit, Link, LinkSource, Rec, Rows, from_wire
 
 
 class RemoteStore:
@@ -24,7 +24,7 @@ class RemoteStore:
         self.max_batch: int = answer["max_batch"]
         entry = pick(answer["taxonomies"], taxonomy, "on the server")
         self.kind, self.version, self.provenance, self.label = entry["kind"], entry["version"], entry["provenance"], entry["label"]
-        self.genome_sources = {label: GenomeSource(g["links"], g["provenance"]) for label, g in entry["genome_sources"].items()}
+        self.link_sources = {label: LinkSource(g["kind"], g["links"], g["provenance"]) for label, g in entry["link_sources"].items()}
         self.ranks: dict[str, int] = entry["ranks"]
         self.name_classes: dict[str, int] = entry["name_classes"]
         self._path = quote(self.label, safe="")  # a colon would read as a URL scheme
@@ -70,17 +70,17 @@ class RemoteStore:
     def of_rank(self, rank: str) -> Iterator[Rec]:
         return (from_wire(w) for w in self.client.lines(f"{self._path}/rank/{quote(rank, safe='')}"))
 
-    def genomes(self, bases: Sequence[str]) -> dict[str, list[GenomeRow]]:
-        return {b: [GenomeRow(*g) for g in gs] for a in self._post("genomes", "bases", bases) for b, gs in a["genomes"].items()}
+    def links(self, kind: str, bases: Sequence[str]) -> dict[str, list[Link]]:
+        return {b: [Link(*g) for g in gs] for a in self._post("links", "bases", bases, kind=kind) for b, gs in a["links"].items()}
 
     def subtree(self, id: str) -> Iterator[tuple[Rec, bool]]:
         return ((from_wire(w), w[5]) for w in self.client.lines(f"{self._path}/subtree?id={quote(id, safe='')}"))
 
-    def genomes_under(self, id: str) -> Iterator[tuple[str, str, str]]:
-        return (tuple(g) for g in self.client.lines(f"{self._path}/genomes_under?id={quote(id, safe='')}"))  # type: ignore[misc]
+    def links_under(self, id: str) -> Iterator[tuple[str, str, str]]:
+        return (tuple(g) for g in self.client.lines(f"{self._path}/links_under?id={quote(id, safe='')}"))  # type: ignore[misc]
 
     def rows(self) -> Rows:
         def part(name: str) -> Iterator[Any]:
             return self.client.lines(f"{self._path}/rows/{name}")
 
-        return Rows((from_wire(w) for w in part("nodes")), (tuple(n) for n in part("names")), (tuple(a) for a in part("aliases")), (GenomeRow(*g) for g in part("genomes")), self.meta)  # type: ignore[arg-type]
+        return Rows((from_wire(w) for w in part("nodes")), (tuple(n) for n in part("names")), (tuple(a) for a in part("aliases")), (Link(*g) for g in part("links")), self.meta)  # type: ignore[arg-type]

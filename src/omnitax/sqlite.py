@@ -21,7 +21,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from .store import EMPTY, MAX_ALIAS_HOPS, MAX_DEPTH, GenomeRow, GenomeSource, Hit, Rec, Rows, abbreviated, normalize, query_text
+from .store import EMPTY, MAX_ALIAS_HOPS, MAX_DEPTH, Hit, Link, LinkSource, Rec, Rows, abbreviated, normalize, query_text
 
 #: ``PRAGMA user_version`` of the layout; other files are refused.
 SCHEMA_VERSION = 7
@@ -81,22 +81,22 @@ def connect(path: str | os.PathLike[str]) -> sqlite3.Connection:
     return db
 
 
-_COLUMNS = ("id", "kind", "version", "provenance", "built", "fuzzy", "nodes", "names", "aliases", "genomes", "ranks", "name_from", "name_to")
+_COLUMNS = ("id", "kind", "version", "provenance", "built", "fuzzy", "nodes", "names", "aliases", "links", "ranks", "name_from", "name_to")
 
 
 def list_taxonomies(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
     """The taxonomies of a file: id, label, kind, version, provenance (the omnitax that built it and the files its tree came
-    from), built, fuzzy, nodes, names, aliases, genomes (links), ranks (``{rank: nodes}``), name_classes (``{class: names}``)
-    and genome_sources (``{label: {"links", "provenance"}}``, in the order they were built)."""
+    from), built, fuzzy, nodes, names, aliases, links, ranks (``{rank: nodes}``), name_classes (``{class: names}``)
+    and link_sources (``{label: {"kind", "links", "provenance"}}``, in the order they were built)."""
     db = connect(path)
     sources: dict[int, dict] = {}
-    for tid, label, links, provenance in db.execute("SELECT taxonomy, label, links, provenance FROM genome_source ORDER BY id"):
-        sources.setdefault(tid, {})[label] = {"links": links, "provenance": json.loads(provenance)}
+    for tid, label, kind, links, provenance in db.execute("SELECT taxonomy, label, kind, links, provenance FROM link_source ORDER BY id"):
+        sources.setdefault(tid, {})[label] = {"kind": kind, "links": links, "provenance": json.loads(provenance)}
     classes: dict[int, dict] = {}
     for tid, name, count in db.execute("SELECT taxonomy, name, count FROM name_class ORDER BY count DESC, id"):
         classes.setdefault(tid, {})[name] = count
     return [
-        {**dict(zip(_COLUMNS, r, strict=True)), "label": f"{r[1]}:{r[2]}" if r[2] else r[1], "provenance": json.loads(r[3]), "fuzzy": bool(r[5]), "ranks": json.loads(r[10]), "genome_sources": sources.get(r[0], {}), "name_classes": classes.get(r[0], {})}
+        {**dict(zip(_COLUMNS, r, strict=True)), "label": f"{r[1]}:{r[2]}" if r[2] else r[1], "provenance": json.loads(r[3]), "fuzzy": bool(r[5]), "ranks": json.loads(r[10]), "link_sources": sources.get(r[0], {}), "name_classes": classes.get(r[0], {})}
         for r in db.execute(f"SELECT {', '.join(_COLUMNS)} FROM taxonomy ORDER BY kind, id").fetchall()
     ]
 
@@ -130,11 +130,12 @@ class SqliteStore:
         self.path = Path(path)
         entry = pick(list_taxonomies(self.path), taxonomy, f"in {self.path}")
         self.id, self.kind, self.version, self.provenance, self.fuzzy = (entry[k] for k in ("id", "kind", "version", "provenance", "fuzzy"))
-        self.genome_sources = {label: GenomeSource(g["links"], g["provenance"]) for label, g in entry["genome_sources"].items()}
+        self.link_sources = {label: LinkSource(g["kind"], g["links"], g["provenance"]) for label, g in entry["link_sources"].items()}
         self.ranks: dict[str, int] = entry["ranks"]
         self.name_classes: dict[str, int] = entry["name_classes"]
         db = self._db
-        self._source_label = {i: label for i, label in db.execute("SELECT id, label FROM genome_source WHERE taxonomy = ?", (self.id,))}
+        self._source_label = {i: label for i, label in db.execute("SELECT id, label FROM link_source WHERE taxonomy = ?", (self.id,))}
+        self._source_ids = {label: i for i, label in self._source_label.items()}
         self._class_id = {name: i for i, name in db.execute("SELECT id, name FROM name_class WHERE taxonomy = ?", (self.id,))}
         self._class_name = {i: name for name, i in self._class_id.items()}
         self._name_ids = (entry["name_from"], entry["name_to"])  # the names of this taxonomy are these ids, in order of rank
@@ -224,10 +225,11 @@ class SqliteStore:
             names.setdefault(node, []).append((name, self._class_name[cls]))
         return {asked: names.get(rec.id, []) for asked, rec in start.items()}
 
-    def genomes(self, bases: Sequence[str]) -> dict[str, list[GenomeRow]]:
-        found: dict[str, list[GenomeRow]] = {}
-        for base, accession, source, node, organism in self._in("SELECT base, accession, source, node, organism FROM genome INDEXED BY genome_by_base WHERE taxonomy = ? AND base IN ({marks}) ORDER BY accession, source", bases):
-            found.setdefault(base, []).append(GenomeRow(accession, node, organism, self._source_label[source]))
+    def links(self, kind: str, bases: Sequence[str]) -> dict[str, list[Link]]:
+        ids = [self._source_ids[label] for label, s in self.link_sources.items() if s.kind == kind]
+        found: dict[str, list[Link]] = {}
+        for base, key, source, node, name in self._in(f"SELECT base, key, source, node, name FROM link INDEXED BY link_by_base WHERE taxonomy = ? AND base IN ({{marks}}) AND source IN ({','.join(map(str, ids))}) ORDER BY key, source", bases) if ids else ():
+            found.setdefault(base, []).append(Link(key, node, name, self._source_label[source], kind))
         return found
 
     def by_name(self, texts: Sequence[str]) -> dict[str, list[Hit]]:
@@ -260,11 +262,11 @@ class SqliteStore:
         else:  # a node in a cycle has no subtree
             yield start[id], True
 
-    def genomes_under(self, id: str) -> Iterator[tuple[str, str, str]]:
+    def links_under(self, id: str) -> Iterator[tuple[str, str, str]]:
         if not (start := self.nodes([id])) or not (span := self._span(start[id].id)):
             return
         sql = (
-            "SELECT g.accession, g.node, g.source FROM node n INDEXED BY node_by_lft CROSS JOIN genome g INDEXED BY genome_by_node ON g.taxonomy = n.taxonomy AND g.node = n.id "
+            "SELECT g.key, g.node, g.source FROM node n INDEXED BY node_by_lft CROSS JOIN link g INDEXED BY link_by_node ON g.taxonomy = n.taxonomy AND g.node = n.id "
             "WHERE n.taxonomy = ? AND n.lft BETWEEN ? AND ?"
         )
         for accession, node, source in self._db.execute(sql, (self.id, *span)):
@@ -456,7 +458,7 @@ class SqliteStore:
             (self._rec(r) for r in query("SELECT n.id, n.parent, n.rank, o.name, n.attrs FROM node n LEFT JOIN name o ON o.id = n.name WHERE n.taxonomy = ?")),
             ((node, name, self._class_name[cls]) for node, name, cls in query(f"SELECT node, name, class FROM name WHERE taxonomy = ? AND class != {self._class_id.get('name', -1)} ORDER BY id")),
             query("SELECT old, new FROM alias WHERE taxonomy = ?"),
-            (GenomeRow(a, n, o, self._source_label[s]) for a, n, o, s in query("SELECT accession, node, organism, source FROM genome WHERE taxonomy = ?")),
+            (Link(k, n, o, self._source_label[s], self.link_sources[self._source_label[s]].kind) for k, n, o, s in query("SELECT key, node, name, source FROM link WHERE taxonomy = ?")),
             self.meta,
         )
 

@@ -319,7 +319,7 @@ def verify(tables: dict, args, n: int, seed: int) -> None:
     ncbi = load("ncbi", "current", files=[args.taxdump])
     gtdb = load("gtdb", "232", files=sorted(gdir.glob("*_taxonomy_r232.tsv.gz")))
     links = list(gtdb_links("232", files=sorted(gdir.glob("*_metadata_r232.tsv.gz"))))
-    target = ncbi.with_genomes(links)
+    target = ncbi.with_links(links)
     rng = random.Random(seed)
     plain = tables[False]
     clades = sorted(k for k in plain.members if k[0] >= 3 and sum(plain.n[s] for s in plain.members[k]) >= 2)

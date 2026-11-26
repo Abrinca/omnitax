@@ -36,7 +36,7 @@ def weight_trees() -> dict[str, Taxonomy]:
     from omnitax.store import Rec, Rows
 
     def tree(kind: str, nodes: list[tuple], genomes: list[tuple]) -> Taxonomy:
-        return Taxonomy.from_rows(Rows([Rec(i, p, r, i) for i, p, r in nodes], genomes=genomes), kind, "t")
+        return Taxonomy.from_rows(Rows([Rec(i, p, r, i) for i, p, r in nodes], links=genomes), kind, "t")
 
     acc = lambda n: f"GCF_1000000{n:02d}.1"  # noqa: E731
     src = tree(
@@ -91,7 +91,32 @@ def abstain_trees() -> dict[str, Taxonomy]:
             src_nodes.append(real(species, clade, "species"))
             src_genomes.append((f"GCF_{len(src_genomes) + 1:09d}.1", species))
             dst_genomes.append((f"GCF_{len(dst_genomes) + 1:09d}.1", home))
-    return {"absrc": Taxonomy.from_rows(Rows(src_nodes, genomes=src_genomes), "absrc", "t"), "abdst": Taxonomy.from_rows(Rows(dst_nodes, genomes=dst_genomes), "abdst", "t")}
+    return {"absrc": Taxonomy.from_rows(Rows(src_nodes, links=src_genomes), "absrc", "t"), "abdst": Taxonomy.from_rows(Rows(dst_nodes, links=dst_genomes), "abdst", "t")}
+
+
+def link_trees() -> dict[str, Taxonomy]:
+    """Links that are not genomes.  ``ott`` is OTT-like: its nodes carry the NCBI taxids they came from (``ncbi`` keys, one of them a merged taxid);
+    ``slv`` and ``slvn`` are a SILVA-like pair that share INSDC sequence accessions (``seq`` keys, some with a region, some without)."""
+    from omnitax.store import Rec, Rows
+
+    def tree(kind: str, nodes: list[tuple], links: list[tuple]) -> Taxonomy:
+        return Taxonomy.from_rows(Rows([Rec(i, p, r, i) for i, p, r in nodes], links=links), kind, "t")
+
+    ott = tree(
+        "ott",
+        [("O1", None, "domain"), ("O2", "O1", "genus"), *((f"O{i}", "O2", "species") for i in (3, 4, 5, 6)), ("O7", "O1", "genus"), ("O8", "O7", "species")],
+        [("562", "O3", None, "ott:t/ncbi", "ncbi"), ("12", "O4", None, "ott:t/ncbi", "ncbi"), ("564", "O5", None, "ott:t/ncbi", "ncbi"), ("999", "O6", None, "ott:t/ncbi", "ncbi"), ("9606", "O8", None, "ott:t/ncbi", "ncbi")],  # 12 was merged into 562
+    )
+    seq = lambda *pairs: [(key, node, None, "ena:t", "seq") for key, node in pairs]  # noqa: E731
+    slv = tree(
+        "slv", [("S1", None, "domain"), ("S2", "S1", "genus"), ("S3", "S1", "genus")],
+        seq(("A16379.1.1485", "S2"), ("AB000278.1.1410", "S2"), ("CP001251", "S3"), ("AB000001.1.500", "S3")),
+    )
+    slvn = tree(
+        "slvn", [("N1", None, "domain"), ("N2", "N1", "genus"), ("N3", "N2", "species"), ("N4", "N2", "species"), ("N5", "N1", "genus"), ("N6", "N5", "species")],
+        seq(("A16379.1.1485", "N3"), ("AB000278.1.1410", "N4"), ("CP001251.5.1000", "N6"), ("AB000001", "N6")),  # a region against none, and the other way round
+    )
+    return {"ott": ott, "slv": slv, "slvn": slvn}
 
 
 def genome_trees() -> dict[str, Taxonomy]:
@@ -100,7 +125,7 @@ def genome_trees() -> dict[str, Taxonomy]:
     from omnitax.store import Rec, Rows
 
     def tree(kind: str, nodes: list[tuple], genomes: list[tuple]) -> Taxonomy:
-        return Taxonomy.from_rows(Rows([Rec(i, p, "no rank", i) for i, p in nodes], genomes=genomes), kind, "t")
+        return Taxonomy.from_rows(Rows([Rec(i, p, "no rank", i) for i, p in nodes], links=genomes), kind, "t")
 
     def link(source: str, *pairs: tuple[str, str]) -> list[tuple]:
         return [(acc, node, None, source) for acc, node in pairs]
@@ -152,10 +177,10 @@ def ncbi_file(tmp_path_factory) -> Path:
         tree.save(path)
     ncbi = omnitax.load("ncbi", "current", files=[DATA / "ncbi"])
     ncbi.save(path)
-    Taxonomy(ncbi.with_genomes(gtdb_links()).store, "ncbi", "linked").save(path)
+    Taxonomy(ncbi.with_links(gtdb_links()).store, "ncbi", "linked").save(path)
     load_gtdb().save(path)
     omnitax.load("custom", "t", files=[DATA / "custom.tsv"]).save(path)
-    for tree in (*weight_trees().values(), *genome_trees().values(), *abstain_trees().values(), name_tree()):
+    for tree in (*weight_trees().values(), *genome_trees().values(), *abstain_trees().values(), *link_trees().values(), name_tree()):
         tree.save(path)
     return path
 

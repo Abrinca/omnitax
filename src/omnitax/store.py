@@ -62,8 +62,10 @@ def from_wire(wire: Sequence) -> Rec:
     return Rec(wire[0], wire[1], wire[2], wire[3], MappingProxyType(wire[4]) if wire[4] else EMPTY)
 
 
-#: The ``source`` of genome links that come with a taxonomy (a loader's own, or given without one).
+#: The ``source`` of links that come with a taxonomy (a loader's own, or given without one).
 DEFAULT_SOURCE = "taxonomy"
+#: The kinds of keys with a rule of their own (see below); the kind of any other key is that of a taxonomy (``ncbi``, ``gbif``, ...).
+GENOME, SEQ = "genome", "seq"
 
 
 class Hit(NamedTuple):
@@ -159,22 +161,23 @@ def number_tree(pairs: Iterable[tuple[str, str | None]]) -> tuple[list[str], arr
     return [ids[i] for i in order], array("i", (size[i] for i in order))
 
 
-class GenomeRow(NamedTuple):
-    """One genome link: the accession (see :func:`genome_key`), the node it belongs to, (optionally)
-    its organism name and the ``source`` of the link (``"ncbi-assemblies"``, ``"gtdb:232"``, ...).
-    A source lists an accession once, a repeat is an error; different sources may list it, and may
-    disagree about its node."""
+class Link(NamedTuple):
+    """One link: a ``key`` attached to a ``node``, with a ``name`` (the organism of a genome, ...; optional), the ``source`` of the
+    link (``"ncbi-assemblies"``, ``"gtdb:232"``, ...) and the ``kind`` of the key.  A source lists a key once, a repeat is an error;
+    different sources may list it, and may disagree about its node.  The kind of a source is one for all its links."""
 
-    accession: str
+    key: str
     node: str
-    organism: str | None = None
+    name: str | None = None
     source: str = DEFAULT_SOURCE
+    kind: str = GENOME
 
 
-class GenomeSource(NamedTuple):
-    """A source of genome links: how many links it has in the taxonomy and the ``provenance`` of the files they came from
+class LinkSource(NamedTuple):
+    """A source of links: their ``kind``, how many it has in the taxonomy and the ``provenance`` of the files they came from
     (``{"files": [...]}``, see :mod:`omnitax.loaders`)."""
 
+    kind: str
     links: int
     provenance: Mapping[str, object]
 
@@ -184,17 +187,27 @@ class Rows(NamedTuple):
 
     ``names``: ``(node, name, class)`` for names beyond ``Rec.name`` (synonyms, ...).
     ``aliases``: ``(old id, current id | None)``; ``None`` is a deleted id.
-    ``genomes``: :class:`GenomeRow`, or a plain ``(accession, node[, organism[, source]])`` tuple.
+    ``links``: :class:`Link`, or a plain ``(key, node[, name[, source[, kind]]])`` tuple.
     ``meta``: JSON-able tables about the whole taxonomy (NCBI: ``divisions``, ``genetic_codes``).
     """
 
     nodes: Iterable[Rec]
     names: Iterable[tuple[str, str, str]] = ()
     aliases: Iterable[tuple[str, str | None]] = ()
-    genomes: Iterable[tuple] = ()
+    links: Iterable[tuple] = ()
     meta: Mapping[str, object] = EMPTY
 
 
+# -- the kinds of keys: one place for how a key is written, split and matched ------------------------
+#
+# A link attaches a key to a node.  The kind says what the key is, and so how it is matched:
+#   ``genome``  an assembly accession (GCF_000005845.2): exact; else the same version; else the same number (versions of an assembly);
+#   ``seq``     an INSDC sequence accession, optionally with a region (``ACC.start.stop``, SILVA's ids): exact; else the same accession,
+#               whatever the region (so an accession without a region stands for its regions, as a genome's number for its versions);
+#   anything else (a taxonomy kind: ``ncbi`` with the key ``562``): exact.
+# Every taxonomy also carries an *implicit* link ``<its kind>:<id>`` for each of its own nodes (see ``Taxonomy.links``).
+
+_REGION = re.compile(r"\.(\d+)\.(\d+)$")
 
 
 def genome_key(accession: str) -> str:
@@ -210,40 +223,53 @@ def split_accession(key: str) -> tuple[str, str]:
     return (base, version) if dot and version.isascii() and version.isdigit() else (key, "")
 
 
+def link_key(kind: str, key: str) -> str:
+    """The key as stores keep it: a genome as :func:`genome_key`, a sequence accession in upper case, any other key as it is (stripped)."""
+    return genome_key(key) if kind == GENOME else key.strip().upper() if kind == SEQ else key.strip()
+
+
+def split_key(kind: str, key: str) -> tuple[str, str]:
+    """``(base, rest)`` of a key as stored: a genome's accession without and with its version, a sequence's accession without and with its
+    region (``"start.stop"``), any other key whole.  The base is what stores index and what :meth:`Store.links` is asked for."""
+    if kind == GENOME:
+        return split_accession(key)
+    if kind == SEQ and (found := _REGION.search(key)):
+        return key[: found.start()], f"{found[1]}.{found[2]}"
+    return key, ""
+
+
 def _other_database(base: str) -> str:
     """``GCA_1`` for ``GCF_1`` and the other way round."""
     return {"GCA_": "GCF_", "GCF_": "GCA_"}.get(base[:4], base[:4]) + base[4:]
 
 
-def genome_bases(accessions: Iterable[str], gca_gcf: bool = False) -> list[str]:
-    """What to ask :meth:`Store.genomes` for: the versionless accessions (``gca_gcf``: of both databases)."""
-    bases = {split_accession(genome_key(a))[0] for a in accessions}
-    return sorted(bases | {_other_database(b) for b in bases} if gca_gcf else bases)
+def link_bases(kind: str, keys: Iterable[str], gca_gcf: bool = False) -> list[str]:
+    """What to ask :meth:`Store.links` for: the bases of the keys (``gca_gcf``: of both databases, for genomes)."""
+    bases = {split_key(kind, link_key(kind, k))[0] for k in keys}
+    return sorted(bases | {_other_database(b) for b in bases} if gca_gcf and kind == GENOME else bases)
 
 
-def match_genome(accession: str, stored: Mapping[str, Sequence[GenomeRow]], gca_gcf: bool = False, sources: Sequence[str] = (), first: bool = True) -> list[GenomeRow]:
-    """The links ``accession`` stands for (``stored``: the answer of :meth:`Store.genomes` for
-    :func:`genome_bases`).  The same rule in every store and in ``translate``.  Of the links of the
-    ``sources`` (labels, best first; none given: all):
+def match_link(kind: str, key: str, stored: Mapping[str, Sequence[Link]], gca_gcf: bool = False, sources: Sequence[str] = (), first: bool = True) -> list[Link]:
+    """The links ``key`` stands for (``stored``: the answer of :meth:`Store.links` for :func:`link_bases`).  The same rule in every store and in
+    ``translate``.  Of the links of the ``sources`` (labels, best first; none given: all):
 
-    1. the same accession wins;
-    2. else, for an accession with a version, the genomes of that version (``gca_gcf``: of the other database);
-    3. else all genomes of that number, whatever the version (a versionless accession ends here).
+    1. the same key wins;
+    2. else, for a genome with a version, the genomes of that version (``gca_gcf``: of the other database);
+    3. else all links of that base (a genome's number whatever the version, a sequence's accession whatever the region).
 
-    Several accessions left are ambiguous.  One accession may be linked by several sources: ``first``
-    takes the best source; otherwise the sources must agree on the node (the answer is then the best
-    link), or they are ambiguous.  So one link is a match, several are ambiguous, none: unknown.
-    ``gca_gcf``: ``GCA_`` and ``GCF_`` accessions of one number are the same genome (otherwise they are two).
+    Several keys left are ambiguous.  One key may be linked by several sources: ``first`` takes the best source; otherwise the sources
+    must agree on the node (the answer is then the best link), or they are ambiguous.  So one link is a match, several are ambiguous,
+    none: unknown.  ``gca_gcf``: ``GCA_`` and ``GCF_`` accessions of one number are the same genome (otherwise they are two).
     """
-    key = genome_key(accession)
-    base, version = split_accession(key)
+    key = link_key(kind, key)
+    base, rest = split_key(kind, key)
     rank = {s: i for i, s in enumerate(sources)}
     if not gca_gcf and len(only := stored.get(base, ())) == 1:  # the common case, and the same answer: one link is the match if its source is wanted
         return list(only) if not rank or only[0].source in rank else []
-    found = sorted((g for b in ({base, _other_database(base)} if gca_gcf else {base}) for g in stored.get(b, ()) if not rank or g.source in rank), key=lambda g: (g.accession, rank.get(g.source, 0)))
-    if (same := [g for g in found if g.accession == key]) or (version and (same := [g for g in found if split_accession(g.accession)[1] == version])):
+    found = sorted((g for b in ({base, _other_database(base)} if gca_gcf and kind == GENOME else {base}) for g in stored.get(b, ()) if not rank or g.source in rank), key=lambda g: (g.key, rank.get(g.source, 0)))
+    if (same := [g for g in found if g.key == key]) or (kind == GENOME and rest and (same := [g for g in found if split_accession(g.key)[1] == rest])):
         found = same
-    if len({g.accession for g in found}) > 1 or (not first and len({g.node for g in found}) > 1):
+    if len({g.key for g in found}) > 1 or (not first and len({g.node for g in found}) > 1):
         return found
     return found[:1]
 
@@ -252,11 +278,11 @@ class Store(Protocol):
     """Batched primitives.  Unknown ids are left out of the answers; ids that are
     aliases (merged, renamed; at most ``MAX_ALIAS_HOPS`` steps) are answered with the current
     node, under the id asked.  ``meta`` holds the taxonomy's metadata tables (see :class:`Rows`);
-    ``genome_sources`` its genome sources, in the order they were built, ``ranks`` the ranks of its nodes, ``name_classes`` the classes of its names."""
+    ``link_sources`` its link sources, in the order they were built, ``ranks`` the ranks of its nodes, ``name_classes`` the classes of its names."""
 
     meta: Mapping[str, object]
     provenance: Mapping[str, object]  # of the tree: {"omnitax": version, "files": [{"source", "size", "sha256", "verified"}]}
-    genome_sources: Mapping[str, GenomeSource]  # by label, in the order they were built
+    link_sources: Mapping[str, LinkSource]  # by label, in the order they were built
     ranks: Mapping[str, int]  # the ranks of the nodes, with their counts
     name_classes: Mapping[str, int]  # the classes of the names, with their counts
 
@@ -296,12 +322,12 @@ class Store(Protocol):
         """``(name, class)`` of each id, the best first (see :func:`name_pref`): its own name (class ``"name"``), then synonyms etc."""
         ...
 
-    def genomes(self, bases: Sequence[str]) -> dict[str, list[GenomeRow]]:
-        """The links of each versionless accession (see :func:`genome_bases`): every version, every source."""
+    def links(self, kind: str, bases: Sequence[str]) -> dict[str, list[Link]]:
+        """The links of the sources of this ``kind`` for each base (see :func:`link_bases`): every version or region, every source."""
         ...
 
-    def genomes_under(self, id: str) -> Iterator[tuple[str, str, str]]:
-        """``(accession, node id, source)`` of the links at ``id`` and everything below, streamed (there may be millions)."""
+    def links_under(self, id: str) -> Iterator[tuple[str, str, str]]:
+        """``(key, node id, source)`` of the links at ``id`` and everything below, of every kind (the source says which), streamed (there may be millions)."""
         ...
 
     def rows(self) -> Rows:

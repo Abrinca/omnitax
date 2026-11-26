@@ -57,10 +57,10 @@ class TestEndpoints:
         assert self._post(client, "search", {"text": "escherichia", "rank": "genus"})["hits"][0][0] == "561"
 
     def test_genomes(self, client) -> None:
-        linked = [json.loads(line) for line in client.get("/ncbi:linked/genomes_under", params={"id": "561"}).text.splitlines()]
+        linked = [json.loads(line) for line in client.get("/ncbi:linked/links_under", params={"id": "561"}).text.splitlines()]
         assert sorted(linked) == [["GCA_000000001.1", "562", "gtdb:232"], ["GCA_000000003.1", "561", "gtdb:232"], ["GCA_000000005.1", "562", "gtdb:232"], ["GCF_000000002.1", "564", "gtdb:232"], ["GCF_000005845.2", "83333", "gtdb:232"]]
-        genomes = self._post(client, "genomes", {"bases": ["GCF_000005845", "x"]}, "ncbi:linked")["genomes"]
-        assert genomes == {"GCF_000005845": [["GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655", "gtdb:232"]]}  # all versions and sources, with the organism
+        genomes = self._post(client, "links", {"kind": "genome", "bases": ["GCF_000005845", "x"]}, "ncbi:linked")["links"]
+        assert genomes == {"GCF_000005845": [["GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655", "gtdb:232", "genome"]]}  # all versions and sources, with the organism
 
     def test_subtree_streams_in_pre_order_and_search_takes_within(self, client) -> None:
         lines = [json.loads(line) for line in client.get("/ncbi:current/subtree", params={"id": "561"}).text.splitlines()]
@@ -81,8 +81,8 @@ class TestEndpoints:
         assert sorted(json.loads(line)[0] for line in lines) == ["2242", "561", "9605"]
         assert client.get("/ncbi:current/rank/no%20rank").text.count("\n") == 3  # a rank with a space
         assert client.get("/ncbi:current/rank/nope").text == ""
-        rows = client.get("/ncbi:linked/rows/genomes").text.splitlines()
-        assert ["GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655", "gtdb:232"] in [json.loads(r) for r in rows]
+        rows = client.get("/ncbi:linked/rows/links").text.splitlines()
+        assert ["GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655", "gtdb:232", "genome"] in [json.loads(r) for r in rows]
 
     def test_a_bare_kind_is_its_newest_taxonomy(self, client) -> None:
         assert client.post("/gtdb/nodes", json={"ids": ["g__Escherichia"]}).json()["nodes"]["g__Escherichia"][3] == "Escherichia"
@@ -100,7 +100,8 @@ class TestEndpoints:
             ("search", {"text": 5}, 400),
             ("search", {"text": "a", "limit": 0}, 400),
             ("search", {"text": "a", "match": "regex"}, 400),
-            ("genomes", {"bases": "x"}, 400),
+            ("links", {"kind": "genome", "bases": "x"}, 400),
+            ("links", {"bases": ["x"]}, 400),
             ("ancestors", {"ids": ["1"], "attrs": "no"}, 400),
         ],
     )
@@ -120,8 +121,8 @@ class TestEndpoints:
         assert client.get("/nope").status_code == 404 and "error" in client.get("/nope").json()
         assert client.get("/ncbi/nodes").status_code == 405
 
-    def test_genomes_under_needs_an_id(self, client) -> None:
-        assert client.get("/ncbi:linked/genomes_under").status_code == 400
+    def test_links_under_needs_an_id(self, client) -> None:
+        assert client.get("/ncbi:linked/links_under").status_code == 400
 
     def test_rows_stream_as_ndjson(self, client) -> None:
         lines = client.get("/ncbi:current/rows/nodes").text.splitlines()
@@ -141,7 +142,7 @@ def test_routes_mount_into_another_starlette_app(ncbi_file) -> None:
     """A host app mounts the routes of a catalog under any prefix; they share no state with it."""
     app = Starlette(routes=[Mount("/taxonomy", routes=taxonomy_routes(Catalog(ncbi_file)))])
     with TestClient(app) as client:
-        assert len(client.get("/taxonomy/taxonomies").json()["taxonomies"]) == 19
+        assert len(client.get("/taxonomy/taxonomies").json()["taxonomies"]) == 22
         assert client.post("/taxonomy/ncbi:current/nodes", json={"ids": ["562"]}).json()["nodes"]["562"][3] == "Escherichia coli"
         assert client.post("/taxonomy/ncbi:current/nodes", json={}).status_code == 400
         assert not hasattr(app.state, "catalog")
@@ -211,10 +212,10 @@ class TestRemoteStore:
         assert tax["562"].lineage()[-1].attrs["genetic_code"] == 11 and bodies[-1]["attrs"] is True
         assert tax.consensus(["999"], formal=True).id == "561"  # the lift reads attrs
 
-    def test_genomes_under_streams_without_a_cap_and_translate_works_remotely(self, ncbi_file) -> None:
+    def test_links_under_streams_without_a_cap_and_translate_works_remotely(self, ncbi_file) -> None:
         linked = api._wrap(RemoteStore(client_for_app(create_app(ncbi_file)), "ncbi:linked"))
         local = omnitax.open(ncbi_file, "ncbi:linked")
-        assert sorted(linked.store.genomes_under("1")) == sorted(local.store.genomes_under("1")) and len(list(local.store.genomes_under("1"))) > 1
+        assert sorted(linked.store.links_under("1")) == sorted(local.store.links_under("1")) and len(list(local.store.links_under("1"))) > 1
         remote, here = linked.translate("1", linked, details=True), local.translate("1", local, details=True)
         assert (remote.taxon.id, remote.support, remote.total, [(t.id, w) for t, w in remote.votes]) == (here.taxon.id, here.support, here.total, [(t.id, w) for t, w in here.votes])
 

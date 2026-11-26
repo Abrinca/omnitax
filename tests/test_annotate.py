@@ -46,6 +46,15 @@ def test_by_genome_with_versions_and_sources(backend) -> None:
     assert [r[1] for r in annotate(multi, rows, by="genome", add=("id",), sources=["B", "A"])] == ["X", "Y", "Z", ""]
 
 
+def test_by_link_of_any_kind(backend) -> None:
+    slv = backend("slv:t")
+    rows = [["A16379.1.1485"], ["CP001251"], ["AB000001.9.9"], ["nope"]]
+    assert [r[1] for r in annotate(slv, rows, by="link", kind="seq", add=("id",))] == ["S2", "S3", "S3", ""]  # a region, none, another region
+    ncbi = backend("ncbi:current")
+    assert [r[1] for r in annotate(ncbi, [["12"], ["564"]], by="link", kind="ncbi", add=("id",))] == ["562", "564"]  # a taxonomy's own ids, merged ones too
+    assert [r[1] for r in annotate(slv, rows, by="genome", add=("id",))] == [""] * 4  # genome is a kind of its own
+
+
 def test_bad_options(ncbi) -> None:
     with pytest.raises(ValueError, match="cannot add nope"):
         list(annotate(ncbi, [["1"]], add=("nope",)))

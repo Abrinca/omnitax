@@ -16,7 +16,7 @@ CREATE TABLE taxonomy (
     kind TEXT NOT NULL, version TEXT NOT NULL,  -- UNIQUE (kind, version)
     provenance TEXT NOT NULL,               -- JSON: {"omnitax": version, "files": [{"source", "size", "sha256", "verified"}]}: the files the TREE came from
     built TEXT NOT NULL, fuzzy INTEGER NOT NULL,
-    nodes INTEGER, names INTEGER, aliases INTEGER, genomes INTEGER,
+    nodes INTEGER, names INTEGER, aliases INTEGER, links INTEGER,
     meta TEXT NOT NULL DEFAULT '{}',        -- JSON tables about the taxonomy (NCBI: divisions, genetic codes)
     ranks TEXT NOT NULL DEFAULT '{}',       -- a cache: JSON {rank: nodes}, what the node table says
     name_from INTEGER, name_to INTEGER);    -- the ids of the taxonomy's names (they are in rank order)
@@ -40,16 +40,17 @@ CREATE TABLE name (id INTEGER PRIMARY KEY,  -- the ids of a taxonomy are in rank
     FOREIGN KEY (taxonomy, node) REFERENCES node (taxonomy, id));
 CREATE TABLE alias (taxonomy INTEGER REFERENCES taxonomy, old TEXT, new TEXT,   -- new is NULL for a deleted id
     PRIMARY KEY (taxonomy, old)) WITHOUT ROWID;
-CREATE TABLE genome_source (id INTEGER PRIMARY KEY, taxonomy INTEGER REFERENCES taxonomy,
+CREATE TABLE link_source (id INTEGER PRIMARY KEY, taxonomy INTEGER REFERENCES taxonomy,
     label TEXT NOT NULL,                    -- ncbi-assemblies, gtdb:232, taxonomy
-    links INTEGER NOT NULL,                 -- how many genome links it has
+    kind TEXT NOT NULL,                     -- what its keys are: genome, seq, ncbi, ...  One kind for all the links of a source
+    links INTEGER NOT NULL,                 -- how many links it has
     provenance TEXT NOT NULL,               -- JSON {"files": [...]}: the files the LINKS came from (assembly summaries, GTDB's metadata)
     UNIQUE (taxonomy, label));
-CREATE TABLE genome (taxonomy INTEGER REFERENCES taxonomy, accession TEXT,   -- upper case, without RS_/GB_, with the version
-    source INTEGER REFERENCES genome_source,
-    base TEXT,                              -- the accession without its version
-    node TEXT, organism TEXT,
-    PRIMARY KEY (taxonomy, accession, source),
+CREATE TABLE link (taxonomy INTEGER REFERENCES taxonomy, key TEXT,   -- a genome: upper case, without RS_/GB_, with the version; a seq: upper case, with its region
+    source INTEGER REFERENCES link_source,
+    base TEXT,                              -- the key without its version (genome) or region (seq): what lookups ask for
+    node TEXT, name TEXT,                   -- the node, and a name of the key (the organism of a genome), both optional but the node
+    PRIMARY KEY (taxonomy, key, source),
     FOREIGN KEY (taxonomy, node) REFERENCES node (taxonomy, id)) WITHOUT ROWID;
 CREATE INDEX node_by_parent ON node (taxonomy, parent);
 CREATE INDEX node_by_lft ON node (taxonomy, lft);
@@ -57,8 +58,8 @@ CREATE INDEX name_by_lc ON name (taxonomy, lc);
 CREATE INDEX name_by_rank ON name (taxonomy, rank);
 CREATE INDEX name_by_class ON name (taxonomy, class);
 CREATE INDEX name_by_node ON name (taxonomy, node);
-CREATE INDEX genome_by_node ON genome (taxonomy, node);
-CREATE INDEX genome_by_base ON genome (taxonomy, base);
+CREATE INDEX link_by_node ON link (taxonomy, node);
+CREATE INDEX link_by_base ON link (taxonomy, base);
 ```
 
 - **Foreign keys** are declared everywhere they hold (`DEFERRABLE INITIALLY DEFERRED`: a node refers to its name and a name to its
@@ -82,18 +83,20 @@ CREATE INDEX genome_by_base ON genome (taxonomy, base);
   blanks, quotes dropped); queries are normalised alike. One index (`name_by_lc`) serves exact and prefix search. Attributes live in
   `attrs` once per distinct set: NCBI has thousands of sets for three million nodes, and a reader
   reads each when a record first needs it.
-- `alias` maps merged ids to their replacement and deleted ids to `NULL`. Genomes whose node was
-  merged are moved on saving (through a chain of merges, at most 100 steps); genomes of unknown or
+- `alias` maps merged ids to their replacement and deleted ids to `NULL`. Links whose node was
+  merged are moved on saving (through a chain of merges, at most 100 steps); links of unknown or
   deleted nodes are dropped.
-- A genome is stored under its full accession (`GCF_000005845.2`; GTDB's `RS_`/`GB_` prefix is removed, the
+- A **link** attaches a `key` to a `node`. A genome is stored under its full accession (`GCF_000005845.2`; GTDB's `RS_`/`GB_` prefix is removed, the
   case is upper), so the versions of an assembly and its `GCA_` and `GCF_` accessions are different genomes.
-  `genome.source` refers to a row of **`genome_source`**, one per source of links of a taxonomy, in the order they were built:
-  its `label`, its number of `links` and the `provenance` of the files the links came from (the tree's are in
-  `taxonomy.provenance`; the links of a taxonomy's own genome table, label `taxonomy`, came with its tree). A source lists an accession once,
-  several sources may list it (on different nodes, too); writing the same accession
-  twice for one source is an error (the write fails, the file stays as it was). `base` is the
-  accession without its version, for looking up all versions of a number; how a query picks among them is
-  one rule in `omnitax.store.match_genome`, not part of the file.
+  `link.source` refers to a row of **`link_source`**, one per source of links of a taxonomy, in the order they were built:
+  its `label`, the **`kind`** of its keys (`genome`, `seq`, or the kind of a taxonomy: `ncbi`), its number of `links` and the `provenance` of the files the links came from (the tree's are in
+  `taxonomy.provenance`; the links of a taxonomy's own table, label `taxonomy`, came with its tree). The kind belongs to the source, not to the row (a source has one kind; a loader with two kinds
+  of keys uses two labels), so a lookup of a kind asks `source IN (the sources of that kind)`. A source lists a key once,
+  several sources may list it (on different nodes, too); writing the same key
+  twice for one source is an error (the write fails, the file stays as it was), and so is a source of two kinds. `base` is the key without its
+  version or region (`omnitax.store.split_key`), for looking up all versions of a number or regions of a sequence; how a query picks among them is
+  one rule per kind in `omnitax.store.match_link`, not part of the file. **A taxonomy's own ids are links no row stores**: every taxonomy carries
+  the implicit key `<its kind>:<id>` for each node, resolved through `alias`.
 
 ## Word and trigram indexes
 

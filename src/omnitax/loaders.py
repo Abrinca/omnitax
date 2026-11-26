@@ -31,7 +31,7 @@ from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from .core import Taxonomy
-from .store import GTDB_RANKS, GenomeRow, Rec, Rows
+from .store import GTDB_RANKS, Link, Rec, Rows
 
 ROOT = Rec("root", None, "root", "root")  # taxonomies with several top nodes get this one on top
 
@@ -253,7 +253,7 @@ def _ncbi_nodes(files: Files) -> Iterator[Rec]:
         yield Rec(sys.intern(f[0]), sys.intern(f[1]), _NCBI_RANKS.get(rank, rank), names.get(f[0], ""), shared[key])
 
 
-def ncbi_assemblies(cache_dir: str | Path | None = None, record: Record = lambda _: None) -> Iterator[GenomeRow]:
+def ncbi_assemblies(cache_dir: str | Path | None = None, record: Record = lambda _: None) -> Iterator[Link]:
     """The genome links of every RefSeq and GenBank assembly (streamed, ~1 GB): ``(accession, taxid,
     organism name)``, source ``ncbi-assemblies``.  NCBI keeps no older versions of these files: what was built can
     only be told by the checksums that ``record`` gets (see ``Taxonomy.provenance``), not rebuilt."""
@@ -262,7 +262,7 @@ def ncbi_assemblies(cache_dir: str | Path | None = None, record: Record = lambda
         for line in lines:
             if not line.startswith("#"):
                 fields = line.split("\t", 8)
-                yield GenomeRow(fields[0], fields[5], fields[7], "ncbi-assemblies")
+                yield Link(fields[0], fields[5], fields[7], "ncbi-assemblies")
 
 
 def _ncbi_aliases(files: Files) -> Iterator[tuple[str, str | None]]:
@@ -328,10 +328,10 @@ def _gtdb_urls(version: str, metadata: bool = False) -> list[str]:
     return [f"{_GTDB_SITE}{folder}/{prefix}_{kind}_{tag}{ext}" for prefix in (archaea, bacteria) if prefix]
 
 
-def _lineages(entries: Iterable[tuple[str, str]], sep: str, genomes: bool) -> Rows:
+def _lineages(entries: Iterable[tuple[str, str]], sep: str, links: bool) -> Rows:
     """Nodes from ``d__A;p__B;...`` lineages (empty ranks like ``s__`` are skipped), and
-    optionally the genome (the first entry field) at the deepest node of each lineage."""
-    nodes, leaf, links = {ROOT.id: ROOT}, {}, []
+    optionally the genome link (the first entry field) at the deepest node of each lineage."""
+    nodes, leaf, rows = {ROOT.id: ROOT}, {}, []
     for accession, lineage in entries:
         if lineage not in leaf:
             parent = ROOT.id
@@ -341,9 +341,9 @@ def _lineages(entries: Iterable[tuple[str, str]], sep: str, genomes: bool) -> Ro
                         nodes[part] = Rec(part, parent, _PREFIXES[part[:3]], part[3:])
                     parent = part
             leaf[lineage] = parent
-        if genomes:
-            links.append((accession, leaf[lineage]))
-    return Rows(nodes.values(), genomes=links)
+        if links:
+            rows.append((accession, leaf[lineage]))
+    return Rows(nodes.values(), links=rows)
 
 
 def _metadata(bundle: Files, names: Iterable[str], *columns: str) -> Iterator[list[str | None]]:
@@ -363,29 +363,29 @@ def _gtdb(files: Files, representatives: bool = False) -> Rows:
     names = [n for n in files.names() if "metadata" not in n]
     reps = {a for a, r in _metadata(files, [n for n in files.names() if "metadata" in n], "accession", "gtdb_representative") if r == "t"} if representatives else None
     entries = (f[:2] for n in names for f in files.rows(n) if len(f) > 1 and (reps is None or f[0] in reps))
-    return _lineages(entries, ";", genomes=True)  # type: ignore[arg-type]
+    return _lineages(entries, ";", links=True)  # type: ignore[arg-type]
 
 
 def gtdb_links(
     version: str | None = None, files: Sequence[str | Path] = (), cache_dir: str | Path | None = None, progress: Callable | None = None, record: Record = lambda _: None
-) -> Iterator[GenomeRow]:
+) -> Iterator[Link]:
     """The genome links ``(genome accession, NCBI taxid, organism name)`` of GTDB's metadata files (large
     downloads), source ``gtdb:VERSION``.  The taxids are those of the release, a snapshot that may be
     behind NCBI's own links.
 
-    Give them to ``load("ncbi", assemblies=...)`` or ``ncbi.with_genomes(...)`` and GTDB
+    Give them to ``load("ncbi", assemblies=...)`` or ``ncbi.with_links(...)`` and GTDB
     and NCBI translate into each other through the genomes."""
     version = version or next(iter(_GTDB))
     with tempfile.TemporaryDirectory() as tmp:
         bundle = Files(_local(files, record) if files else _download_all(_gtdb_urls(version, metadata=True), cache_dir, progress, tmp, record))
         for accession, taxid, organism in _metadata(bundle, bundle.names(), "accession", "ncbi_taxid", "ncbi_organism_name"):
             if taxid and taxid.isdigit():  # "none", "n/a" and empty mean no NCBI genome
-                yield GenomeRow(accession, taxid, organism, f"gtdb:{version}")
+                yield Link(accession, taxid, organism, f"gtdb:{version}")
 
 
 def _greengenes(files: Files) -> Rows:
     rows = (f for n in files.names() for f in files.rows(n) if len(f) > 1 and f[0] != "Feature ID")
-    return _lineages(((f[0], f[1]) for f in rows), ";", genomes=False)
+    return _lineages(((f[0], f[1]) for f in rows), ";", links=False)
 
 
 # -- SILVA, Open Tree of Life, custom ---------------------------------------
@@ -491,8 +491,8 @@ def source(
     (when downloaded without ``cache_dir``) until the block ends.  Arguments as in :func:`load`;
     ``link_files`` are local metadata files for ``gtdb_links``.  ``provenance`` is ``{"files": [...]}``, one
     ``{"source", "size", "sha256", "verified"}`` for each file of the tree (the URL, or the path of a local file;
-    ``verified``: ``"md5"`` when a download matched the checksum its publisher gives), and under ``"genome_sources"``
-    the files of each source of genome links by label.  Streams add theirs when they are read to the end, so
+    ``verified``: ``"md5"`` when a download matched the checksum its publisher gives), and under ``"link_sources"``
+    the files of each source of links by label.  Streams add theirs when they are read to the end, so
     the dict is complete once the rows have been consumed."""
     if kind not in SPECS:
         raise ValueError(f"unknown kind {kind!r}; choose from {', '.join(SPECS)}")
@@ -512,11 +512,11 @@ def source(
         urls = spec.urls(version)
         if options.get("representatives"):
             urls += _gtdb_urls(version, metadata=True)
-    provenance: dict = {"files": [], "genome_sources": {}}
+    provenance: dict = {"files": [], "link_sources": {}}
     record = provenance["files"].append
 
-    def sink(label: str) -> Record:  # the files of a source of genome links are its own, not the tree's
-        return provenance["genome_sources"].setdefault(label, {"files": []})["files"].append
+    def sink(label: str) -> Record:  # the files of a source of links are its own, not the tree's
+        return provenance["link_sources"].setdefault(label, {"files": []})["files"].append
 
     genomes = []  # the genomes of an NCBI taxonomy come from rows or from these sources
     if assemblies := options.pop("assemblies", None):

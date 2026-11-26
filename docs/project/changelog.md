@@ -16,7 +16,7 @@ schema 1 file) is replaced and files must be rebuilt.
 - `Taxonomy` and `Taxon` over any taxonomy: lineage with rank slots, `at`, `closest(formal=)`, LCA,
   `consensus` (majority `threshold` or `top`, `exclude`, lifting to ranks), `translate` (`weight=` leaf or
   genome, `cap=`) through
-  genomes, `subset`, `prune`, `add`, `remove`, `with_genomes`, `stats`, `write`, `names`.
+  genomes, `subset`, `prune`, `add`, `remove`, `with_links`, `stats`, `write`, `names`.
 - Loaders for NCBI, GTDB (80 to 232), SILVA, Greengenes, Open Tree and custom tables
   (`omnitax.load`), with optional assembly and GTDB links as genomes.
 - One SQLite file for any number of taxonomies (`Taxonomy.save`, `omnitax.open`,
@@ -27,7 +27,7 @@ schema 1 file) is replaced and files must be rebuilt.
   (`ncbi+assemblies`, `gtdb:232`, ...).
 
 - `details=True` on `consensus` and `translate` (a `Placement` with support, total and votes);
-  `Taxonomy.genomes` and organism names on genomes; `Taxonomy.of_rank`; `Taxon.lineage(root=)`;
+  `Taxonomy.genomes` and organism names on genomes (now `name` of a link); `Taxonomy.of_rank`; `Taxon.lineage(root=)`;
   `search(match="exact"|"prefix"|"substring"|"fuzzy")` (replacing `fuzzy=`); `Taxonomy.meta` with NCBI's
   division and genetic code tables; `load(urls=)`; GTDB `representatives=True`; `omnitax genome`;
   SQLite layout 4.
@@ -57,12 +57,12 @@ schema 1 file) is replaced and files must be rebuilt.
 - NCBI versions are dates: `ncbi:2026-11-26` is named by the dump's date (from the dates of its files); `ncbi:YYYY-MM-DD`
   builds that day from NCBI's monthly archive (`new_taxdump_YYYY-MM-01.zip`, from 2018-12-01) or from the current dump,
   and is otherwise an error naming the nearest dates.  Zip archives are read.  Assembly summaries cannot be rebuilt for an old date.
-- Nested-interval numbering of the tree (`lft`, `rgt`): the store primitive `subtree(id)` and one-query `genomes_under`
+- Nested-interval numbering of the tree (`lft`, `rgt`): the store primitive `subtree(id)` and one-query `links_under`
   replace level by level walks; `GET /{taxonomy}/subtree`; `search(within=)` / `omnitax search --within`.
 - Search ranks a standard rank before the length of a name; `--no-fuzzy` now only leaves out the trigram index (fuzzy and
   substring search), the word index (word starts, abbreviations) is always built.
-- SQLite layout 7: a `genome_source` table (label, links, the provenance of the files its links came from) that `genome.source` refers to
-  (`taxonomy.genome_sources` is gone; `Taxonomy.genome_sources`); the taxonomy's provenance is that of its tree; a node's own
+- SQLite layout 7: a `link_source` table (label, kind, links, the provenance of the files its links came from) that `link.source` refers to
+  (`Taxonomy.link_sources`); the taxonomy's provenance is that of its tree; a node's own
   name is its row in `name` (`node.name` is its id: the name is stored once); a `name_class` table (`name.class` refers to it,
   the counts are in it); every reference is a declared foreign key (enforced when `OMNITAX_FOREIGN_KEYS` is set, as in the
   tests); a parent that is no node is a root.  A test guards that the ids of the names are in their ranking order.
@@ -71,7 +71,7 @@ schema 1 file) is replaced and files must be rebuilt.
 - `headers=` on `Client` and `omnitax.connect`, and a repeatable `--header "Name: value"` on the commands that talk to a server: sent with every request (streams and retries too), replacing a default of the same name (`User-Agent`); the values are never logged or shown in errors.
 - Faster `translate` of large clades (d__Bacteria of GTDB 232 to NCBI: 10.1 s to 6.9 s, peak memory 760 MB to 440 MB): accessions are matched in batches
   keeping only the node, a lone link skips the sort, exclusions are checked per node, a Placement reuses the fetched lineages.
-- `genomes_under` is streamed (`GET /{taxonomy}/genomes_under?id=`, NDJSON): remote `translate` works at any size, the 500 000
+- `links_under` is streamed (`GET /{taxonomy}/links_under?id=`, NDJSON): remote `translate` works at any size, the 500 000
   cap and its `truncated` error are gone.
 - `Placement.support`, `total` and the vote weights are rounded to 12 significant digits (no more `187784.99999999988`).
 - Documented: genome links may carry merged taxids (moved to the current node) or deleted ones (dropped).
@@ -86,6 +86,13 @@ schema 1 file) is replaced and files must be rebuilt.
 - `STANDARD_RANKS` is now `GTDB_RANKS` (GTDB's seven ranks, which also define `lineage_string()`'s format; not a universal ladder, every function takes `ranks=`), and `cap=` takes a ladder of ranks.
 - `translate` takes `threshold` and `min_informative` from a table by (source kind, target kind) (`omnitax.core.DEFAULTS`, with `FALLBACK` for the rest; `Taxonomy.defaults_for(other)`): the signature defaults are `None`
   and `min_informative=False` is the off value. Only GTDB 232 → NCBI was measured (0.9 / 0.2); the other conversions use the same values, documented as unmeasured.
+- **Links** generalise genomes, so that other taxonomies become pure additions: a link attaches a key to a node, and every key has a *kind* with its own matching rule in one place
+  (`genome`: assembly accessions as before; `seq`: INSDC sequence accessions with or without a region `ACC.start.stop`, an accession standing for its regions as a genome's number for its versions; a taxonomy
+  kind such as `ncbi`: the same key).  Every taxonomy carries the implicit keys `<kind>:<id>` for its own nodes (merged ids reaching their current node), so an OTT-like taxonomy whose nodes list NCBI taxids translates to NCBI
+  and back through the same vote; `translate(via=)` chooses the kinds, by default every kind the two share.  Renamed: tables `genome`/`genome_source` to `link`/`link_source` (the kind is a column of the source), `GenomeRow`/`GenomeSource` to
+  `Link`/`LinkSource`, `Genome` to `Linked(key, taxon, name, source, kind)`, `Rows.genomes`, `with_genomes`, `genome_sources`, the store primitives `genomes`/`genomes_under` and the endpoints `/genomes`, `/genomes_under`,
+  `rows/genomes` to `links`/`links_under` (`POST /{taxonomy}/links` takes a `kind`), the `list`/`/taxonomies` fields to `links` and `link_sources`.  New: `Taxonomy.link`, `links`, `link_kinds`; `omnitax link --kind`, `translate --via`, `annotate --by link --kind`.
+  Files written before this change must be rebuilt (the layout number is not bumped before the first release).
 - `omnitax annotate`: appends id, name, rank, lineage, `lineage_string` or a rank (`genus`) of the taxa a column of a table names (by
   id, exact name or genome accession), a batch of rows at a time; `omnitax.annotate.annotate`; `Taxonomy.lookup` and the store
   primitive `by_name` (`POST /{taxonomy}/by_name`): exact names for many texts at once.

@@ -18,7 +18,7 @@ from omnitax.store import name_pref, node_key
 
 def test_save_and_open_several_taxonomies(ncbi_file: Path) -> None:
     labels = [e["label"] for e in omnitax.taxonomies(ncbi_file)]
-    assert labels == ["abdst:t", "absrc:t", "custom:unit", "custom:t", "dst:t", "gen:t", "gen2:t", "gtdb:mt", "gtdb:v1", "gtdb:v2", "gtdb:232", "multi:t", "names:t", "ncbi:mt", "ncbi:current", "ncbi:linked", "plain:t", "src:t", "tgt:t"]
+    assert labels == ["abdst:t", "absrc:t", "custom:unit", "custom:t", "dst:t", "gen:t", "gen2:t", "gtdb:mt", "gtdb:v1", "gtdb:v2", "gtdb:232", "multi:t", "names:t", "ncbi:mt", "ncbi:current", "ncbi:linked", "ott:t", "plain:t", "slv:t", "slvn:t", "src:t", "tgt:t"]
     entry = next(e for e in omnitax.taxonomies(ncbi_file) if e["label"] == "ncbi:current")
     assert entry["nodes"] == 13 and entry["aliases"] == 2 and entry["fuzzy"] is True
     assert omnitax.open(ncbi_file, "gtdb")["g__Escherichia"].name == "Escherichia"  # a bare kind
@@ -160,18 +160,18 @@ def test_genomes_resolve_merged_and_drop_unknown_taxids(tmp_path: Path) -> None:
     ncbi.save(path)
     saved = omnitax.open(path)
     assert [saved.genome(f"GCF_{i}").taxon.id if saved.genome(f"GCF_{i}") else None for i in (1, 2, 3, 4)] == ["562", None, None, "562"]
-    assert omnitax.taxonomies(path)[0]["genomes"] == 2 and gtdb_links()
+    assert omnitax.taxonomies(path)[0]["links"] == 2 and gtdb_links()
 
 
 def test_building_logs_the_sources_and_warns_about_disagreements(tmp_path: Path, caplog) -> None:
     ncbi = omnitax.load("ncbi", files=[DATA / "ncbi"])
-    rows = ncbi.store.rows()._replace(genomes=[("GCF_1.1", "562", None, "a"), ("GCF_2.1", "561", None, "a"), ("GCF_1.1", "564", None, "b"), ("GCF_2.1", "561", None, "b")])
+    rows = ncbi.store.rows()._replace(links=[("GCF_1.1", "562", None, "a"), ("GCF_2.1", "561", None, "a"), ("GCF_1.1", "564", None, "b"), ("GCF_2.1", "561", None, "b")])
     with caplog.at_level(logging.DEBUG, logger="omnitax"):
         entry = write_taxonomy(tmp_path / "t.sqlite", rows, "ncbi", "x")
-    assert {k: g["links"] for k, g in entry["genome_sources"].items()} == {"a": 2, "b": 2} and entry["genomes"] == 4
+    assert {k: g["links"] for k, g in entry["link_sources"].items()} == {"a": 2, "b": 2} and entry["links"] == 4 and entry["link_sources"]["a"]["kind"] == "genome"
     messages = [(r.levelname, r.getMessage()) for r in caplog.records]
-    assert ("INFO", "genomes from a: 2") in messages and ("INFO", "genomes from b: 2") in messages
-    assert ("WARNING", "the sources disagree on the node of 1 genomes (the first source wins in translations)") in messages
+    assert ("INFO", "links from a: 2") in messages and ("INFO", "links from b: 2") in messages
+    assert ("WARNING", "the sources disagree on the node of 1 links (the first source wins in translations)") in messages
     assert ("DEBUG", "disagreement: GCF_1.1 a=562, b=564") in messages
 
 

@@ -20,7 +20,7 @@ from .annotate import BY, COLUMNS, column_names
 from .client import ClientError
 from .core import WEIGHTS
 from .paths import check_socket_path, default_socket_path, parse_tcp
-from .store import MATCHES
+from .store import GENOME, MATCHES
 
 PROG = "omnitax"
 LOG_LEVELS = ["critical", "error", "warning", "info", "debug"]
@@ -69,14 +69,16 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--sep", default="\t", help="custom: the column separator [tab]")
     build.add_argument("--header", action="store_true", help="custom: the file has a header line")
     build.add_argument("-q", "--quiet", action="store_true", help="no progress, only warnings")
-    build.add_argument("--log-level", default="info", choices=LOG_LEVELS, help="[info]; debug names examples of genomes the sources disagree on")
+    build.add_argument("--log-level", default="info", choices=LOG_LEVELS, help="[info]; debug names examples of links the sources disagree on")
 
-    for name, text in (("list", "list the taxonomies"), ("lookup", "taxa by id or exact name"), ("lineage", "lineages of taxa"), ("search", "taxa by the start of a name"), ("translate", "a taxon in another taxonomy, through shared genomes"), ("genome", "genomes by accession: their taxon and organism name")):
+    for name, text in (("list", "list the taxonomies"), ("lookup", "taxa by id or exact name"), ("lineage", "lineages of taxa"), ("search", "taxa by the start of a name"), ("translate", "a taxon in another taxonomy, through shared genomes"), ("link", "a taxon by link: a genome accession, a sequence accession, or an id of another taxonomy"), ("genome", "genomes by accession: their taxon and organism name")):
         command = sub.add_parser(name, help=text, description=text[0].upper() + text[1:] + ".")
         if name == "list":
             command.add_argument("--json", action="store_true", help="the full entries as JSON, with the provenance of every source file (URL or path, size, sha256, whether it matched the publisher's checksum)")
-        if name in ("lookup", "lineage", "translate", "genome"):
-            command.add_argument("queries", nargs="+", metavar={"lookup": "ID_OR_NAME", "genome": "ACCESSION"}.get(name, "ID"))
+        if name in ("lookup", "lineage", "translate", "genome", "link"):
+            command.add_argument("queries", nargs="+", metavar={"lookup": "ID_OR_NAME", "genome": "ACCESSION", "link": "KEY"}.get(name, "ID"))
+        if name == "link":
+            command.add_argument("--kind", default=GENOME, metavar="KIND", help="what the keys are: genome (assembly accessions), seq (sequence accessions, with or without a region ACC.start.stop), or the kind of a taxonomy (ncbi: its ids) [genome]")
         if name == "search":
             command.add_argument("text", metavar="TEXT")
             command.add_argument("--match", choices=MATCHES, default="prefix", help="exact: the whole name; prefix: names that start with TEXT, or a word of them does; substring: that contain it; fuzzy: that resemble it [prefix]")
@@ -94,10 +96,11 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--threshold", type=float, default=None, help="the deepest node holding more than this share of the genomes [0.9]")
             command.add_argument("--top", type=float, metavar="SHARE", help="instead: the LCA of the most common nodes covering this share")
             command.add_argument("--min-informative", type=_share, default=None, metavar="SHARE|off", help="votes above a node abstain there (informal species count as their family, ...) if at least this share of the weight does not abstain; off: every vote counts [the conversion's default, 0.2]")
-        if name in ("translate", "genome"):
+        if name in ("translate", "genome", "link"):
             command.add_argument("--gca-gcf", action="store_true", help="GCA_ and GCF_ accessions of one number are one genome [two]")
-            command.add_argument("--source", action="append", metavar="LABEL", help="use only the genome links of this source; repeat for several, best first [all; they must agree]")
+            command.add_argument("--source", action="append", metavar="LABEL", help="use only the links of this source; repeat for several, best first [all; they must agree]")
         if name == "translate":
+            command.add_argument("--via", action="append", metavar="KIND", help="go through links of this kind only (genome, seq, ncbi, ...); repeat for several [every kind the two taxonomies share]")
             command.add_argument("--to-source", action="append", metavar="LABEL", help="as --source, for the taxonomy translated into")
         _address_options(command)
 
@@ -110,6 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
     annotate.add_argument("--prefix", metavar="TEXT", help="put TEXT before the added column names [none; but omnitax_ before a name the table already has]")
     annotate.add_argument("--no-header", action="store_true", help="the first line is data")
     annotate.add_argument("--ambiguous", choices=("empty", "first"), default="empty", help="a name of several taxa, or an accession of several genomes: leave empty, or take the best [empty]")
+    annotate.add_argument("--kind", default=GENOME, metavar="KIND", help="for --by link: what the keys are (genome, seq, ncbi, ...) [genome]")
     annotate.add_argument("--gca-gcf", action="store_true", help="for --by genome: GCA_ and GCF_ accessions of one number are one genome")
     annotate.add_argument("--source", action="append", metavar="LABEL", help="for --by genome: use only this genome source; repeat for several, best first")
     annotate.add_argument("-o", "--output", metavar="FILE", help="[default: standard output]")
@@ -167,7 +171,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         log.info(spec)
         with loaders.source(kind, version, files[kind] or None, urls=urls[kind] or None, cache_dir=args.cache_dir, progress=progress, link_files=files["gtdb-links"], **options) as (rows, version, provenance):
             entry = write_taxonomy(args.output, rows, kind, version, provenance, fuzzy=not args.no_fuzzy)
-        log.info(f"wrote {entry['label']} to {args.output}: {entry['nodes']:,} nodes, {entry['names']:,} names, {entry['genomes']:,} genome links")
+        log.info(f"wrote {entry['label']} to {args.output}: {entry['nodes']:,} nodes, {entry['names']:,} names, {entry['links']:,} links")
     return 0
 
 
@@ -189,11 +193,11 @@ def cmd_list(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(entries, indent=2))
         return 0
-    _row("taxonomy", "nodes", "names", "aliases", "genomes", "genome_sources", "fuzzy", "built", "omnitax", "files")
+    _row("taxonomy", "nodes", "names", "aliases", "links", "link_sources", "fuzzy", "built", "omnitax", "files")
     for e in entries:
-        sources = ",".join(f"{label}={g['links']}" for label, g in e["genome_sources"].items())
+        sources = ",".join(f"{label}={g['links']}" for label, g in e["link_sources"].items())
         files = e["provenance"].get("files", ())
-        _row(e["label"], e["nodes"], e["names"], e["aliases"], e["genomes"], sources, str(e["fuzzy"]).lower(), e["built"], e["provenance"].get("omnitax"), len(files))
+        _row(e["label"], e["nodes"], e["names"], e["aliases"], e["links"], sources, str(e["fuzzy"]).lower(), e["built"], e["provenance"].get("omnitax"), len(files))
     return 0
 
 
@@ -239,21 +243,22 @@ def cmd_search(args: argparse.Namespace) -> int:
     return 0 if hits else 1
 
 
-def cmd_genome(args: argparse.Namespace) -> int:
-    from .core import Genome
+def cmd_link(args: argparse.Namespace) -> int:
+    """``genome`` (assembly accessions) and ``link`` (any ``--kind``)."""
+    from .core import Linked
 
     with _connect(args) as tax:
-        found = tax.genomes(args.queries, args.gca_gcf, args.source)
-        _row("accession", "found", "source", "id", "name", "rank", "organism")
+        found = tax.links(args.queries, getattr(args, "kind", GENOME), gca_gcf=args.gca_gcf, sources=args.source)
+        _row("key", "found", "source", "id", "name", "rank", "link_name")
         for query in args.queries:
             match found.get(query):
-                case Genome(accession, taxon, organism, source):
-                    _row(query, accession, source, taxon.id, taxon.name, taxon.rank, organism)
+                case Linked(key, taxon, name, source):
+                    _row(query, key, source, taxon.id, taxon.name, taxon.rank, name)
                 case [*links]:
-                    _say(f"ambiguous: {query} is " + ", ".join(f"{g.accession} [{g.source}] at {g.node}" for g in links))
+                    _say(f"ambiguous: {query} is " + ", ".join(f"{g.key} [{g.source}] at {g.node}" for g in links))
                 case _:
                     _say(f"not found: {query}")
-    return 0 if all(isinstance(found.get(q), Genome) for q in args.queries) else 1
+    return 0 if all(isinstance(found.get(q), Linked) for q in args.queries) else 1
 
 
 def cmd_annotate(args: argparse.Namespace) -> int:
@@ -278,7 +283,7 @@ def cmd_annotate(args: argparse.Namespace) -> int:
         writer = csv.writer(out, delimiter=sep, lineterminator="\n")
         if header is not None:
             writer.writerow([*header, *column_names(header, add, args.prefix)])
-        writer.writerows(annotate(tax, rows, column, args.by, add, ambiguous=args.ambiguous, sources=args.source, gca_gcf=args.gca_gcf))
+        writer.writerows(annotate(tax, rows, column, args.by, add, ambiguous=args.ambiguous, sources=args.source, gca_gcf=args.gca_gcf, kind=args.kind))
     return 0
 
 
@@ -296,7 +301,7 @@ def cmd_translate(args: argparse.Namespace) -> int:
     with _connect(args) as tax, _connect(args, args.to) as other:
         _row("id", "name", "to_id", "to_name", "to_rank", *(("support", "total") if args.details else ()))
         for query in args.queries:
-            result = tax.translate(query, other, weight=args.weight, cap=args.cap, gca_gcf=args.gca_gcf, sources=args.source, other_sources=args.to_source, threshold=args.threshold, top=args.top, min_informative=args.min_informative, details=args.details)
+            result = tax.translate(query, other, weight=args.weight, cap=args.cap, gca_gcf=args.gca_gcf, via=args.via, sources=args.source, other_sources=args.to_source, threshold=args.threshold, top=args.top, min_informative=args.min_informative, details=args.details)
             target = result.taxon if args.details else result
             extra = (f"{result.support:.4g}", f"{result.total:.4g}") if args.details else ()
             _row(query, tax[query].name, *((target.id, target.name, target.rank) if target else (None, None, None)), *extra)
@@ -325,7 +330,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    commands = {"build": cmd_build, "list": cmd_list, "lookup": cmd_lookup, "lineage": cmd_lineage, "search": cmd_search, "translate": cmd_translate, "genome": cmd_genome, "annotate": cmd_annotate, "serve": cmd_serve}
+    commands = {"build": cmd_build, "list": cmd_list, "lookup": cmd_lookup, "lineage": cmd_lineage, "search": cmd_search, "translate": cmd_translate, "genome": cmd_link, "link": cmd_link, "annotate": cmd_annotate, "serve": cmd_serve}
     try:
         return int(commands[args.command](args))
     except KeyboardInterrupt:

@@ -15,19 +15,19 @@ from .store import (
     MAX_ALIAS_HOPS,
     MAX_DEPTH,
     NOT_INDEXED,
-    GenomeRow,
-    GenomeSource,
     Hit,
+    Link,
+    LinkSource,
     Rec,
     Rows,
     abbreviated,
-    genome_key,
+    link_key,
     name_pref,
     node_key,
     normalize,
     number_tree,
     query_text,
-    split_accession,
+    split_key,
 )
 
 END = "\U0010ffff"  # sorts after every character: ``lc`` that start with a text are below text + END
@@ -50,11 +50,11 @@ class _Entry(NamedTuple):
 
 class MemoryStore:
     """Normalises ``rows`` the way :func:`omnitax.dbwrite.write_taxonomy` does: ``parent == id``
-    is a root, names of unknown nodes go, aliases of live nodes go, a genome of a merged id moves
+    is a root, names of unknown nodes go, aliases of live nodes go, a link of a merged id moves
     to its current node and one of an unknown or deleted id goes; of several entries for one id
-    or alias the last wins, a genome listed twice by one source is an error."""
+    or alias the last wins, a key listed twice by one source is an error, and so is a source of two kinds."""
 
-    def __init__(self, rows: Rows, genome_provenance: Mapping[str, Mapping] | None = None) -> None:
+    def __init__(self, rows: Rows, link_provenance: Mapping[str, Mapping] | None = None) -> None:
         nodes: dict[str, Rec] = {}
         for rec in rows.nodes:
             nodes[rec.id] = rec._replace(parent=None) if not rec.parent or rec.parent == rec.id else rec
@@ -67,18 +67,19 @@ class MemoryStore:
         self.meta = dict(rows.meta)
         self.provenance: dict = {}
         self.ranks = Counter(rec.rank for rec in nodes.values())
-        self._genomes: dict[tuple[str, str], GenomeRow] = {}  # (accession, source) -> link
-        labels: list[str] = []  # the genome sources, in the order they come
-        for accession, node, *more in rows.genomes:
-            link = GenomeRow(genome_key(accession), node, *more)
-            if link.source not in labels:
-                labels.append(link.source)
-            if (link.accession, link.source) in self._genomes:
-                raise ValueError(f"genome {link.accession} is listed twice by {link.source}")
-            if found := self._resolve(node):
-                self._genomes[link.accession, link.source] = link._replace(node=nodes[found].id, organism=link.organism or None)  # the shared id string
-        links = Counter(link.source for link in self._genomes.values())
-        self.genome_sources = {label: GenomeSource(links[label], (genome_provenance or {}).get(label, {})) for label in labels}
+        self._links: dict[tuple[str, str], Link] = {}  # (key, source) -> link
+        kinds: dict[str, str] = {}  # the link sources, in the order they come, with their kinds
+        for row in rows.links:
+            link = Link(*row)
+            link = link._replace(key=link_key(link.kind, link.key))
+            if kinds.setdefault(link.source, link.kind) != link.kind:
+                raise ValueError(f"the source {link.source} has links of two kinds: {kinds[link.source]} and {link.kind}")
+            if (link.key, link.source) in self._links:
+                raise ValueError(f"{link.kind} {link.key} is listed twice by {link.source}")
+            if found := self._resolve(link.node):
+                self._links[link.key, link.source] = link._replace(node=nodes[found].id, name=link.name or None)  # the shared id string
+        counts = Counter(link.source for link in self._links.values())
+        self.link_sources = {label: LinkSource(kind, counts[label], (link_provenance or {}).get(label, {})) for label, kind in kinds.items()}
 
     def _resolve(self, id: str) -> str | None:
         for _ in range(MAX_ALIAS_HOPS + 1):  # merged ids may chain
@@ -209,19 +210,19 @@ class MemoryStore:
         return {i: self._names_of.get(rec.id, []) for i in ids if (rec := self._get(i))}
 
     @cached_property
-    def _genomes_by(self) -> tuple[dict[str, list[GenomeRow]], dict[str, list[GenomeRow]]]:
-        """The links of each versionless accession, and the links at each node."""
-        by_base: dict[str, list[GenomeRow]] = defaultdict(list)
-        at: dict[str, list[GenomeRow]] = defaultdict(list)
-        for genome in self._genomes.values():
-            by_base[split_accession(genome.accession)[0]].append(genome)
-            at[genome.node].append(genome)
+    def _links_by(self) -> tuple[dict[tuple[str, str], list[Link]], dict[str, list[Link]]]:
+        """The links of each ``(kind, base)``, and the links at each node."""
+        by_base: dict[tuple[str, str], list[Link]] = defaultdict(list)
+        at: dict[str, list[Link]] = defaultdict(list)
+        for link in self._links.values():
+            by_base[link.kind, split_key(link.kind, link.key)[0]].append(link)
+            at[link.node].append(link)
         return by_base, at
 
-    def genomes(self, bases: Sequence[str]) -> dict[str, list[GenomeRow]]:
-        by_base = self._genomes_by[0]
-        order = {label: i for i, label in enumerate(self.genome_sources)}
-        return {b: sorted(by_base[b], key=lambda g: (g.accession, order[g.source])) for b in bases if b in by_base}  # as the file answers
+    def links(self, kind: str, bases: Sequence[str]) -> dict[str, list[Link]]:
+        by_base = self._links_by[0]
+        order = {label: i for i, label in enumerate(self.link_sources)}
+        return {b: sorted(by_base[kind, b], key=lambda g: (g.key, order[g.source])) for b in bases if (kind, b) in by_base}  # as the file answers
 
     @cached_property
     def _tree(self) -> tuple[list[str], dict[str, tuple[int, int]]]:
@@ -239,8 +240,8 @@ class MemoryStore:
         for node in self._subtree_ids(id):
             yield self._nodes[node], node not in span or span[node][0] == span[node][1]
 
-    def genomes_under(self, id: str) -> Iterator[tuple[str, str, str]]:
-        return ((g.accession, node, g.source) for node in self._subtree_ids(id) for g in self._genomes_by[1].get(node, ()))
+    def links_under(self, id: str) -> Iterator[tuple[str, str, str]]:
+        return ((g.key, node, g.source) for node in self._subtree_ids(id) for g in self._links_by[1].get(node, ()))
 
     def close(self) -> None:
         pass
@@ -250,6 +251,6 @@ class MemoryStore:
             self._nodes.values(),
             self._names,
             self._aliases.items(),
-            self._genomes.values(),
+            self._links.values(),
             self.meta,
         )

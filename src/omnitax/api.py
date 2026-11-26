@@ -23,7 +23,7 @@ def open(path: str | os.PathLike[str], taxonomy: str | None = None) -> Taxonomy:
 
 
 def taxonomies(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
-    """What a file holds: ``label``, ``kind``, ``version``, ``nodes``, ``genomes``, ``built``, ..."""
+    """What a file holds: ``label``, ``kind``, ``version``, ``nodes``, ``links``, ``built``, ..."""
     return list_taxonomies(path)
 
 

@@ -64,7 +64,7 @@ tax.many(ids)                  # batched lookup
 tax.search("escherichia", rank="genus", match="fuzzy")   # "exact" | "prefix" | "substring" | "fuzzy"
 tax.of_rank("genus")           # every node of a rank, streamed
 tax.meta["genetic_codes"]      # tables about the taxonomy (NCBI: divisions, genetic codes)
-tax.genome("GCF_000005845.2")  # accession → Genome(accession, taxon, organism), or None
+tax.genome("GCF_000005845.2")  # accession → Linked(key, taxon, name, source, kind), or None; tax.link(key, kind) is the general form
 tax.lca(ids)                   # = consensus(ids, threshold=1.0)
 tax.consensus(ids_or_weights, threshold=0.9, exclude=tax.uninformative)
 tax.stats()
@@ -85,8 +85,8 @@ small.write("tax.tsv", columns=["id", "rank", "name_lineage"])
 
 A taxonomy's data travels as `Rows` (`omnitax.store`): four streams, `nodes`
 (`Rec(id, parent, rank, name, attrs)`), `names` (`node, name, class`),
-`aliases` (`old, new | None`), `genomes` (`GenomeRow(accession, node, organism)`, the
-organism optional) and a small `meta` table (JSON-able, per taxonomy).  Loaders
+`aliases` (`old, new | None`), `links` (`Link(key, node, name, source, kind)`, the
+name optional, the kind `genome` unless given) and a small `meta` table (JSON-able, per taxonomy).  Loaders
 produce them, `MemoryStore(rows)` takes them in, `Store.rows()` gives them
 out again, so every copying edit is a filter over streams and works the same
 for any store.  Raw rows are normalised the same way by every store (`MemoryStore` and
@@ -107,52 +107,79 @@ id asked); `meta` is an attribute, not a call:
 | `by_name(texts)` | `{text: [Hit]}`: the nodes each text names exactly, any class, best first |
 | `names(ids)` | `{id: [(name, class)]}`, the best first |
 | `of_rank(rank)` | every `Rec` of a rank, streamed |
-| `genomes(bases)` | `{versionless accession: [GenomeRow]}`: every stored version, with node and organism |
-| `genomes_under(id)` | `(accession, node id, source)` at and below a node, an iterator (streamed: there may be millions) |
+| `links(kind, bases)` | `{base: [Link]}`: every stored version or region of the bases, in the sources of that kind, with node and name |
+| `links_under(id)` | `(key, node id, source)` at and below a node, of every kind, an iterator (streamed: there may be millions) |
 | `rows()` | everything |
 
 A node of a taxonomy with several top nodes (GTDB, SILVA, Greengenes) hangs
 below a synthetic `root`, so every LCA exists.  NCBI's `superkingdom` is
 stored as `domain`.
 
-### Genome links between taxonomies
+### Links between taxonomies
 
-A genome belongs to one node per taxonomy, and a *genome table is just
-`accession → node` of that taxonomy*.  A genome is stored under its full accession in upper case, with
-GTDB's `RS_`/`GB_` prefix removed (`genome_key`): `GCF_000005845.1` and `GCF_000005845.2` are two
-genomes (assemblies are versioned), so are `GCA_000005845.1` and `GCF_000005845.1`.  Looking one up
-(`Taxonomy.genome`, `genomes`, and the join of `translate`) follows one rule, written once
-(`store.match_genome`) on top of the stores' `genomes(bases)`: (1) the same accession wins; (2) else,
-for an accession with a version, the genomes of that version (only the other source can have one);
-(3) else all genomes of the number, whatever the version.  One genome is a match, several are
-*ambiguous* (not found; `genomes()` lists the candidates) and none is unknown.  A versionless query
-therefore finds the genome if one version is stored, a query for a version that is not stored falls
-back to the only stored one.  `gca_gcf=True` makes `GCA_` and `GCF_` accessions of one number the same
-genome, by default they are two.  Translation is a join on accessions.  GTDB's
-metadata files carry the NCBI taxid of each genome; rather than a second kind
-of link, these are *genomes of the NCBI taxonomy*: `gtdb_links(version)`
-yields `(accession, ncbi taxid, organism, source)`, and `load("ncbi", assemblies=links)` (or
-`ncbi.with_genomes(links)`) adds them.  Real links carry old taxids (assembly summaries and GTDB metadata name taxids that were merged
-since, and deleted ones): at build or load (`MemoryStore`, `write_taxonomy`; the same rule, tested on every store) a merged taxid moves to its current node
+A **link** attaches a *key* to a node of a taxonomy: `Link(key, node, name, source, kind)`.  Translation between two taxonomies is a vote through the
+keys they share, so everything that can name the same thing in two taxonomies is a link: a genome accession (GTDB and NCBI), a sequence accession (SILVA,
+NCBI, Greengenes), the id of a node of another taxonomy (OTT nodes list `ncbi:562`).  A link table is just `key → node` of that taxonomy.
+
+**Kinds.**  Each key has a *kind*, which says what it is and so how it is written and matched; all of it lives in one place, `omnitax.store` (`link_key`,
+`split_key`, `match_link`), and the stores only ever see normalised keys and *bases*:
+
+| kind | key | normalised | base (what lookups ask for) | matching (`match_link`) |
+|---|---|---|---|---|
+| `genome` | `GCF_000005845.2` | upper case, no `RS_`/`GB_`, the version stays | without the version | (1) the same accession; (2) else the genomes of that version (`gca_gcf`: of the other database); (3) else all of the number, whatever the version |
+| `seq` | `AB000278`, `A16379.1.1485` (`acc.start.stop`) | upper case | without the region | (1) the same key; (3) else all keys of the accession, whatever the region |
+| a taxonomy kind (`ncbi`, `gbif`, ...) | `562` | stripped | the key | the same key |
+
+One match is a match, several are *ambiguous* (candidates listed, not voting), none is unknown: the rule of versions of a genome, applied to regions of a
+sequence.  `gca_gcf=True` makes `GCA_` and `GCF_` accessions of one number the same genome.  A region is part of the key; a different region of the same accession finds the stored one when
+there is exactly one (a decision: the rule stays one rule, and the same for both directions).
+
+**Where the kind lives.**  A *source* has one kind (`link_source.kind`, `LinkSource(kind, links, provenance)`), not each row: a lookup of a kind is `source IN
+(its sources)`, rows stay as small as before, and a loader that has two kinds of keys names two sources (`ott:3.7.3/ncbi`, `ott:3.7.3/gbif`: the labels carry the
+version coupling anyway).  The alternative, a prefix in the key (`ncbi:562`), would be parsed in every store and cost bytes in 5 million rows.  The public key is the bare key; the kind
+is always asked for (`links(keys, kind="genome")`).
+
+**Implicit links.**  Every taxonomy carries the key `<its kind>:<id>` for each of its own nodes, with no rows: `ncbi.link("12", "ncbi")` is the node 12 was merged into, through the
+alias handling that every store has (so a taxid from a 2019 OTT resolves to its current node for free).  `translate` joins on every kind the two share, and a kind is shared when one side has
+stored links of it and the other has links of it or *is* of that kind (OTT with stored `ncbi` links against NCBI, whose ids are the keys).  Two taxonomies of one kind do not join on
+their own ids (GTDB 214.1 to 232 goes through genomes, not through names).  `via=` restricts the kinds.  The votes are the same code: one key per node, weight 1 (`leaf`) or 1 (`genome`), abstention and
+`cap` unchanged; with ids as keys every node of the source subtree holds one, so a single-child chain can answer finer than the source node, which `cap` is for.
+
+**Genomes.**  A genome is stored under its full accession (`genome_key`): `GCF_000005845.1` and `GCF_000005845.2` are two genomes (assemblies are versioned), so are
+`GCA_000005845.1` and `GCF_000005845.1`.  Looking one up (`Taxonomy.genome`, `genomes`, i.e. `link(s)` of kind `genome`, and the join of `translate`) follows the rule above on
+top of the stores' `links(kind, bases)`.  A versionless query finds the genome if one version is stored, a query for a version that is not stored falls back to the only stored one.  GTDB's
+metadata files carry the NCBI taxid of each genome; rather than a second kind of link, these are *genome links of the NCBI taxonomy*: `gtdb_links(version)`
+yields `Link(accession, ncbi taxid, organism, "gtdb:232")`, and `load("ncbi", assemblies=links)` (or `ncbi.with_links(links)`) adds them.  Real links carry old taxids (assembly summaries and GTDB metadata
+name taxids that were merged since, and deleted ones): at build or load (`MemoryStore`, `write_taxonomy`; the same rule, tested on every store) a merged taxid moves to its current node
 (through at most `MAX_ALIAS_HOPS` merges) and a link of a deleted, unknown or cyclic one is dropped, so stored links always point at nodes.  `assemblies=True`
-streams NCBI's RefSeq and GenBank assembly summaries instead.  No special
-cross-taxonomy machinery: one table shape, one join, either direction.
+streams NCBI's RefSeq and GenBank assembly summaries instead.  No special cross-taxonomy machinery: one table shape, one join, either direction.
 
-**Genome sources.**  The links of one taxonomy can come from several sources (NCBI with `ncbi-assemblies`,
+**Link sources.**  The links of one taxonomy can come from several sources (NCBI with `ncbi-assemblies`,
 which NCBI keeps current, and `gtdb:232`, a snapshot of release time) and may disagree.  Every link has a
-`source` label (`GenomeRow.source`; the default is `taxonomy`, a loader's own links; `with_genomes(links, source=)`
-labels added ones), the file keeps the labels in the order they were built (`store.genome_sources`, label to `GenomeSource(links, provenance)`: the `genome_source` table, which `genome.source`
-refers to, with the number of links and the files the links came from), and **nothing is dropped at build time**: a source that lists an accession twice is an error, different
-sources may list it, on different nodes.  `genome(acc, sources=)`, `genomes` and `translate(sources=, other_sources=)`
-take `sources`: a label, a list of labels in order of precedence, or `None` for all.  A lookup in *all*
-sources (`None`) finds the genome when they agree on the node and is *ambiguous* when they disagree: the
-candidates (`GenomeRow`, with their sources) are listed exactly as the versions of an ambiguous accession, one
-mechanism (`match_genome`).  With a list the first source that has the genome wins.  `translate` always
-resolves by precedence (the list, else the order of the build) so a genome votes once, with the node of its first
-source; a genome whose first link lies outside the subtree of the node being translated is not in that subtree
+`source` label (`Link.source`; the default is `taxonomy`, a loader's own links; `with_links(links, source=)`
+labels added ones), the file keeps the labels in the order they were built (`store.link_sources`, label to `LinkSource(kind, links, provenance)`: the `link_source` table, which `link.source`
+refers to, with the kind, the number of links and the files the links came from), and **nothing is dropped at build time**: a source that lists a key twice is an error, different
+sources may list it, on different nodes.  `link(key, kind, sources=)`, `links`, `genome(s)` and `translate(sources=, other_sources=)`
+take `sources`: a label, a list of labels in order of precedence, or `None` for all of the kind.  A lookup in *all*
+sources (`None`) finds the key when they agree on the node and is *ambiguous* when they disagree: the
+candidates (`Link`, with their sources) are listed exactly as the versions of an ambiguous accession, one
+mechanism (`match_link`).  With a list the first source that has the key wins.  `translate` always
+resolves by precedence (the list, else the order of the build) so a key votes once, with the node of its first
+source; a key whose first link lies outside the subtree of the node being translated is not in that subtree
 (a second lookup, only for links of a later source).  `sources` is for the taxonomy translated from, `other_sources` for the
-one translated into.  The build logs the links per source at INFO and, at WARNING, the number of accessions the sources
+one translated into.  The build logs the links per source at INFO and, at WARNING, the number of keys the sources
 put on different nodes (examples at DEBUG): `omnitax build` shows how far GTDB's snapshot is behind.
+
+**How SILVA, Greengenes2 and OTT plug in** (nothing of this is implemented; the research is in the mapping report): each is a *loader that emits links*, a pure addition.
+
+* **SILVA to NCBI:** `silva_ena_links(version)` reads `taxmap_slv_*` and `ncbi/taxmap_embl-ebi_ena_*` together and emits `Link(acc.start.stop, silva id, source="silva-ena:138.2", kind="seq")` for the SILVA taxonomy and
+  `Link(acc.start.stop, ncbi taxid, ...)` for NCBI.  Sequences are many-to-one (510 000 for 11 000 SILVA nodes): the vote does the rest, merged taxids (1.7 %) follow the aliases.
+* **GTDB to SILVA:** `gtdb_links` also emits `Link(genome accession, silva node, "gtdb-silva:232", "genome")` from `ssu_silva_blast_subject_id` (a SILVA sequence id, resolved to its node), optionally by identity; the genome kind joins it
+  to everything that has genomes (NCBI, GG2).
+* **Greengenes2:** its loader emits `genome` links from the `G...` and `RS/GB-...` feature ids and `seq` links from the bare accessions and contigs (`gg2:2024.09`, GTDB r220), as it streams `taxonomy.id.tsv`.
+* **OTT:** `sourceinfo` becomes one source per foreign kind (`ott:3.7.3/ncbi`, `/gbif`, `/irmng`, `/worms`, `/if`) of `ncbi:562`-style links, `silva:ACC` a `seq` source: OTT to NCBI needs nothing else, because
+  NCBI's own ids are implicit keys (one key per node, the same vote); OTT to GBIF waits for a GBIF taxonomy with its ids as nodes.
+* In each case the source label carries the version coupling (`silva-ena:138.2`, `ott:3.7.3/ncbi` = NCBI 2019-10-15), and `DEFAULTS` gets an entry only when a benchmark has measured the conversion.
 
 ### The tree as nested intervals
 
@@ -166,11 +193,11 @@ on first use and an edited copy is a new store, so it renumbers.  What it replac
 * the store primitive `subtree(id)` (pre-order, with whether each node is a leaf: `rgt == lft`) replaces the level by level
   `children()` walks of `descendants()`, `leaves()`, `subset(descendants=True)` and `prune`; it streams one range of an
   index, and over the wire one request (`GET /{taxonomy}/subtree?id=`) instead of one per level;
-* `genomes_under(id)` is one join of the subtree range with the genomes (`genome_by_node`) instead of a query per level; it
+* `links_under(id)` is one join of the subtree range with the links (`link_by_node`) instead of a query per level; it
   is what `translate` collects its votes with, streamed (a SQL cursor, an NDJSON response: no cap, any size, over a socket too);
   `translate` looks the accessions up in the other taxonomy `MATCH_BATCH` (20 000) at a time and keeps only the node of each, so
   its memory is the `{accession: node}` of the clade and not a link object per genome (d__Bacteria, 700 000 genomes: 760 MB to 440 MB), a link
-  that is alone for its number skips the sort of `match_genome`, a Placement is built from the lineages the vote already
+  that is alone for its number skips the sort of `match_link`, a Placement is built from the lineages the vote already
   fetched, and the weights of a Placement are rounded to 12 significant digits (sums of fractions carry float noise such as 187784.99999999988);
 * `search(..., within=id)` restricts the names to a subtree.  Every plan joins the node already, so the range is one more
   condition (`n.lft BETWEEN ? AND ?`); when the subtree has fewer than 20 000 nodes the search reads the names of those nodes
@@ -189,8 +216,8 @@ after the rows.  `verified` is `"md5"` for a download that matched the checksum 
 NCBI publishes no checksum for the assembly summaries or for the archive dumps (checked: 404), so those are only recorded.
 Stores carry the provenance (`SqliteStore`, `RemoteStore`: `/taxonomies`), copies keep it.  It is split as the data is:
 `Taxonomy.provenance` is that of the **tree** (the taxdump, the GTDB taxonomy files), and every source of genome links keeps the files its links came from
-(`Taxonomy.genome_sources[label].provenance`: the assembly summaries of `ncbi-assemblies`, GTDB's metadata for `gtdb:232`), because they
-are different files at different dates.  The loaders hand `write_taxonomy` one dict, `{"files": [...], "genome_sources": {label: {"files": [...]}}}`, and it
+(`Taxonomy.link_sources[label].provenance`: the assembly summaries of `ncbi-assemblies`, GTDB's metadata for `gtdb:232`), because they
+are different files at different dates.  The loaders hand `write_taxonomy` one dict, `{"files": [...], "link_sources": {label: {"files": [...]}}}`, and it
 files each part where it belongs.  A file of a URL is recorded under its URL, downloaded now or found in a `--cache-dir` (then with its `path` too); only
 a local file (`--file`, `files=`) is recorded by its path.
 
@@ -255,7 +282,7 @@ the number of genomes behind it):
 Translation from taxonomy A to B maps a node of A to the genomes under it, the
 genomes to their nodes in B (accessions matched with or without version), and
 runs the consensus on those.  The same mechanism converts between GTDB
-releases.  Accessions are normalised to genome keys (`genome_key`) inside the stores; every public
+releases.  Keys are normalised (`link_key`; for genomes `genome_key`) inside the stores; every public
 method that takes accessions accepts raw ones (`RS_GCF_…`, any case).
 
 Which rule works best is measured, not argued.  The leave-out benchmark
@@ -331,9 +358,9 @@ and `rank` the rank, both inside the query; unknown ones are errors, the stores 
 * Fuzzy search is a different method in memory (`difflib` on names) and in a file (words and trigrams), so the stores
   agree on the other three modes and are only alike on fuzzy.
 
-**Genomes** may carry an organism name (NCBI assembly summaries, GTDB `ncbi_organism_name`).  `genome()`
-returns `Genome(accession, taxon, organism)` (`None` when unknown or ambiguous); `genomes(accessions)` is
-the batched form.  The organism travels in the `genomes` primitive with the node: one query, one request.
+**Links** may carry a name (the organism of a genome: NCBI assembly summaries, GTDB `ncbi_organism_name`).  `genome()`
+returns `Linked(key, taxon, name, source, kind)` (`None` when unknown or ambiguous); `genomes(accessions)` is
+the batched form.  The name travels in the `links` primitive with the node: one query, one request.
 
 **GTDB `representatives=True`** is a load option: the taxonomy keeps all its nodes but only the species-
 representative genomes (`gtdb_representative` of the metadata files).  multitax's `convert` uses exactly
@@ -363,8 +390,8 @@ name is fine for a file with one).  Every table is keyed by the taxonomy's row i
 | `name_class` | taxonomy, name, count: the classes of the names (`name`, `synonym`, `authority`, ...) |
 | `name` | taxonomy, node, name, class (a `name_class`), normalised name (`lc`), rank of the node (a cache): **every** name, in rank order |
 | `alias` | taxonomy, old id, new id (NULL: deleted) |
-| `genome_source` | taxonomy, label, links, provenance (JSON, the files of its links): where genome links come from |
-| `genome` | taxonomy, accession (upper case, no `RS_`/`GB_`), source (a `genome_source`), base (without version), node, organism (optional) |
+| `link_source` | taxonomy, label, kind, links, provenance (JSON, the files of its links): where links come from |
+| `link` | taxonomy, key (a genome: upper case, no `RS_`/`GB_`), source (a `link_source`, which has the kind), base (without version or region), node, name (optional) |
 
 Every reference is a declared foreign key (deferred: a node refers to its name and a name to its node), enforced when
 `OMNITAX_FOREIGN_KEYS` is set, as the tests do, and a parent that is no node is stored as a root.  A node's name is stored once, as
@@ -376,7 +403,7 @@ would have been 400 MB of 1.1 GB; now it is a few thousand rows), and `name` hol
 too, so one index serves exact, prefix and synonym search and `Taxon.names` is one query.  The fuzzy
 index (FTS5 words, vocabulary, trigrams) is per taxonomy, in tables named after its id.
 
-Reads: one read-only connection per thread; `ancestors`, `children` and `genomes_under` walk the tree one level per query for all ids
+Reads: one read-only connection per thread; `ancestors`, `children` and `links_under` walk the tree one level per query for all ids
 at once (measured faster than a recursive CTE per id and sharing work between lineages); the
 `node_by_parent` index is forced (`INDEXED BY`) because without `ANALYZE` the planner scans the
 taxonomy for `children`.
@@ -394,8 +421,8 @@ which can be mounted anywhere without shared names.  Endpoints mirror the store 
 `GET /taxonomies` (with the batch limit, so `RemoteStore` splits to it, and the integer `api_version`, which
 `RemoteStore` compares for equality with its own `store.API_VERSION`: a different server is refused),
 `POST /{taxonomy}/nodes`,
-`/ancestors`, `/children`, `/names`, `/search`, `/genomes`, `/genomes_under` (`GET /{taxonomy}/genomes_under?id=`, NDJSON like `subtree`, so any size) and
-`GET /{taxonomy}/meta`, `GET /{taxonomy}/rank/{rank}` and `GET /{taxonomy}/rows/{nodes,names,aliases,genomes}` as NDJSON (four independent streams, because
+`/ancestors`, `/children`, `/names`, `/search`, `/links` (a kind and bases), `/links_under` (`GET /{taxonomy}/links_under?id=`, NDJSON like `subtree`, so any size) and
+`GET /{taxonomy}/meta`, `GET /{taxonomy}/rank/{rank}` and `GET /{taxonomy}/rows/{nodes,names,aliases,links}` as NDJSON (four independent streams, because
 `Rows` has four independent iterables; `--no-export` refuses them).  Algorithms run in the client.
 
 `ancestors` answers `{lineages: {id: [ids]}, nodes: {id: record}}`: every node once, since lineages
@@ -415,12 +442,12 @@ The server has no authentication and no rate limit: those belong to the host app
 * `omnitax build -o FILE ncbi gtdb:232 silva ...` adds taxonomies to a file (replacing the same
   `kind:version`); modifiers `+assemblies` and `+gtdb:232` add genomes to `ncbi`; `--file KIND=PATH`
   uses local files; `custom:NAME` loads a table.  The spec grammar is `loaders.parse_spec`.  Files are parsed as streams straight into the file.
-* `omnitax list`, `lookup`, `lineage`, `search`, `genome`, `translate`: queries against a file, a server or
+* `omnitax list`, `lookup`, `lineage`, `search`, `genome`, `link` (`--kind seq`, ...), `translate` (`--via KIND`): queries against a file, a server or
   the environment default (`-t kind:version` picks the taxonomy), TSV with a header.
 * Names that tie in rank are ordered by the node id: numerically when it is digits (`9` before `10`), else as text (`store.node_key`; `write_taxonomy` does the same in SQL), so every store, `search`, `by_name` and `annotate` agree.
 * `omnitax annotate [FILE]`: adds columns of taxa (id, name, rank, lineage, a rank such as genus) to a table, one batch of rows at a time:
   the batches are `Taxonomy.many`, `Taxonomy.lookup` (the store primitive `by_name`: exact names for many texts at once, as `search(match="exact")`
-  gives them, for one query or one request) and `Taxonomy.genomes`, plus one `ancestors` call for the lineages.  Homonyms (a name of several
+  gives them, for one query or one request) and `Taxonomy.links` (`--by genome`, or `--by link --kind seq`), plus one `ancestors` call for the lineages.  Homonyms (a name of several
   nodes) and accessions of several versions or sources are ambiguous: empty cells, or the best with `--ambiguous first`; the count of what was not found is logged.
 * `omnitax serve FILE`.
 
