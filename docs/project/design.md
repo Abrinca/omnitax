@@ -378,7 +378,7 @@ which can be mounted anywhere without shared names.  Endpoints mirror the store 
 `GET /taxonomies` (with the batch limit, so `RemoteStore` splits to it, and the integer `api_version`, which
 `RemoteStore` compares for equality with its own `store.API_VERSION`: a different server is refused),
 `POST /{taxonomy}/nodes`,
-`/ancestors`, `/children`, `/names`, `/search`, `/genomes`, `/genomes_under` (`GET /{taxonomy}/genomes_under?id=`, NDJSON like `subtree`, so any size; API version 2) and
+`/ancestors`, `/children`, `/names`, `/search`, `/genomes`, `/genomes_under` (`GET /{taxonomy}/genomes_under?id=`, NDJSON like `subtree`, so any size) and
 `GET /{taxonomy}/meta`, `GET /{taxonomy}/rank/{rank}` and `GET /{taxonomy}/rows/{nodes,names,aliases,genomes}` as NDJSON (four independent streams, because
 `Rows` has four independent iterables; `--no-export` refuses them).  Algorithms run in the client.
 

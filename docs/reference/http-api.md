@@ -37,7 +37,7 @@ string); lists hold at most `max_batch` (1000) entries.
 
 ## Taxonomies
 
-`GET /taxonomies` answers `{"api_version": 2, "max_batch": 1000, "taxonomies": [entry, ...]}`. The API
+`GET /taxonomies` answers `{"api_version": 1, "max_batch": 1000, "taxonomies": [entry, ...]}`. The API
 version is an integer that changes with the wire format; `RemoteStore` refuses a server whose version is
 not its own (strict equality). An entry has `id`,
 `label` (`kind:version`), `kind`, `version`, `sources`, `built`, `fuzzy`, `nodes`, `names`,

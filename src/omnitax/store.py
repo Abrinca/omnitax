@@ -16,7 +16,7 @@ from types import MappingProxyType
 from typing import NamedTuple, Protocol
 
 #: Version of the HTTP API of :mod:`omnitax.server`; :class:`~omnitax.remote.RemoteStore` refuses another.
-API_VERSION = 2
+API_VERSION = 1
 
 #: Longest alias chain (merged ids merged again) and longest lineage the stores follow.
 MAX_ALIAS_HOPS = 100

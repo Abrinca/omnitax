@@ -71,7 +71,7 @@ schema 1 file) is replaced and files must be rebuilt.
 - `headers=` on `Client` and `omnitax.connect`, and a repeatable `--header "Name: value"` on the commands that talk to a server: sent with every request (streams and retries too), replacing a default of the same name (`User-Agent`); the values are never logged or shown in errors.
 - Faster `translate` of large clades (d__Bacteria of GTDB 232 to NCBI: 10.1 s to 6.9 s, peak memory 760 MB to 440 MB): accessions are matched in batches
   keeping only the node, a lone link skips the sort, exclusions are checked per node, a Placement reuses the fetched lineages.
-- `genomes_under` is streamed (`GET /{taxonomy}/genomes_under?id=`, NDJSON; API version 2): remote `translate` works at any size, the 500 000
+- `genomes_under` is streamed (`GET /{taxonomy}/genomes_under?id=`, NDJSON): remote `translate` works at any size, the 500 000
   cap and its `truncated` error are gone.
 - `Placement.support`, `total` and the vote weights are rounded to 12 significant digits (no more `187784.99999999988`).
 - Documented: genome links may carry merged taxids (moved to the current node) or deleted ones (dropped).
