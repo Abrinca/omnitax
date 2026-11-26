@@ -59,6 +59,35 @@ omnitax build -o taxonomies.sqlite gtdb:232 ncbi+gtdb:232
 omnitax translate --db taxonomies.sqlite -t gtdb:232 --to ncbi "s__Escherichia coli"
 ```
 
+## GTDB releases
+
+Every release below was loaded end to end (taxonomy files, and the metadata files for
+`ncbi+gtdb:VERSION`). Metadata files are the large download; the loader finds the `accession` and
+`ncbi_taxid` columns by name, because their position moved between releases (column 50, 51, 77, 80),
+and skips genomes without a numeric taxid.
+
+| release | nodes | genomes | metadata download |
+|---|---|---|---|
+| 232 (default) | 247 369 | 901 341 | 296 MB |
+| 226 | 181 960 | 732 475 | 241 MB |
+| 220 | 146 380 | 596 859 | 197 MB |
+| 214.1 | 113 318 | 402 709 | 119 MB |
+| 207 | 88 762 | 317 542 | 81 MB (`.tar.gz`) |
+| 202 | 65 949 | 258 406 | 65 MB (`.tar.gz`, `ar122`) |
+| 95 | 45 503 | 194 600 | 41 MB (`.tar.gz`, `ar122`) |
+| 89 | 36 283 | 145 896 | 210 MB (plain `.tsv`, `ar122`) |
+| 86.2 | 21 818 | 127 315 | 158 MB (plain, `ar122`) |
+| 83 | 18 385 | 109 414 | 134 MB (plain, one `bac` file with both domains) |
+| 80 | 16 971 | 94 734 | 115 MB (plain, one `bac` file with both domains) |
+
+All URLs resolve and nothing had to be dropped. Because the genomes of a release are named in its own
+taxonomy files, GTDB releases translate into each other without any download beyond the taxonomies:
+
+```bash
+omnitax build -o gtdb.sqlite gtdb:214.1 gtdb:232
+omnitax translate --db gtdb.sqlite -t gtdb:214.1 --to gtdb:232 g__Lactobacillus
+```
+
 ## Size and time
 
 Measured on the full current releases (peak memory of `omnitax build` about 1.1 GB for every NCBI

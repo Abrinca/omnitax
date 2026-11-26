@@ -231,7 +231,7 @@ def gtdb_links(
             header = [h.lstrip("#") for h in next(rows)]
             accession, taxid = header.index("accession"), header.index("ncbi_taxid")
             for f in rows:
-                if len(f) > taxid and f[taxid] not in ("", "none", "na"):
+                if len(f) > taxid and f[taxid].isdigit():  # "none", "n/a" and empty mean no NCBI genome
                     yield f[accession], f[taxid]
 
 

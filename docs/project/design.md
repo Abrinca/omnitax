@@ -232,6 +232,13 @@ omnitax's, unchanged; the limit now covers every endpoint except `/` and `/healt
 
 ## Notes
 
+* GTDB releases 80 to 232 all load (taxonomy and metadata); the metadata `accession` and `ncbi_taxid`
+  columns are found by header name (their index moves between releases) and only numeric taxids
+  count.  Release-to-release translation uses the genomes named in the taxonomy files themselves.
+  Measured 214.1 to 232: genera such as *Lactobacillus*, *Bacillus*, *Clostridium* map to themselves
+  and back; *E. coli* of 214.1 lands on family *Enterobacteriaceae* at 0.9 (31 % of its genomes
+  moved to other 232 species, at 0.5 it gives *Escherichia coli*), which is what the threshold is for.
+
 * Downloads go to a temporary directory that lives while parsing, or into
   `cache_dir` (an existing file is reused; delete it to refresh).  There is no
   separate `output` option.  Assembly summaries are streamed and never stored

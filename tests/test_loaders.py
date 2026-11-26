@@ -99,3 +99,32 @@ def test_unknown_kind_and_version() -> None:
 
 def test_import_loaders_module() -> None:
     assert omnitax.loaders.SPECS["gtdb"].versions[0] == "232" and omnitax.loaders.SPECS["ncbi"].versions == ("current",)
+
+
+# GTDB's metadata files changed their columns over the releases: the header says which is which.
+METADATA = DATA / "gtdb" / "metadata"
+VARIANTS = {
+    "r80_style.tsv": [("GB_GCA_000006155.2", "191218")],  # 'none' taxids are skipped
+    "r86_style.tsv": [("GB_GCA_000006155.2", "191218")],  # 'n/a' too
+    "r89_to_232_style.tsv": [("RS_GCF_001206855.1", "1313"), ("GB_GCA_000012145.1", "315456")],  # empty too
+    "hash_header.tsv": [("GB_GCA_000012145.1", "315456")],
+}
+
+
+@pytest.mark.parametrize("name", VARIANTS)
+def test_gtdb_links_read_every_metadata_header(name: str, tmp_path: Path) -> None:
+    source = METADATA / name
+    gz = tmp_path / (name + ".gz")
+    gz.write_bytes(__import__("gzip").compress(source.read_bytes()))
+    tar = tmp_path / "ar122_metadata_r202.tar.gz"
+    with tarfile.open(tar, "w:gz") as archive:
+        archive.add(source, arcname="ar122_metadata_r202.tsv")
+    for files in ([source], [gz], [tar]):  # plain, .tsv.gz and .tar.gz releases
+        assert list(omnitax.loaders.gtdb_links("232", files=files)) == VARIANTS[name]
+
+
+def test_every_gtdb_release_has_urls_for_both_files() -> None:
+    for version in omnitax.loaders._GTDB:
+        taxonomy, metadata = (omnitax.loaders._gtdb_urls(version, m) for m in (False, True))
+        assert len(taxonomy) == len(metadata) >= 1
+        assert all(u.startswith(f"https://data.gtdb.ecogenomic.org/releases/release{version.split('.')[0]}/{version}") for u in taxonomy + metadata)
