@@ -95,7 +95,8 @@ ncbi = omnitax.load("ncbi", assemblies=links)       # or assemblies=True for NCB
 gtdb.translate("g__Escherichia", ncbi)              # -> NCBI node
 ncbi.translate("562", gtdb, threshold=0.5)          # default 0.9; options are those of consensus
 gtdb.translate("g__Pseudomonas", ncbi, weight="genome", cap=True, top=0.95)   # multitax's behaviour
-ncbi.genome("GCF_000005845.2")                      # versioned or not, GCA or GCF
+ncbi.genome("GCF_000005845.2")                      # -> Genome(accession, taxon, organism); see Genomes below
+gtdb.translate("g__Escherichia", ncbi, gca_gcf=True)  # GCA_ and GCF_ accessions of one number are one genome
 ```
 
 Two orthogonal options of `translate` (not of `consensus`, which has no source node):
@@ -122,9 +123,10 @@ in the [benchmark](https://github.com/Abrinca/omnitax/blob/main/benchmarks/READM
 species out, 0.5 places 68 % of genomes correctly, 0.9 places 91 % (mostly at family or above, 17 % at
 genus or below). Use a lower threshold to resolve deeper at the cost of precision.
 
-Accessions are accepted raw everywhere (`GCF_000005845.2`, `GCA_000005845`, `RS_GCF_000005845.2`,
-versioned or not): `genome`, `with_genomes`, `save` and the loaders turn them into genome keys
-(`omnitax.store.genome_key`, the digits) and the stores only ever see keys.
+Accessions are accepted raw everywhere (`GCF_000005845.2`, `RS_GCF_000005845.2`, any case):
+`genome`, `with_genomes`, `save` and the loaders turn them into genome keys (`omnitax.store.genome_key`:
+upper case, without `RS_`/`GB_`, the version stays) and the stores only ever see keys. Ties of `threshold`
+and `top` are broken the same way: the deeper node, then (for `threshold`) the heavier, then the smaller id.
 
 ### Details: the evidence behind an answer
 
@@ -143,12 +145,32 @@ With `cap=True` or `ranks=` the support is that of the final taxon. Excluded and
 ### Genomes
 
 ```python
-ncbi.genome("GCF_000005845.2")                         # the Taxon
-ncbi.genomes(["GCF_000005845.2", "GCA_000000001"])     # {accession as given: Genome(taxon, organism)}, one batch
+ncbi.genome("GCF_000005845.2")                         # Genome(accession, taxon, organism), or None
+ncbi.genomes(["GCF_000005845.2", "GCA_000000001"])     # {accession as given: Genome | [candidates]}, one batch
+ncbi.genome("GCF_000005845.2", gca_gcf=True)           # GCA_ and GCF_ of one number are one genome
 ```
+
+Versions are different genomes (`GCF_000005845.1` and `.2` can sit at different nodes), and so are `GCA_`
+and `GCF_` accessions unless `gca_gcf=True`. A lookup finds, in this order: the genome stored under the
+accession; for an accession with a version, the genomes of that version (the other source's with
+`gca_gcf`); else all genomes of the number. One is a match, several are *ambiguous*: `genome()` says
+`None`, `genomes()` answers the list of stored accessions that match, and `translate` lets such a genome
+not vote. So `GCF_000005845` finds the only stored `GCF_000005845.2`, but not one of two versions.
+A genome listed twice in the rows of a taxonomy (or in `with_genomes`) is a `ValueError`.
 
 The organism name comes from NCBI's assembly summaries and GTDB's metadata (`ncbi_organism_name`);
 `with_genomes` takes `(accession, node)` or `(accession, node, organism)`.
+
+### Lineage strings
+
+```python
+ncbi["562"].lineage_string()          # "d__Bacteria;p__Pseudomonadota;...;g__Escherichia;s__Escherichia coli"
+ncbi["562"].lineage_string(ranks=["genus", "species"], sep="|", prefixes=False)   # "Escherichia|Escherichia coli"
+```
+
+GTDB's format: one name per rank of `ranks` (default `STANDARD_RANKS`), root first, a missing rank empty
+(`g__`), the prefix the first letter of the rank (not doubled for names that carry it). The loaders parse
+such strings, so GTDB lineage strings round-trip. `write(path, ["id", "lineage_string"])` writes the column.
 
 ### GTDB releases through representatives
 
@@ -232,14 +254,13 @@ Give at most one of `db`, `url` and `socket`. Without any, the environment decid
 (`/tmp/omnitax-$UID.sock` without it); an empty variable counts as unset. `taxonomy` (default
 `$OMNITAX_TAXONOMY`) names the taxonomy as in `open`, and can be left out when there is only one.
 
-- A `token=` (or `$OMNITAX_TOKEN`) is sent as a bearer token, which lifts the server's
-  [rate limit](../commands/serve.md#rate-limit) if the server knows it; a token the server rejects
-  gives a warning. `timeout=` and `retries=` (how often a `429` or `503` is retried after its
-  `Retry-After`) apply to servers.
+- `timeout=` and `retries=` (how often a `429` or `503`, which a reverse proxy sends, is retried after its
+  `Retry-After`) apply to servers. A server of another [API version](../reference/http-api.md#taxonomies)
+  is refused with a clear error.
 - A remote taxonomy costs one request per batch, never one per node: `tax.many(ids)`,
   `tax.consensus(ids)` and `tax.lca(ids)` are a few requests however many ids they take (batches
   over the server's limit are split). Walking a tree node by node is slower than on a file; prefer
   the batched calls, or `tax.subset(...)` into memory and work there.
-- `omnitax.client.connect(...)` is the HTTP transport (a Unix socket or a URL) and
+- `omnitax.client.Client(url=...)` or `Client(socket=...)` is the HTTP transport and
   `omnitax.remote.RemoteStore` the store on top of it; `omnitax.sqlite.SqliteStore` is the file's.
   All implement the `Store` protocol of `omnitax.store`.

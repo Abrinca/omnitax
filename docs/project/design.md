@@ -58,12 +58,13 @@ t.lineage(root="2")            # cut at an ancestor
 t.at("genus")                  # ancestor-or-self at a rank, or None
 t.closest(ranks=…, formal=True)            # nearest ancestor-or-self with one of the ranks
 t.leaves(), t.descendants()
+t.lineage_string()             # "d__Bacteria;p__…;s__Escherichia coli" (GTDB's format)
 
 tax.many(ids)                  # batched lookup
 tax.search("escherichia", rank="genus", match="fuzzy")   # "exact" | "prefix" | "substring" | "fuzzy"
 tax.of_rank("genus")           # every node of a rank, streamed
 tax.meta["genetic_codes"]      # tables about the taxonomy (NCBI: divisions, genetic codes)
-tax.genome("GCF_000005845.2")  # accession → Taxon (versioned or not)
+tax.genome("GCF_000005845.2")  # accession → Genome(accession, taxon, organism), or None
 tax.lca(ids)                   # = consensus(ids, threshold=1.0)
 tax.consensus(ids_or_weights, threshold=0.9, exclude=tax.uninformative)
 tax.stats()
@@ -88,8 +89,13 @@ A taxonomy's data travels as `Rows` (`omnitax.store`): four streams, `nodes`
 organism optional) and a small `meta` table (JSON-able, per taxonomy).  Loaders
 produce them, `MemoryStore(rows)` takes them in, `Store.rows()` gives them
 out again, so every copying edit is a filter over streams and works the same
-for any store.  The primitives (all batched, unknown ids left out, aliases
-answered with the current node under the id asked):
+for any store.  Raw rows are normalised the same way by every store (`MemoryStore` and
+`write_taxonomy`; `tests/test_stores.py` feeds one adversarial `Rows` to all three and compares every
+primitive): `parent == id` is a root, names of unknown nodes and aliases of live nodes are dropped, an
+id is followed through at most `MAX_ALIAS_HOPS` (100) merges, a genome of a merged id moves to its
+current node and one of an unknown or deleted id is dropped, a genome listed twice is a `ValueError`.
+The primitives (all batched, unknown ids left out, aliases answered with the current node under the
+id asked); `meta` is an attribute, not a call:
 
 | primitive | answer |
 |---|---|
@@ -98,10 +104,8 @@ answered with the current node under the id asked):
 | `children(ids)` | `{id: [Rec]}` |
 | `search(text, rank, match, limit)` | `[Rec]`: exact, then (by `match`) prefix, substring or fuzzy |
 | `of_rank(rank)` | every `Rec` of a rank, streamed |
-| `meta()` | the taxonomy's metadata tables |
-| `genomes(keys)` | `{genome key: node id}` |
-| `organisms(keys)` | `{genome key: organism name}` |
-| `genomes_under(id)` | `{genome key: node id}` at and below a node |
+| `genomes(bases)` | `{versionless accession: [GenomeRow]}`: every stored version, with node and organism |
+| `genomes_under(id)` | `{accession: node id}` at and below a node |
 | `rows()` | everything |
 
 A node of a taxonomy with several top nodes (GTDB, SILVA, Greengenes) hangs
@@ -111,9 +115,19 @@ stored as `domain`.
 ### Genome links between taxonomies
 
 A genome belongs to one node per taxonomy, and a *genome table is just
-`accession → node` of that taxonomy*.  Accessions are compared by their
-number (`GCF_000005845.2`, `GCA_000005845.1`, `RS_GCF_000005845.2` are one
-genome, see `genome_key`), so translation is a join on accessions.  GTDB's
+`accession → node` of that taxonomy*.  A genome is stored under its full accession in upper case, with
+GTDB's `RS_`/`GB_` prefix removed (`genome_key`): `GCF_000005845.1` and `GCF_000005845.2` are two
+genomes (assemblies are versioned), so are `GCA_000005845.1` and `GCF_000005845.1`.  Looking one up
+(`Taxonomy.genome`, `genomes`, and the join of `translate`) follows one rule, written once
+(`store.match_genome`) on top of the stores' `genomes(bases)`: (1) the same accession wins; (2) else,
+for an accession with a version, the genomes of that version (only the other source can have one);
+(3) else all genomes of the number, whatever the version.  One genome is a match, several are
+*ambiguous* (not found; `genomes()` lists the candidates) and none is unknown.  A versionless query
+therefore finds the genome if one version is stored, a query for a version that is not stored falls
+back to the only stored one.  `gca_gcf=True` makes `GCA_` and `GCF_` accessions of one number the same
+genome, by default they are two.  A taxonomy lists a genome once: a repeat, within `Rows` or through
+`with_genomes`, is a `ValueError` (the build of `ncbi+assemblies+gtdb:232` keeps the first of a
+repeated accession, as the two sources overlap).  Translation is a join on accessions.  GTDB's
 metadata files carry the NCBI taxid of each genome; rather than a second kind
 of link, these are *genomes of the NCBI taxonomy*: `gtdb_links(version)`
 yields `(accession, ncbi taxid)`, and `load("ncbi", assemblies=links)` (or
@@ -141,10 +155,11 @@ the number of genomes behind it):
 * `threshold=t` (default 0.9): the deepest node that strictly more than `t` of
   the weight has as ancestor-or-self.  `threshold=1.0` is the strict LCA.
   With `t=0.5` this is the majority rule used by CAT/BAT.
-* `top=p`: multitax's heuristic: keep the most common nodes (ties: the deeper,
-  then the smaller id, so the input order never matters) until they cover `p`
+* `top=p`: multitax's heuristic: keep the most common nodes until they cover `p`
   of the weight, then take their LCA.  Giving both `threshold` and `top` is a
   `ValueError`.
+* Ties are broken the same way everywhere, so the input order never matters: the deeper node, then
+  (for `threshold`) the heavier, then the smaller id.
 * `exclude`: subtrees whose members do not vote (for NCBI: *unclassified
   sequences*, *other sequences*, *environmental samples*;
   `tax.uninformative`).
@@ -157,10 +172,8 @@ the number of genomes behind it):
 Translation from taxonomy A to B maps a node of A to the genomes under it, the
 genomes to their nodes in B (accessions matched with or without version), and
 runs the consensus on those.  The same mechanism converts between GTDB
-releases.  Accessions are normalised to genome keys (`genome_key`: the digits
-of `GCF_000005845.2`) inside the stores; every public method that takes
-accessions (`genome`, `with_genomes`, `save`, loaders) accepts raw ones,
-`RS_GCF_…`, `GCA_…`, versioned or not.
+releases.  Accessions are normalised to genome keys (`genome_key`) inside the stores; every public
+method that takes accessions accepts raw ones (`RS_GCF_…`, any case).
 
 Which rule works best is measured, not argued.  The leave-out benchmark
 ([benchmarks/README.md](https://github.com/Abrinca/omnitax/blob/main/benchmarks/README.md):
@@ -192,8 +205,9 @@ the cap trades resolution for precision (93.1 %, yield 2.01; leaf+cap 93.8 %, yi
 benchmark README.  The default is `leaf`, no cap.
 
 **Details.** `consensus` and `translate` take `details=True` and then return a `Placement(taxon, support,
-total, votes)` (one mechanism: both call `_consensus`, which returns the answer and every vote as lineage
-ids, and `_placement` turns that into the object): `support` is the weight at or below the *final* taxon
+total, votes)` (one mechanism: both compose three steps, `_votes` (who votes, with their lineages),
+`_decide` (the id of the answer, by `threshold` or `top`) and `_answer` (the rank lift), and `_placement`
+turns the votes into the object): `support` is the weight at or below the *final* taxon
 (after the rank lift and the cap), `total` the voting weight, `votes` the whole input distribution as
 `(Taxon, weight)`, heaviest first; for `translate` that is multitax's `translate(counts=True)`.  The default
 return stays the taxon, so nothing is built (no extra lookup) unless asked.
@@ -205,8 +219,8 @@ words that contain it, the word index to find names with those words, and `instr
 shorter words (or a taxonomy saved without the index) are scanned.
 
 **Genomes** may carry an organism name (NCBI assembly summaries, GTDB `ncbi_organism_name`).  `genome()`
-still returns the Taxon; `genomes(accessions)` is the batched form returning `Genome(taxon, organism)`;
-the store has a separate `organisms(keys)` primitive, so translation never pays for names.
+returns `Genome(accession, taxon, organism)` (`None` when unknown or ambiguous); `genomes(accessions)` is
+the batched form.  The organism travels in the `genomes` primitive with the node: one query, one request.
 
 **GTDB `representatives=True`** is a load option: the taxonomy keeps all its nodes but only the species-
 representative genomes (`gtdb_representative` of the metadata files).  multitax's `convert` uses exactly
@@ -217,7 +231,7 @@ nodes of the clade's rank; `details=True` gives that set with weights.
 **Metadata** (`Rows.meta`, `Taxonomy.meta`, the `meta` column of the `taxonomy` table, `GET
 /{taxonomy}/meta`): NCBI's division and genetic code tables, with ids as strings (JSON); a node's attrs
 hold the ids, so a genetic code is `tax.meta["genetic_codes"][str(t.attrs["genetic_code"])]`.  No NCBI
-specific property on `Taxon`: it stays generic.  SQLite layout version 3 (genome organism, meta).
+specific property on `Taxon`: it stays generic.  SQLite layout version 4 (genome accessions, `base`).
 
 **Not done:** multitax's `latest` column of `write`: for a node of the taxonomy it is the node itself
 (merged ids are aliases, which `many` resolves), so the column would only repeat `id`.
@@ -235,7 +249,7 @@ name is fine for a file with one).  Every table is keyed by the taxonomy's row i
 | `node` | taxonomy, id, parent, rank, name, attrs (an `attrs.id`) |
 | `name` | taxonomy, node, name, class, lowercase name: **every** name, the node's own first (class `name`) |
 | `alias` | taxonomy, old id, new id (NULL: deleted) |
-| `genome` | taxonomy, key (the accession's number), node, organism (optional) |
+| `genome` | taxonomy, accession (upper case, no `RS_`/`GB_`), base (without version), node, organism (optional) |
 
 Deviations from the first sketch: attributes are interned in `attrs` (NCBI's attribute JSON
 would have been 400 MB of 1.1 GB; now it is a few thousand rows), and `name` holds the primary names
@@ -255,29 +269,34 @@ NCBI in about 35 s).
 ## Server
 
 `omnitax serve FILE` serves every taxonomy in the file.  A `Catalog` (the file, stores opened on
-demand and found again when taxonomies are added or replaced) lives in `app.state.catalog`, so
-`taxonomy_routes()` can be mounted anywhere.  Endpoints mirror the store protocol and are batched:
-`GET /taxonomies` (with the batch limit, so `RemoteStore` splits to it), `POST /{taxonomy}/nodes`,
-`/ancestors`, `/children`, `/names`, `/search`, `/genomes`, `/organisms`, `/genomes_under` (capped at 500 000
+demand and found again when taxonomies are added or replaced) is closed over by `taxonomy_routes(catalog)`,
+which can be mounted anywhere without shared names.  Endpoints mirror the store protocol and are batched:
+`GET /taxonomies` (with the batch limit, so `RemoteStore` splits to it, and the integer `api_version`, which
+`RemoteStore` compares for equality with its own `store.API_VERSION`: a different server is refused),
+`POST /{taxonomy}/nodes`,
+`/ancestors`, `/children`, `/names`, `/search`, `/genomes`, `/genomes_under` (capped at 500 000
 keys; a client that gets `truncated` refuses and says to translate locally) and
 `GET /{taxonomy}/meta`, `GET /{taxonomy}/rank/{rank}` and `GET /{taxonomy}/rows/{nodes,names,aliases,genomes}` as NDJSON (four independent streams, because
 `Rows` has four independent iterables; `--no-export` refuses them).  Algorithms run in the client.
 
 `ancestors` answers `{lineages: {id: [ids]}, nodes: {id: record}}`: every node once, since lineages
-share most of theirs.  `ancestors(ids, attrs=True)` takes an internal flag: algorithms that only need
-ids (consensus, subset, the lineage columns of `write`) pass `attrs=False` and a remote store leaves
-the attributes out of the wire (1000 random NCBI taxids: 1.0 MB with, about 0.18 MB without);
-`Taxon.lineage` and `closest` keep them.  Local stores ignore the flag.
+share most of theirs.  `ancestors(ids, attrs=True)` takes a hint: algorithms that only need
+ids (consensus, subset, the lineage columns of `write`) pass `attrs=False` and a store *may* leave
+the attributes out; the remote one does, on the wire (1000 random NCBI taxids: 1.0 MB with, about
+0.18 MB without), local ones ignore it.  `Taxon.lineage` and `closest` keep them.  (An attrs-reference
+wire format would need no flag, but costs a table in every answer and code on both sides; the optional
+hint is leaner.)
 
-Rate limit, trusted proxies, privileged tokens, Unix socket mode and clean-up are the first
-omnitax's, unchanged; the limit now covers every endpoint except `/` and `/health`.
+The server has no authentication and no rate limit: those belong to the host app or a reverse proxy
+(see [`serve`](../commands/serve.md#running-it-publicly)).  `omnitax.server` holds the endpoints,
+`omnitax._serve` the sockets (mode `0660`, a live socket is never taken, SIGTERM removes ours).
 
 ## Command line
 
 * `omnitax build -o FILE ncbi gtdb:232 silva ...` adds taxonomies to a file (replacing the same
   `kind:version`); modifiers `+assemblies` and `+gtdb:232` add genomes to `ncbi`; `--file KIND=PATH`
-  uses local files; `custom:NAME` loads a table.  Files are parsed as streams straight into the file.
-* `omnitax list`, `lookup`, `lineage`, `search`, `translate`: queries against a file, a server or
+  uses local files; `custom:NAME` loads a table.  The spec grammar is `loaders.parse_spec`.  Files are parsed as streams straight into the file.
+* `omnitax list`, `lookup`, `lineage`, `search`, `genome`, `translate`: queries against a file, a server or
   the environment default (`-t kind:version` picks the taxonomy), TSV with a header.
 * `omnitax serve FILE`.
 

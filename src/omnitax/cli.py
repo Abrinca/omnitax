@@ -4,29 +4,21 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
 import os
 import sqlite3
 import sys
-import warnings
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
-from itertools import chain
-from pathlib import Path
+from collections.abc import Sequence
 
 from . import STANDARD_RANKS, Taxon, Taxonomy, __version__, api
-from .client import ClientError, TokenWarning
-from .limits import load_token_digests, parse_rate_limit
+from .client import ClientError
+from .core import WEIGHTS
 from .paths import check_socket_path, default_socket_path, parse_tcp
+from .store import MATCHES
 
 PROG = "omnitax"
-
-
-def _rate_limit(text: str) -> tuple[int, float]:
-    try:
-        return parse_rate_limit(text)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError(str(error)) from error
 
 
 def _address_options(parser: argparse.ArgumentParser) -> None:
@@ -37,7 +29,6 @@ def _address_options(parser: argparse.ArgumentParser) -> None:
     one.add_argument("--tcp", metavar="HOST:PORT", help="address of a server")
     one.add_argument("--url", metavar="URL", help="base URL of a server, http:// or https://, with an optional path prefix")
     where.add_argument("-t", "--taxonomy", metavar="NAME", help="kind or kind:version, e.g. ncbi or gtdb:232 [default: $OMNITAX_TAXONOMY, or the only one]")
-    where.add_argument("--token-file", metavar="PATH", help="file with a privileged bearer token [default: $OMNITAX_TOKEN, the token itself]")
     where.add_argument("--timeout", type=float, metavar="SECONDS", help="read timeout [default: none]")
     where.add_argument("--retries", type=int, default=0, metavar="N", help="retry up to N times on 429 or 503, after Retry-After (at most 30 s) [0]")
 
@@ -66,27 +57,26 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("queries", nargs="+", metavar={"lookup": "ID_OR_NAME", "genome": "ACCESSION"}.get(name, "ID"))
         if name == "search":
             command.add_argument("text", metavar="TEXT")
-            command.add_argument("--match", choices=["exact", "prefix", "substring", "fuzzy"], default="prefix", help="exact: the whole name; prefix: names that start with TEXT; substring: that contain it; fuzzy: that resemble it [prefix]")
+            command.add_argument("--match", choices=MATCHES, default="prefix", help="exact: the whole name; prefix: names that start with TEXT; substring: that contain it; fuzzy: that resemble it [prefix]")
             command.add_argument("--rank", metavar="RANK")
             command.add_argument("--limit", type=int, default=10, metavar="N")
         if name == "lineage":
             command.add_argument("--standard", action="store_true", help="one line per standard rank (domain ... species) instead")
         if name == "translate":
             command.add_argument("--to", required=True, metavar="NAME", help="the taxonomy to translate into, in the same file or server")
-            command.add_argument("--weight", choices=["leaf", "genome"], default="leaf", help="leaf: every leaf of the source votes once, splitting its vote among its genomes; genome: every genome votes [leaf]")
+            command.add_argument("--weight", choices=WEIGHTS, default="leaf", help="leaf: every leaf of the source votes once, splitting its vote among its genomes; genome: every genome votes [leaf]")
             command.add_argument("--details", action="store_true", help="add the weight behind the answer (support) and the weight that voted (total)")
             command.add_argument("--cap", action="store_true", help="never answer finer than the source node (compared on standard ranks)")
             command.add_argument("--threshold", type=float, default=None, help="the deepest node holding more than this share of the genomes [0.9]")
             command.add_argument("--top", type=float, metavar="SHARE", help="instead: the LCA of the most common nodes covering this share")
+        if name in ("translate", "genome"):
+            command.add_argument("--gca-gcf", action="store_true", help="GCA_ and GCF_ accessions of one number are one genome [two]")
         _address_options(command)
 
     serve = sub.add_parser("serve", help="serve a taxonomy file over HTTP (needs the 'server' extra)", description="Serve every taxonomy of FILE on a Unix socket (the default, or --socket), on --tcp HOST:PORT, or on both.")
     serve.add_argument("file", nargs="?", metavar="FILE", help="[default: $OMNITAX_DB]")
     serve.add_argument("--socket", metavar="PATH", help="[default, without --tcp: $XDG_RUNTIME_DIR/omnitax.sock]")
     serve.add_argument("--tcp", metavar="HOST:PORT", help="also (or only) listen on TCP")
-    serve.add_argument("--rate-limit", type=_rate_limit, metavar="N/min", help="per-client limit of the taxonomy endpoints, e.g. 120/min [off]")
-    serve.add_argument("--privileged-token-file", metavar="PATH", help="bearer tokens (one per line) whose holders skip --rate-limit; keep it 0600")
-    serve.add_argument("--trusted-proxy", action="append", metavar="IP", help="a reverse proxy whose X-Forwarded-For is believed for --rate-limit; repeatable")
     serve.add_argument("--no-export", action="store_true", help="refuse to stream whole taxonomies (the rows endpoints)")
     serve.add_argument("--log-level", default="info", choices=["critical", "error", "warning", "info", "debug"])
     return parser
@@ -117,48 +107,22 @@ def cmd_build(args: argparse.Namespace) -> int:
     log = None if args.quiet else _say
     progress = None if args.quiet else ProgressPrinter(sys.stderr)
     for spec in args.specs:
-        head, *modifiers = spec.split("+")
-        kind, _, version = head.partition(":")
-        options: dict = {}
+        kind, version, options = loaders.parse_spec(spec)
         if kind == "custom":
-            options = {"columns": args.columns.split(","), "sep": args.sep, "header": args.header}
-        pairs: list[Iterable[tuple]] = []
-        for modifier in modifiers:
-            if kind == "gtdb" and modifier == "representatives":
-                options["representatives"] = True
-            elif kind == "ncbi" and modifier == "assemblies":
-                pairs.append(loaders.ncbi_assemblies(args.cache_dir))
-            elif kind == "ncbi" and modifier.startswith("gtdb:"):
-                pairs.append(loaders.gtdb_links(modifier[5:], files["gtdb-links"], args.cache_dir, progress))
-            else:
-                raise ValueError(f"unknown modifier +{modifier} of {kind}")
-        if pairs:
-            options["assemblies"] = chain(*pairs)
+            options |= {"columns": args.columns.split(","), "sep": args.sep, "header": args.header}
         if log:
-            log(f"{spec}")
-        with loaders.source(kind, version or None, files[kind] or None, urls=urls[kind] or None, cache_dir=args.cache_dir, progress=progress, **options) as (rows, version, sources):
+            log(spec)
+        with loaders.source(kind, version, files[kind] or None, urls=urls[kind] or None, cache_dir=args.cache_dir, progress=progress, link_files=files["gtdb-links"], **options) as (rows, version, sources):
             entry = write_taxonomy(args.output, rows, kind, version, sources, fuzzy=not args.no_fuzzy, log=log)
         if log:
-            log(f"wrote {entry['kind']}:{entry['version']} to {args.output}: {entry['nodes']:,} nodes, {entry['names']:,} names, {entry['genomes']:,} genomes")
+            log(f"wrote {entry['label']} to {args.output}: {entry['nodes']:,} nodes, {entry['names']:,} names, {entry['genomes']:,} genomes")
     return 0
-
-
-def _token(args: argparse.Namespace) -> str | None:
-    if args.token_file is None:
-        return None
-    try:
-        lines = [ln.strip() for ln in Path(args.token_file).read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.startswith("#")]
-    except (OSError, UnicodeDecodeError) as error:
-        raise ValueError(f"cannot read token file {args.token_file}: {error}") from error
-    if not lines:
-        raise ValueError(f"token file {args.token_file} is empty")
-    return lines[0]
 
 
 def _connect(args: argparse.Namespace, taxonomy: str | None = None) -> Taxonomy:
     return api.connect(
         url=args.url or args.tcp, socket=args.socket, db=args.db,
-        taxonomy=taxonomy or args.taxonomy, token=_token(args), timeout=args.timeout, retries=args.retries,
+        taxonomy=taxonomy or args.taxonomy, timeout=args.timeout, retries=args.retries,
     )
 
 
@@ -167,7 +131,7 @@ def cmd_list(args: argparse.Namespace) -> int:
     if kind == "db":
         entries = api.taxonomies(where)
     else:
-        client = api.client_for(kind, where, token=_token(args), timeout=args.timeout, retries=args.retries)
+        client = api.client_for(kind, where, timeout=args.timeout, retries=args.retries)
         with client:
             entries = client.get("taxonomies")["taxonomies"]
     _row("taxonomy", "nodes", "names", "aliases", "genomes", "fuzzy", "built")
@@ -219,16 +183,20 @@ def cmd_search(args: argparse.Namespace) -> int:
 
 
 def cmd_genome(args: argparse.Namespace) -> int:
+    from .core import Genome
+
     with _connect(args) as tax:
-        found = tax.genomes(args.queries)
-        _row("accession", "id", "name", "rank", "organism")
-        for accession in args.queries:
-            if accession in found:
-                taxon, organism = found[accession]
-                _row(accession, taxon.id, taxon.name, taxon.rank, organism)
-            else:
-                _say(f"not found: {accession}")
-    return 0 if len(found) == len(args.queries) else 1
+        found = tax.genomes(args.queries, args.gca_gcf)
+        _row("accession", "found", "id", "name", "rank", "organism")
+        for query in args.queries:
+            match found.get(query):
+                case Genome(accession, taxon, organism):
+                    _row(query, accession, taxon.id, taxon.name, taxon.rank, organism)
+                case [*stored]:
+                    _say(f"ambiguous: {query} is {', '.join(stored)}")
+                case _:
+                    _say(f"not found: {query}")
+    return 0 if all(isinstance(found.get(q), Genome) for q in args.queries) else 1
 
 
 def cmd_translate(args: argparse.Namespace) -> int:
@@ -236,7 +204,7 @@ def cmd_translate(args: argparse.Namespace) -> int:
     with _connect(args) as tax, _connect(args, args.to) as other:
         _row("id", "name", "to_id", "to_name", "to_rank", *(("support", "total") if args.details else ()))
         for query in args.queries:
-            result = tax.translate(query, other, weight=args.weight, cap=args.cap, threshold=args.threshold, top=args.top, details=args.details)
+            result = tax.translate(query, other, weight=args.weight, cap=args.cap, gca_gcf=args.gca_gcf, threshold=args.threshold, top=args.top, details=args.details)
             target = result.taxon if args.details else result
             extra = (f"{result.support:.4g}", f"{result.total:.4g}") if args.details else ()
             _row(query, tax[query].name, *((target.id, target.name, target.rank) if target else (None, None, None)), *extra)
@@ -245,7 +213,8 @@ def cmd_translate(args: argparse.Namespace) -> int:
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
-    from .server import Catalog, create_app, serve  # the server extra is only needed here
+    from ._serve import serve  # the server extra is only needed here
+    from .server import Catalog, create_app
 
     path = args.file or os.environ.get("OMNITAX_DB")
     if not path:
@@ -260,33 +229,15 @@ def cmd_serve(args: argparse.Namespace) -> int:
     tcp = parse_tcp(args.tcp) if args.tcp is not None else None
     socket_path = check_socket_path(args.socket or default_socket_path()) if args.socket is not None or tcp is None else None
     catalog = Catalog(path, export=not args.no_export)
-    app = create_app(
-        catalog,
-        rate_limit=args.rate_limit,
-        trusted_proxies=tuple(args.trusted_proxy or ()),
-        privileged_tokens=load_token_digests(args.privileged_token_file) if args.privileged_token_file else (),
-    )
+    app = create_app(catalog)
     where = ", ".join(p for p in (f"socket {socket_path}" if socket_path else "", f"tcp {args.tcp}" if tcp else "") if p)
     logger.info("serving %s on %s", ", ".join(e["label"] for e in catalog.list()), where)
-    try:
+    with contextlib.suppress(KeyboardInterrupt):
         serve(app, socket_path=socket_path, tcp=tcp, log_level=args.log_level)
-    except KeyboardInterrupt:
-        pass
     return 0
 
 
-def _show_warning(message, category, filename, lineno, file=None, line=None) -> None:
-    if issubclass(category, TokenWarning):
-        print(f"{PROG}: warning: {message}", file=file or sys.stderr)
-    else:
-        _original_showwarning(message, category, filename, lineno, file, line)
-
-
-_original_showwarning = warnings.showwarning
-
-
 def main(argv: Sequence[str] | None = None) -> int:
-    warnings.showwarning = _show_warning
     args = build_parser().parse_args(argv)
     commands = {"build": cmd_build, "list": cmd_list, "lookup": cmd_lookup, "lineage": cmd_lineage, "search": cmd_search, "translate": cmd_translate, "genome": cmd_genome, "serve": cmd_serve}
     try:

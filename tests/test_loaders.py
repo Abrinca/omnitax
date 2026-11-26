@@ -30,10 +30,34 @@ def test_ncbi_directory_and_tarball(tmp_path: Path) -> None:
         assert tax["9606"].attrs["division"] == 5
 
 
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [
+        ("ncbi", ("ncbi", None, {})),
+        ("gtdb:232+representatives", ("gtdb", "232", {"representatives": True})),
+        ("ncbi:current+assemblies+gtdb:232", ("ncbi", "current", {"assemblies": True, "gtdb_links": "232"})),
+        ("custom:mine", ("custom", "mine", {})),
+    ],
+)
+def test_parse_spec(spec, expected) -> None:
+    assert omnitax.loaders.parse_spec(spec) == expected
+    for bad in ("ncbi+nope", "gtdb:232+assemblies", "ncbi+representatives"):
+        with pytest.raises(ValueError, match="unknown modifier"):
+            omnitax.loaders.parse_spec(bad)
+
+
+def test_overlapping_genome_sources_keep_the_first_of_each_accession() -> None:
+    links = [DATA / "gtdb" / f"{k}_metadata_r232.tsv" for k in ("bac120", "ar53")]
+    with omnitax.loaders.source("ncbi", files=[DATA / "ncbi"], assemblies=[("GCF_000005845.2", "562")], gtdb_links="232", link_files=links) as (rows, _, _):
+        tax = omnitax.Taxonomy.from_rows(rows)
+    assert tax.genome("GCF_000005845.2").taxon.id == "562"  # the assembly listing came first, the GTDB link (83333) is a repeat
+    assert tax.genome("GCF_000000002.1").taxon.id == "564"  # the links add the rest
+
+
 def test_ncbi_assembly_pairs() -> None:
     tax = omnitax.load("ncbi", files=[DATA / "ncbi"], assemblies=[("GCF_000005845.2", "83333"), ("GCA_1.1", "12")])
-    assert tax.genome("GCF_000005845.2").id == "83333"
-    assert tax.genome("GCA_1").id == "562"  # taxid 12 was merged into 562
+    assert tax.genome("GCF_000005845.2").taxon.id == "83333"
+    assert tax.genome("GCA_1").taxon.id == "562"  # taxid 12 was merged into 562
 
 
 def test_gtdb_taxonomy_and_genomes() -> None:
@@ -43,9 +67,10 @@ def test_gtdb_taxonomy_and_genomes() -> None:
     assert [t.id for t in coli.lineage()][:3] == ["root", "d__Bacteria", "p__Pseudomonadota"]
     assert tax["d__Archaea"].parent.id == "root"
     assert "s__" not in tax  # empty ranks are skipped
-    assert tax.genome("GCF_000005845.2") == coli
-    assert tax.genome("GCA_000005845.9") == coli  # database prefix and version do not matter
-    assert tax.genome("GCA_000000003.1").id == "g__Escherichia"  # no species: the deepest rank
+    assert tax.genome("GCF_000005845.2").taxon == coli
+    assert tax.genome("RS_gcf_000005845.9").taxon == coli  # database prefix, case and (as there is just one) version do not matter
+    assert tax.genome("GCA_000005845.2") is None and tax.genome("GCA_000005845.2", gca_gcf=True).taxon == coli
+    assert tax.genome("GCA_000000003.1").taxon.id == "g__Escherichia"  # no species: the deepest rank
 
 
 def test_gtdb_links_and_translation() -> None:
@@ -135,14 +160,14 @@ def test_gtdb_representatives_keep_only_the_representative_genomes() -> None:
     every = omnitax.load("gtdb", "232", files=files[:2])
     reps = omnitax.load("gtdb", "232", files=files, representatives=True)
     assert every.stats()["genomes"] == 5 and reps.stats()["genomes"] == 3  # r = t in the metadata: three genomes
-    assert reps.genome("GCF_000005845.2").id == "s__Escherichia coli" and reps.genome("GCA_000000001.1") is None
+    assert reps.genome("GCF_000005845.2").taxon.id == "s__Escherichia coli" and reps.genome("GCA_000000001.1") is None
     assert reps.stats()["nodes"] == every.stats()["nodes"]  # the tree is the same
 
 
 def test_ncbi_assemblies_carry_the_organism(tmp_path: Path) -> None:
     columns = ["GCF_000005845.2", "PRJ", "SAMN", "na", "reference genome", "511145", "562", "Escherichia coli str. K-12 substr. MG1655"] + ["x"] * 3
     (tmp_path / "assembly_summary_refseq.txt").write_text("## header\n#assembly_accession\t...\n" + "\t".join(columns) + "\n")
-    (tmp_path / "assembly_summary_genbank.txt").write_text("\t".join(["GCA_000000001.1", "", "", "", "", "562", "562", "Escherichia coli"] + ["x"]) + "\n")
+    (tmp_path / "assembly_summary_genbank.txt").write_text("\t".join(["GCA_000000001.1", "", "", "", "", "562", "562", "Escherichia coli", "x"]) + "\n")
     rows = list(omnitax.loaders.ncbi_assemblies(cache_dir=tmp_path))
     assert rows[0] == ("GCF_000005845.2", "511145", "Escherichia coli str. K-12 substr. MG1655") and rows[1].organism == "Escherichia coli"
 
@@ -220,11 +245,11 @@ def test_silva_names_with_parentheses_and_hyphens() -> None:
 def test_gtdb_real_files_with_prefixes_suffixes_and_repeated_names() -> None:
     tax = omnitax.load("gtdb", "r", files=[MT / f for f in GTDB_FILES])
     assert tax.stats()["genomes"] == 16 and {t.name for t in tax.of_rank("domain")} == {"Archaea", "Bacteria"}
-    assert tax.genome("GB_GCA_000341715.1") == tax.genome("RS_GCF_000979595.1") == tax["s__Methanosarcina mazei"]  # one species, two database prefixes
+    assert tax.genome("GB_GCA_000341715.1").taxon == tax.genome("RS_GCF_000979595.1").taxon == tax["s__Methanosarcina mazei"]  # one species, two database prefixes
     assert tax["p__Firmicutes_A"].name == "Firmicutes_A" and tax["p__Firmicutes"].name == "Firmicutes"
     repeated = [tax[f"{p}__AABM5-125-24"] for p in "pcof"] + [tax["g__AABM5-125-24"]]  # one name at every rank, one node each
     assert [t.rank for t in repeated] == ["phylum", "class", "order", "family", "genus"] and names(repeated[-1].lineage())[-3:] == ["AABM5-125-24"] * 3
-    assert tax.genome("GB_GCA_002127415.1").rank == "species" and tax.genome("RS_GCF_000478985.1").parent.name == "Peptoniphilus_B"
+    assert tax.genome("GB_GCA_002127415.1").taxon.rank == "species" and tax.genome("RS_GCF_000478985.1").taxon.parent.name == "Peptoniphilus_B"
 
 
 def test_custom_files_that_continue_each_other() -> None:

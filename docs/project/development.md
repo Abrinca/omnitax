@@ -28,10 +28,11 @@ taxonomy and metadata, SILVA, Greengenes, Open Tree, a custom table). Nothing is
 | File | Covers |
 |---|---|
 | `test_core.py` | `Taxonomy` and `Taxon`: lineage, ranks, consensus, translation, copies, export, search. **Every test runs on the memory store, the SQLite store and the remote store** (`conftest.backend`), which must answer identically |
+| `test_stores.py` | the conformance test: one adversarial `Rows` (alias chains and cycles, `parent == id`, names and genomes of unknown nodes, versioned accessions, repeats) into `MemoryStore`, `SqliteStore` and `RemoteStore`; every primitive must answer alike |
 | `test_loaders.py` | every file format |
 | `test_sqlite.py` | several taxonomies in one file, replacing, failed writes, other layouts, threads |
-| `test_server.py` | the endpoints and the standalone app in process: errors, limits, rate limit, tokens, mounting; `RemoteStore` batching |
-| `test_client.py` | the transport: base URLs, address precedence, path prefixes, retries, tokens |
+| `test_server.py` | the endpoints and the standalone app in process: errors, mounting, the API version; `RemoteStore` batching |
+| `test_client.py` | the transport: base URLs, path prefixes, retries, connection errors |
 | `test_address_cases.py` | address resolution from a table of cases |
 | `test_cli.py` | every command in process; `serve` as a real subprocess on a Unix socket and TCP |
 | `test_download.py` | the resumable download, against a local HTTP server |
@@ -43,13 +44,13 @@ taxonomy and metadata, SILVA, Greengenes, Open Tree, a custom table). Nothing is
 | Module | Holds |
 |---|---|
 | `core.py` | `Taxonomy`, `Taxon`: every algorithm, against the store protocol |
-| `store.py` | `Rec`, `Rows`, the `Store` protocol, genome keys, taxonomy picking |
-| `memory.py`, `sqlite.py`, `remote.py` | the three stores |
+| `store.py` | `Rec`, `Rows`, the `Store` protocol, the wire codec, genome keys and the genome matching rule |
+| `memory.py`, `sqlite.py`, `remote.py` | the three stores (`sqlite.py` also lists and picks taxonomies of a file) |
 | `dbwrite.py` | the SQLite schema and `write_taxonomy` |
 | `loaders.py` | file formats, default versions and URLs, `load` |
 | `api.py` | `open`, `connect`, `taxonomies`, address resolution |
 | `client.py` | the `httpx` transport |
-| `server.py` | the endpoints, `taxonomy_routes()`, `create_app()`, middleware, `serve()` |
-| `limits.py`, `paths.py` | rate limiter, tokens; socket and `HOST:PORT` helpers |
+| `server.py` | the endpoints, `taxonomy_routes(catalog)`, `create_app()` |
+| `_serve.py`, `paths.py` | the sockets and the uvicorn process; socket and `HOST:PORT` helpers |
 | `_download.py` | the resumable download |
 | `cli.py` | the `omnitax` command |

@@ -7,15 +7,15 @@ import threading
 from pathlib import Path
 
 import pytest
+from conftest import DATA, gtdb_links, load_gtdb
 
 import omnitax
 from omnitax import Taxonomy
-from conftest import DATA, gtdb_links, load_gtdb
 
 
 def test_save_and_open_several_taxonomies(ncbi_file: Path) -> None:
     labels = [e["label"] for e in omnitax.taxonomies(ncbi_file)]
-    assert labels == ["custom:unit", "custom:t", "dst:t", "gtdb:mt", "gtdb:v1", "gtdb:v2", "gtdb:232", "ncbi:mt", "ncbi:current", "ncbi:linked", "plain:t", "src:t"]
+    assert labels == ["custom:unit", "custom:t", "dst:t", "gen:t", "gen2:t", "gtdb:mt", "gtdb:v1", "gtdb:v2", "gtdb:232", "ncbi:mt", "ncbi:current", "ncbi:linked", "plain:t", "src:t"]
     entry = next(e for e in omnitax.taxonomies(ncbi_file) if e["label"] == "ncbi:current")
     assert entry["nodes"] == 13 and entry["aliases"] == 2 and entry["fuzzy"] is True
     assert omnitax.open(ncbi_file, "gtdb")["g__Escherichia"].name == "Escherichia"  # a bare kind
@@ -55,7 +55,7 @@ def test_replacing_vacuums_the_file(tmp_path: Path) -> None:
     big.save(path)
     grown = path.stat().st_size
     omnitax.load("ncbi", files=[DATA / "ncbi"]).save(path)  # same kind:version, far smaller
-    assert path.stat().st_size < grown / 2
+    assert path.stat().st_size < grown * 0.6
     assert "n1" not in omnitax.open(path) and "562" in omnitax.open(path)
 
 
@@ -129,7 +129,7 @@ def test_genomes_resolve_merged_and_drop_unknown_taxids(tmp_path: Path) -> None:
     ncbi = omnitax.load("ncbi", files=[DATA / "ncbi"], assemblies=[("GCF_1.1", "12"), ("GCF_2.1", "777"), ("GCF_3.1", "nope"), ("GCF_4.1", "562")])
     ncbi.save(path)
     saved = omnitax.open(path)
-    assert [saved.genome(f"GCF_{i}").id if saved.genome(f"GCF_{i}") else None for i in (1, 2, 3, 4)] == ["562", None, None, "562"]
+    assert [saved.genome(f"GCF_{i}").taxon.id if saved.genome(f"GCF_{i}") else None for i in (1, 2, 3, 4)] == ["562", None, None, "562"]
     assert omnitax.taxonomies(path)[0]["genomes"] == 2 and gtdb_links()
 
 

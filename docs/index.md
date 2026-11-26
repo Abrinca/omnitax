@@ -24,7 +24,7 @@ tax.translate("562", omnitax.open("taxonomies.sqlite", "gtdb:232"))   # NCBI -> 
 - **Light.** Importing `omnitax` needs only the standard library; `httpx` is loaded when something is
   downloaded or a server is used, `starlette` only by the server module.
 - **A small server.** `omnitax serve` answers [batched requests](reference/http-api.md) on a Unix
-  socket or TCP, with an optional rate limit; its routes can be mounted into your own Starlette app.
+  socket or TCP; its routes can be mounted into your own Starlette app, or put behind a reverse proxy that does authentication and rate limiting.
 
 Start with [Install](install.md) and the [Quick start](quickstart.md); the [design](project/design.md)
 explains the layers.

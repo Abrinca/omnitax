@@ -49,9 +49,3 @@ def parse_tcp(text: str) -> tuple[str, int]:
     if not host:
         host = "127.0.0.1"
     return host, port
-
-
-def format_tcp(host: str, port: int) -> str:
-    if ":" in host:
-        return f"[{host}]:{port}"
-    return f"{host}:{port}"

@@ -1,7 +1,7 @@
 # Database
 
 `omnitax build` and `Taxonomy.save` write one SQLite file that holds any number of taxonomies, each
-addressed as `kind:version`. The layout is versioned (`PRAGMA user_version` is `3`); a file of
+addressed as `kind:version`. The layout is versioned (`PRAGMA user_version` is `4`); a file of
 another layout, or any other SQLite file, is refused with a message. Files are opened read-only
 (`mode=ro`, `query_only`), one connection per thread, and a file replaced by renaming another over it
 is reopened on the next call.
@@ -28,12 +28,15 @@ CREATE TABLE name (id INTEGER PRIMARY KEY, taxonomy INTEGER, node TEXT,
     name TEXT, class TEXT, lc TEXT);                                -- lc: lower case, for exact and prefix search
 CREATE TABLE alias (taxonomy INTEGER, old TEXT, new TEXT,           -- new is NULL for a deleted id
     PRIMARY KEY (taxonomy, old)) WITHOUT ROWID;
-CREATE TABLE genome (taxonomy INTEGER, key TEXT, node TEXT, organism TEXT,   -- key: the accession's number
-    PRIMARY KEY (taxonomy, key)) WITHOUT ROWID;
+CREATE TABLE genome (taxonomy INTEGER, accession TEXT,              -- upper case, without RS_/GB_, with the version
+    base TEXT,                                                      -- the accession without its version
+    node TEXT, organism TEXT,
+    PRIMARY KEY (taxonomy, accession)) WITHOUT ROWID;
 CREATE INDEX node_by_parent ON node (taxonomy, parent);
 CREATE INDEX name_by_lc ON name (taxonomy, lc);
 CREATE INDEX name_by_node ON name (taxonomy, node);
 CREATE INDEX genome_by_node ON genome (taxonomy, node);
+CREATE INDEX genome_by_base ON genome (taxonomy, base);
 ```
 
 - `name` holds **every** name of a node, its own first (class `name`), then synonyms, common
@@ -41,9 +44,13 @@ CREATE INDEX genome_by_node ON genome (taxonomy, node);
   `attrs` once per distinct set: NCBI has thousands of sets for three million nodes, and a reader
   loads them in one query.
 - `alias` maps merged ids to their replacement and deleted ids to `NULL`. Genomes whose node was
-  merged are moved on saving; genomes of unknown or deleted nodes are dropped.
-- A genome key is the digits of `GCF_000005845.2` / `GCA_000005845.1` (`RS_`, `GB_` prefixes, the
-  version and the database are ignored), so one genome has one key across taxonomies.
+  merged are moved on saving (through a chain of merges, at most 100 steps); genomes of unknown or
+  deleted nodes are dropped.
+- A genome is stored under its full accession (`GCF_000005845.2`; GTDB's `RS_`/`GB_` prefix is removed, the
+  case is upper), so the versions of an assembly and its `GCA_` and `GCF_` accessions are different genomes.
+  Writing the same accession twice is an error (the write fails, the file stays as it was). `base` is the
+  accession without its version, for looking up all versions of a number; how a query picks among them is
+  one rule in `omnitax.store.match_genome`, not part of the file.
 
 ## Fuzzy-search index
 

@@ -1,7 +1,7 @@
 """Address resolution of ``omnitax lookup``: a table of cases.
 
 ``tests/data/address_cases.json`` is the source of truth for the precedence
-documented in ``docs/commands/lookup.md``.
+documented in ``docs/commands/query.md``.
 """
 
 from __future__ import annotations
@@ -13,13 +13,11 @@ from pathlib import Path
 import pytest
 
 from omnitax import api
-from omnitax import client as client_module
 
 CASES_FILE = Path(__file__).parent / "data" / "address_cases.json"
 _TABLE = json.loads(CASES_FILE.read_text())
 CASES = _TABLE["cases"]
-TOKEN_CASES = _TABLE["token_cases"]
-ENV_NAMES = ("OMNITAX_DB", "OMNITAX_URL", "OMNITAX_SOCKET", "OMNITAX_TOKEN", "XDG_RUNTIME_DIR")
+ENV_NAMES = ("OMNITAX_DB", "OMNITAX_URL", "OMNITAX_SOCKET", "XDG_RUNTIME_DIR")
 
 
 def _client(case: dict):
@@ -47,11 +45,11 @@ def test_address_precedence(case: dict, monkeypatch: pytest.MonkeyPatch) -> None
     client = _client(case)
     try:
         if expected["kind"] == "url":
-            assert client.base_url == expected["value"]
-            assert client.socket_path is None
+            assert client.url == expected["value"]
+            assert client.socket is None
         else:
-            assert client.socket_path == Path(expected["value"])
-            assert client.base_url is None
+            assert client.socket == Path(expected["value"])
+            assert client.url is None
     finally:
         client.close()
 
@@ -65,12 +63,3 @@ def test_db_comes_first_in_the_environment_and_explicit_arguments_exclude_each_o
         api.resolve_address(url="http://x.example", db="/t.sqlite")
     monkeypatch.setenv("OMNITAX_DB", "")
     assert api.resolve_address() == ("url", "http://env.example.org")
-
-
-@pytest.mark.parametrize("case", TOKEN_CASES, ids=[case["name"] for case in TOKEN_CASES])
-def test_token_policy(case: dict) -> None:
-    if not case["allowed"]:
-        with pytest.raises(ValueError, match="refusing to send a token"):
-            client_module.connect(url=case["url"], token="secret")
-        return
-    client_module.connect(url=case["url"], token="secret").close()

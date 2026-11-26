@@ -1,20 +1,20 @@
-"""The endpoints, the standalone app, the limits, and RemoteStore against them."""
+"""The endpoints, the standalone app, and RemoteStore against them."""
 
 from __future__ import annotations
 
 import json
 
 import pytest
+from conftest import client_for_app
 from starlette.applications import Starlette
 from starlette.routing import Mount
 from starlette.testclient import TestClient
 
 import omnitax
-from conftest import client_for_app
 from omnitax import api, server
-from omnitax.limits import load_token_digests, parse_rate_limit
 from omnitax.remote import RemoteStore
 from omnitax.server import Catalog, create_app, taxonomy_routes
+from omnitax.store import API_VERSION
 
 
 @pytest.fixture(scope="module")
@@ -26,33 +26,44 @@ def client(ncbi_file):
 class TestEndpoints:
     def test_root_health_and_taxonomies(self, client) -> None:
         assert client.get("/").json()["service"] == "omnitax" and client.get("/health").json()["status"] == "ok"
+        assert client.get("/").json()["api_version"] == API_VERSION
         answer = client.get("/taxonomies").json()
-        assert answer["max_batch"] == 1000
-        assert [e["label"] for e in answer["taxonomies"]] == ["custom:unit", "custom:t", "dst:t", "gtdb:mt", "gtdb:v1", "gtdb:v2", "gtdb:232", "ncbi:mt", "ncbi:current", "ncbi:linked", "plain:t", "src:t"]
+        assert answer["max_batch"] == 1000 and answer["api_version"] == API_VERSION
+        assert [e["label"] for e in answer["taxonomies"]] == ["custom:unit", "custom:t", "dst:t", "gen:t", "gen2:t", "gtdb:mt", "gtdb:v1", "gtdb:v2", "gtdb:232", "ncbi:mt", "ncbi:current", "ncbi:linked", "plain:t", "src:t"]
 
-    def test_calls(self, client) -> None:
-        post = lambda path, body: client.post(f"/ncbi:current/{path}", json=body).json()  # noqa: E731
-        nodes = post("nodes", {"ids": ["562", "12", "nope"]})["nodes"]
+    @staticmethod
+    def _post(client, path, body, taxonomy="ncbi:current"):
+        return client.post(f"/{taxonomy}/{path}", json=body).json()
+
+    def test_nodes_follow_aliases(self, client) -> None:
+        nodes = self._post(client, "nodes", {"ids": ["562", "12", "nope"]})["nodes"]
         assert nodes["562"][:4] == ["562", "561", "species", "Escherichia coli"] and nodes["562"][4]["genetic_code"] == 11
         assert nodes["12"][0] == "562" and "nope" not in nodes  # merged: the current node, under the id asked
-        lineage = post("ancestors", {"ids": ["562", "564"]})
+
+    def test_ancestors_share_nodes_and_may_leave_attrs_out(self, client) -> None:
+        lineage = self._post(client, "ancestors", {"ids": ["562", "564"]})
         assert lineage["lineages"]["562"] == ["1", "2", "561", "562"] and set(lineage["nodes"]) == {"1", "2", "561", "562", "564"}
         assert lineage["nodes"]["562"][4]["genetic_code"] == 11
-        bare = post("ancestors", {"ids": ["562"], "attrs": False})
+        bare = self._post(client, "ancestors", {"ids": ["562"], "attrs": False})
         assert bare["lineages"] == {"562": ["1", "2", "561", "562"]} and all(r[4] is None for r in bare["nodes"].values())
-        assert sorted(r[0] for r in post("children", {"ids": ["561"]})["children"]["561"]) == ["562", "564", "999"]
-        assert post("names", {"ids": [562]})["names"]["562"][1] == ["E. coli", "common name"]
-        hits = post("search", {"text": "escherichia colli", "match": "fuzzy", "limit": 2})["hits"]
-        assert hits[0][0] == "562" and len(hits) <= 2
-        assert post("search", {"text": "escherichia", "rank": "genus"})["hits"][0][0] == "561"
-        linked = client.post("/ncbi:linked/genomes_under", json={"id": "561"}).json()
-        assert sorted(linked["genomes"]) == ["000000001", "000000002", "000000003", "000000005", "000005845"]
-        assert linked["genomes"]["000005845"] == "83333"
-        assert client.post("/ncbi:linked/genomes", json={"keys": ["000005845", "x"]}).json() == {"genomes": {"000005845": "83333"}}
 
-    def test_organisms_meta_and_ranks(self, client) -> None:
-        organisms = client.post("/ncbi:linked/organisms", json={"keys": ["000005845", "nope"]}).json()
-        assert organisms == {"organisms": {"000005845": "Escherichia coli str. K-12 substr. MG1655"}}
+    def test_children_and_names(self, client) -> None:
+        assert sorted(r[0] for r in self._post(client, "children", {"ids": ["561"]})["children"]["561"]) == ["562", "564", "999"]
+        assert self._post(client, "names", {"ids": [562]})["names"]["562"][1] == ["E. coli", "common name"]
+
+    def test_search(self, client) -> None:
+        hits = self._post(client, "search", {"text": "escherichia colli", "match": "fuzzy", "limit": 2})["hits"]
+        assert hits[0][0] == "562" and len(hits) <= 2
+        assert self._post(client, "search", {"text": "escherichia", "rank": "genus"})["hits"][0][0] == "561"
+
+    def test_genomes(self, client) -> None:
+        linked = self._post(client, "genomes_under", {"id": "561"}, "ncbi:linked")
+        assert sorted(linked["genomes"]) == ["GCA_000000001.1", "GCA_000000003.1", "GCA_000000005.1", "GCF_000000002.1", "GCF_000005845.2"]
+        assert linked["genomes"]["GCF_000005845.2"] == "83333"
+        genomes = self._post(client, "genomes", {"bases": ["GCF_000005845", "x"]}, "ncbi:linked")["genomes"]
+        assert genomes == {"GCF_000005845": [["GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655"]]}  # all versions, with the organism
+
+    def test_meta_and_ranks(self, client) -> None:
         meta = client.get("/ncbi:current/meta").json()
         assert meta["divisions"]["5"]["code"] == "PRI" and meta["genetic_codes"]["1"]["name"] == "Standard"
         assert client.get("/gtdb:232/meta").json() == {}
@@ -61,7 +72,7 @@ class TestEndpoints:
         assert client.get("/ncbi:current/rank/no%20rank").text.count("\n") == 3  # a rank with a space
         assert client.get("/ncbi:current/rank/nope").text == ""
         rows = client.get("/ncbi:linked/rows/genomes").text.splitlines()
-        assert ["000005845", "83333", "Escherichia coli str. K-12 substr. MG1655"] in [json.loads(r) for r in rows]
+        assert ["GCF_000005845.2", "83333", "Escherichia coli str. K-12 substr. MG1655"] in [json.loads(r) for r in rows]
 
     def test_a_bare_kind_is_its_newest_taxonomy(self, client) -> None:
         assert client.post("/gtdb/nodes", json={"ids": ["g__Escherichia"]}).json()["nodes"]["g__Escherichia"][3] == "Escherichia"
@@ -79,7 +90,7 @@ class TestEndpoints:
             ("search", {"text": 5}, 400),
             ("search", {"text": "a", "limit": 0}, 400),
             ("search", {"text": "a", "match": "regex"}, 400),
-            ("genomes", {"keys": "x"}, 400),
+            ("genomes", {"bases": "x"}, 400),
             ("ancestors", {"ids": ["1"], "attrs": "no"}, 400),
             ("genomes_under", {}, 400),
         ],
@@ -120,13 +131,13 @@ class TestEndpoints:
 
 
 def test_routes_mount_into_another_starlette_app(ncbi_file) -> None:
-    """A host app mounts the routes under any prefix and keeps a Catalog in ``app.state.catalog``."""
-    app = Starlette(routes=[Mount("/taxonomy", routes=taxonomy_routes())])
-    app.state.catalog = Catalog(ncbi_file)
+    """A host app mounts the routes of a catalog under any prefix; they share no state with it."""
+    app = Starlette(routes=[Mount("/taxonomy", routes=taxonomy_routes(Catalog(ncbi_file)))])
     with TestClient(app) as client:
-        assert len(client.get("/taxonomy/taxonomies").json()["taxonomies"]) == 12
+        assert len(client.get("/taxonomy/taxonomies").json()["taxonomies"]) == 14
         assert client.post("/taxonomy/ncbi:current/nodes", json={"ids": ["562"]}).json()["nodes"]["562"][3] == "Escherichia coli"
         assert client.post("/taxonomy/ncbi:current/nodes", json={}).status_code == 400
+        assert not hasattr(app.state, "catalog")
 
 
 def test_a_missing_or_foreign_file_fails_at_startup(tmp_path) -> None:
@@ -138,6 +149,12 @@ def test_a_missing_or_foreign_file_fails_at_startup(tmp_path) -> None:
         create_app(junk)
 
 
+def test_a_server_of_another_api_version_is_refused(ncbi_file, monkeypatch) -> None:
+    monkeypatch.setattr(server, "API_VERSION", API_VERSION + 1)
+    with pytest.raises(ValueError, match="API version"):
+        RemoteStore(client_for_app(create_app(ncbi_file)), "ncbi:current")
+
+
 def test_a_file_that_changes_is_followed(tmp_path) -> None:
     path = tmp_path / "t.sqlite"
     tax = omnitax.load("custom", "t", files=["tests/data/custom.tsv"])
@@ -146,46 +163,6 @@ def test_a_file_that_changes_is_followed(tmp_path) -> None:
         assert client.post("/custom:t/nodes", json={"ids": ["new"]}).json()["nodes"] == {}
         tax.add("new", "A").save(path)  # replaced while the server runs: a new taxonomy row
         assert "new" in client.post("/custom:t/nodes", json={"ids": ["new"]}).json()["nodes"]
-
-
-class TestRateLimit:
-    def test_limit_applies_to_taxonomy_paths_and_a_token_lifts_it(self, ncbi_file, tmp_path) -> None:
-        token = tmp_path / "token"
-        token.write_text("tax-token-" + "x" * 20)
-        app = create_app(ncbi_file, rate_limit=(2, 60.0), privileged_tokens=load_token_digests(token))
-        with TestClient(app) as client:
-            body = {"ids": ["562"]}
-            codes = [client.post("/ncbi:current/nodes", json=body).status_code for _ in range(3)]
-            assert codes == [200, 200, 429]
-            limited = client.post("/ncbi:current/nodes", json=body)
-            assert int(limited.headers["retry-after"]) >= 1 and "rate limit" in limited.json()["error"]
-            assert client.get("/taxonomies").status_code == 429  # every taxonomy endpoint counts
-            auth = {"authorization": "Bearer " + token.read_text()}
-            assert all(client.post("/ncbi:current/nodes", json=body, headers=auth).status_code == 200 for _ in range(5))
-            assert client.get("/health").status_code == 200 and client.get("/").status_code == 200
-
-    def test_token_verdict_header(self, ncbi_file, tmp_path) -> None:
-        token = tmp_path / "token"
-        token.write_text("tax-token-" + "x" * 20)
-        with TestClient(create_app(ncbi_file, privileged_tokens=load_token_digests(token))) as client:
-            good = client.get("/health", headers={"authorization": "Bearer " + token.read_text()})
-            bad = client.get("/health", headers={"authorization": "Bearer nope-nope-nope-nope"})
-            none = client.get("/health")
-        assert good.headers["x-token-valid"] == "true" and bad.headers["x-token-valid"] == "false"
-        assert "x-token-valid" not in none.headers
-
-    def test_forwarded_for_is_ignored_unless_the_peer_is_trusted(self, ncbi_file) -> None:
-        with TestClient(create_app(ncbi_file, rate_limit=(1, 60.0))) as client:
-            body = {"ids": ["562"]}
-            first = client.post("/ncbi:current/nodes", json=body, headers={"x-forwarded-for": "10.0.0.1"})
-            second = client.post("/ncbi:current/nodes", json=body, headers={"x-forwarded-for": "10.0.0.2"})
-        assert (first.status_code, second.status_code) == (200, 429)
-
-    def test_parse_rate_limit(self) -> None:
-        assert parse_rate_limit("120/min") == (120, 60.0) and parse_rate_limit("5/s") == (5, 1.0)
-        for bad in ("", "x/min", "0/min", "5/hour", "5"):
-            with pytest.raises(ValueError):
-                parse_rate_limit(bad)
 
 
 class TestRemoteStore:

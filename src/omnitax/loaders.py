@@ -17,14 +17,15 @@ import re
 import sys
 import tarfile
 import tempfile
-from contextlib import contextmanager
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from itertools import chain
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
-from .core import Taxonomy
-from .store import GenomeRow, Rec, Rows
+from .core import STANDARD_RANKS, Taxonomy
+from .store import GenomeRow, Rec, Rows, genome_key
 
 ROOT = Rec("root", None, "root", "root")  # taxonomies with several top nodes get this one on top
 
@@ -76,16 +77,10 @@ def _dmp(files: Files, name: str, skip: int = 0) -> Iterator[list[str]]:
 
 
 def _fetch(url: str, directory: str | Path, progress: Callable | None) -> Path:
-    from ._download import DownloadError, download_urls, remote_size
+    from ._download import download
 
     destination = Path(directory) / url.rsplit("/", 1)[1]
-    if destination.exists():  # a cache_dir: delete the file to refresh it
-        return destination
-    try:
-        size = remote_size(url)
-    except DownloadError:
-        size = None
-    return download_urls([url], destination, expected_size=size, progress=progress)
+    return destination if destination.exists() else download(url, destination, progress)  # a cache_dir: delete the file to refresh it
 
 
 def _stream_lines(url: str) -> Iterator[str]:
@@ -141,10 +136,7 @@ def _ncbi_nodes(files: Files) -> Iterator[Rec]:
 def ncbi_assemblies(cache_dir: str | Path | None = None) -> Iterator[GenomeRow]:
     """``(accession, taxid, organism name)`` of every RefSeq and GenBank assembly (streamed, ~1 GB)."""
     for url in NCBI_ASSEMBLIES:
-        if cache_dir:
-            lines = Files([_fetch(url, cache_dir, None)]).lines(url.rsplit("/", 1)[1])
-        else:
-            lines = _stream_lines(url)
+        lines = Files([_fetch(url, cache_dir, None)]).lines(url.rsplit("/", 1)[1]) if cache_dir else _stream_lines(url)
         for line in lines:
             if not line.startswith("#"):
                 fields = line.split("\t", 8)
@@ -168,20 +160,20 @@ def _ncbi_meta(files: Files) -> dict:
     return meta
 
 
-def _ncbi(files: Files, assemblies: bool | Iterable[tuple] = False) -> Rows:
+def _ncbi(files: Files, assemblies: Iterable[tuple] = ()) -> Rows:
     """``assemblies``: ``(accession, taxid[, organism])``, e.g. :func:`ncbi_assemblies` or :func:`gtdb_links`."""
     return Rows(
         _ncbi_nodes(files),
         ((f[0], f[1], f[3]) for f in _dmp(files, "names.dmp") if not f[3].startswith("scientific name")),
         _ncbi_aliases(files),
-        () if assemblies is False else assemblies,  # type: ignore[arg-type]
+        assemblies,
         _ncbi_meta(files),
     )
 
 
 # -- GTDB, Greengenes -------------------------------------------------------
 
-_PREFIXES = {"d__": "domain", "p__": "phylum", "c__": "class", "o__": "order", "f__": "family", "g__": "genus", "s__": "species"}
+_PREFIXES = {f"{rank[0]}__": rank for rank in STANDARD_RANKS}  # d__ domain ... s__ species, as Taxon.lineage_string writes them
 _GTDB_SITE = "https://data.gtdb.ecogenomic.org/releases/"
 # version: (release directory, file tag, archaea file, bacteria file, taxonomy extension, metadata extension)
 _GTDB: dict[str, tuple[str, str, str, str, str, str]] = {
@@ -321,6 +313,34 @@ SPECS: dict[str, Spec] = {
 }
 
 
+def parse_spec(spec: str) -> tuple[str, str | None, dict[str, Any]]:
+    """``kind[:version][+modifier...]`` as ``(kind, version, options)`` for :func:`source`.
+    Modifiers: ``gtdb:232+representatives``; ``ncbi+assemblies`` (NCBI's assembly summaries as
+    genomes); ``ncbi+gtdb:232`` (the NCBI taxids of GTDB 232's genomes)."""
+    head, *modifiers = spec.split("+")
+    kind, _, version = head.partition(":")
+    options: dict[str, Any] = {}
+    for modifier in modifiers:
+        if kind == "gtdb" and modifier == "representatives":
+            options["representatives"] = True
+        elif kind == "ncbi" and modifier == "assemblies":
+            options["assemblies"] = True
+        elif kind == "ncbi" and modifier.startswith("gtdb:"):
+            options["gtdb_links"] = modifier[5:]
+        else:
+            raise ValueError(f"unknown modifier +{modifier} of {kind}")
+    return kind, version or None, options
+
+
+def _first_of_each(genomes: Iterable[tuple]) -> Iterator[tuple]:
+    """Genomes without the repeats of an accession (the sources of one taxonomy overlap)."""
+    seen: set[str] = set()
+    for genome in genomes:
+        if (key := genome_key(genome[0])) not in seen:
+            seen.add(key)
+            yield genome
+
+
 @contextmanager
 def source(
     kind: str,
@@ -330,10 +350,12 @@ def source(
     urls: Sequence[str] | None = None,
     cache_dir: str | Path | None = None,
     progress: Callable[[str, int, int | None], None] | None = None,
+    link_files: Sequence[str | Path] = (),
     **options: Any,
 ) -> Iterator[tuple[Rows, str | None, list[str]]]:
     """``(rows, version, sources)`` of a taxonomy; the rows are streams over files that live
-    (when downloaded without ``cache_dir``) until the block ends.  Arguments as in :func:`load`."""
+    (when downloaded without ``cache_dir``) until the block ends.  Arguments as in :func:`load`;
+    ``link_files`` are local metadata files for ``gtdb_links``."""
     if kind not in SPECS:
         raise ValueError(f"unknown kind {kind!r}; choose from {', '.join(SPECS)}")
     spec = SPECS[kind]
@@ -350,10 +372,15 @@ def source(
         if version not in spec.versions:
             raise ValueError(f"{kind} version {version!r}; choose from {', '.join(spec.versions)}")
         urls = spec.urls(version)
-        if kind == "gtdb" and options.get("representatives"):
+        if options.get("representatives"):
             urls += _gtdb_urls(version, metadata=True)
-    if options.get("assemblies") is True:
-        options["assemblies"] = ncbi_assemblies(cache_dir)
+    genomes = []  # the genomes of an NCBI taxonomy come from rows or from these sources
+    if assemblies := options.pop("assemblies", None):
+        genomes.append(ncbi_assemblies(cache_dir) if assemblies is True else assemblies)
+    if gtdb_version := options.pop("gtdb_links", None):
+        genomes.append(gtdb_links(gtdb_version, link_files, cache_dir, progress))
+    if genomes:
+        options["assemblies"] = chain(*genomes) if len(genomes) == 1 else _first_of_each(chain(*genomes))
     with tempfile.TemporaryDirectory() as tmp:
         paths = [Path(f) for f in files] if files else _download_all(urls, cache_dir, progress, tmp)
         yield spec.parse(Files(paths), **options), version, urls or [str(p) for p in paths]
@@ -368,7 +395,7 @@ def load(kind: str, version: str | None = None, files: Sequence[str | Path] | No
     instead of the defaults; ``version`` is then only a label.  ``cache_dir=``: keep downloads there and reuse them (delete a file to
     refresh); without it downloads live in a temporary directory while parsing.
     ``progress=``: a callback ``(name, bytes done, total)`` for downloads.
-    ``options``: ``ncbi``: ``assemblies=True`` (or ``(accession, taxid[, organism])`` rows);
+    ``options``: ``ncbi``: ``assemblies=True`` (or ``(accession, taxid[, organism])`` rows) and ``gtdb_links="232"``;
     ``gtdb``: ``representatives=True`` keeps only species-representative genomes (as multitax's
     ``convert``; downloads the metadata files too); ``custom``: ``columns``, ``sep``, ``header``.
     """

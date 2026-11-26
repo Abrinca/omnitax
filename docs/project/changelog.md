@@ -30,7 +30,15 @@ schema 1 file) is replaced and files must be rebuilt.
   `Taxonomy.genomes` and organism names on genomes; `Taxonomy.of_rank`; `Taxon.lineage(root=)`;
   `search(match="exact"|"prefix"|"substring"|"fuzzy")` (replacing `fuzzy=`); `Taxonomy.meta` with NCBI's
   division and genetic code tables; `load(urls=)`; GTDB `representatives=True`; `omnitax genome`;
-  SQLite layout 3.
+  SQLite layout 4.
+- Genomes are stored under their full accession (`GCF_000005845.2`, `RS_`/`GB_` removed): versions and
+  `GCA_`/`GCF_` accessions are different genomes, found by one rule (the accession, else its version, else
+  the only stored one; several are ambiguous); `gca_gcf=True` on `genome`, `genomes` and `translate` joins
+  the two sources.  A genome listed twice is an error.  `Taxonomy.genome` returns a `Genome`.
+- `Taxon.lineage_string()` (GTDB's `d__...;s__...`) and the `lineage_string` column of `write`.
+- The HTTP API has an integer `api_version` (`/` and `/taxonomies`); `RemoteStore` refuses another one.
+- Ties of `threshold` and `top` are broken alike: the deeper node, then the smaller id.
+- `prune(keep=True)` with ids nested in each other keeps only the outer ones as leaves.
 
 #### Removed
 
@@ -49,9 +57,9 @@ layout (schema version 1) are unchanged.
   reads it (lineages, children and descendants, names, exact lookup, prefix, fuzzy and taxid search).
 - `omnitax.Taxonomy` / `omnitax.connect()` with `Taxon` and `Match` objects over three backends:
   a file, a Unix socket and an HTTP(S) server. `connect()` without arguments reads `$OMNITAX_DB`,
-  `$OMNITAX_URL`, `$OMNITAX_SOCKET` and `$OMNITAX_TOKEN`, then the default socket
+  `$OMNITAX_URL` and `$OMNITAX_SOCKET`, then the default socket
   `$XDG_RUNTIME_DIR/omnitax.sock`.
-- `omnitax.client`: the `httpx` transport (retries on 429/503, path prefixes, bearer token).
-- `omnitax.server`: `taxonomy_routes()` to mount into a Starlette app, and a standalone app with
-  an optional per-client rate limit and privileged tokens.
+- `omnitax.client`: the `httpx` transport (retries on 429/503, path prefixes).
+- `omnitax.server`: `taxonomy_routes(catalog)` to mount into a Starlette app, and a standalone app.
+  No authentication and no rate limit: a reverse proxy does those (see the `serve` page).
 - The `omnitax` command: `build`, `lookup` and `serve` (a Unix socket, TCP or both).

@@ -1,9 +1,7 @@
 # serve
 
 ```text
-omnitax serve [FILE] [--socket PATH] [--tcp HOST:PORT] [--rate-limit N/min]
-              [--privileged-token-file PATH] [--trusted-proxy IP]... [--no-export]
-              [--log-level LEVEL]
+omnitax serve [FILE] [--socket PATH] [--tcp HOST:PORT] [--no-export] [--log-level LEVEL]
 ```
 
 Serves **every taxonomy** of a file built by [`build`](build.md) with the batched
@@ -16,9 +14,6 @@ run all algorithms themselves; the server only answers lookups, so it stays smal
 | `FILE` | the taxonomy file [`$OMNITAX_DB`]. Taxonomies added or replaced in it (by `build` or `Taxonomy.save`) are served from the next request on, without a restart |
 | `--socket PATH` | Unix socket to listen on; the default when `--tcp` is not given: `$XDG_RUNTIME_DIR/omnitax.sock` |
 | `--tcp HOST:PORT` | also (or, without `--socket`, only) listen on TCP; `[::1]:9000` and `:9000` work |
-| `--rate-limit N/min` | per-client rate limit of the taxonomy endpoints (`N/s` works too); off by default |
-| `--privileged-token-file PATH` | bearer tokens (one per line, at least 16 characters) whose holders skip the rate limit; keep the file `0600` |
-| `--trusted-proxy IP` | a reverse proxy whose `X-Forwarded-For` is believed for the rate limit; repeatable |
 | `--no-export` | refuse the `rows` endpoints that stream a whole taxonomy (which `subset`, `prune`, `stats` and `save` of a remote taxonomy use) |
 | `--log-level LEVEL` | `critical`, `error`, `warning`, `info` or `debug` [info] |
 
@@ -28,7 +23,7 @@ shutdown. A socket that another server is listening on is never replaced; a stal
 
 ```bash
 omnitax serve taxonomies.sqlite
-omnitax serve taxonomies.sqlite --tcp 127.0.0.1:8765 --rate-limit 120/min
+omnitax serve taxonomies.sqlite --tcp 127.0.0.1:8765
 ```
 
 ## Mounting into your own app
@@ -38,22 +33,55 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 from omnitax.server import Catalog, taxonomy_routes
 
-app = Starlette(routes=[Mount("/taxonomy", routes=taxonomy_routes())])
-app.state.catalog = Catalog("taxonomies.sqlite")
+app = Starlette(routes=[Mount("/taxonomy", routes=taxonomy_routes(Catalog("taxonomies.sqlite")))])
 ```
 
-Clients then connect to `https://your.host/taxonomy`. `create_app(path, rate_limit=None,
-trusted_proxies=(), privileged_tokens=())` builds the standalone app of this command.
+The routes close over their catalog and share nothing with the app (no `app.state`, no names to
+agree on), so the host app is free to add its own authentication and limits. Clients then connect to
+`https://your.host/taxonomy`. `create_app(path)` builds the standalone app of this command.
 
-## Rate limit
+## Running it publicly
 
-`--rate-limit` is a sliding window per client, counted over all taxonomy endpoints (`/` and
-`/health` are free). A client is its socket peer; behind a reverse proxy name the proxy with
-`--trusted-proxy`, and its `X-Forwarded-For` is believed (the rightmost address that is not itself a
-trusted proxy is the client). Without `--trusted-proxy` the header is ignored, since a client could
-otherwise pick its own bucket. Over the limit a request gets `429` with `Retry-After`; a request with
-a valid privileged token is not limited. Every response to a request that carries a token has
-`X-Token-Valid: true` or `false`, which the client turns into a warning when its token is wrong.
+omnitax has **no authentication and no rate limit**: anyone who can reach the socket or port can read
+every taxonomy and use as much CPU as they like. On a Unix socket or a trusted network that is
+fine. For a public server, listen on `127.0.0.1` (or a Unix socket) and put a reverse proxy in front
+that does what a proxy does well: TLS, authentication, rate limiting. The client retries the `429`
+and `503` a proxy sends (`omnitax --retries N`, `omnitax.connect(retries=N)`), after `Retry-After`.
 
-There is no authentication: without `--rate-limit`, anyone who can reach the socket or port can read
-the taxonomies. Keep it on a socket or behind a proxy you control.
+nginx, 10 requests a second per client address with a burst of 20:
+
+```nginx
+limit_req_zone $binary_remote_addr zone=omnitax:10m rate=10r/s;
+
+server {
+    listen 443 ssl;
+    server_name taxonomy.example.org;
+    # ssl_certificate ...; auth_basic or auth_request here if the server should not be open
+
+    location /omnitax/ {
+        limit_req zone=omnitax burst=20 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:8765/;
+    }
+}
+```
+
+Caddy with the third-party `caddy-ratelimit` module (`caddy add-package github.com/mholt/caddy-ratelimit`):
+
+```caddyfile
+taxonomy.example.org {
+    rate_limit {
+        zone per_client {
+            key    {remote_host}
+            events 600
+            window 1m
+        }
+    }
+    handle_path /omnitax/* {
+        reverse_proxy 127.0.0.1:8765
+    }
+}
+```
+
+Clients connect to `https://taxonomy.example.org/omnitax` (the path prefix is kept for every request).
+Consider `--no-export` for a public server: the `rows` endpoints stream a whole taxonomy.

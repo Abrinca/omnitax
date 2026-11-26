@@ -1,5 +1,4 @@
-"""The transport (``omnitax.client``): base URLs, address precedence, path prefixes,
-retries and the token."""
+"""The transport (``omnitax.client``): base URLs, path prefixes, retries, connection errors."""
 
 from __future__ import annotations
 
@@ -11,7 +10,7 @@ import httpx
 import pytest
 
 from omnitax import api, cli
-from omnitax.client import Client, ClientError, connect, normalize_base_url
+from omnitax.client import Client, ClientError, normalize_base_url
 
 
 @pytest.fixture()
@@ -20,7 +19,7 @@ def recording_server():
     paths: list[str] = []
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802 - stdlib naming
+        def do_GET(self) -> None:
             paths.append(self.path)
             body = json.dumps({"path": self.path}).encode()
             self.send_response(200)
@@ -78,46 +77,26 @@ class TestNormalizeBaseUrl:
 class TestPathPrefix:
     def test_prefix_is_kept_for_requests(self, recording_server) -> None:
         port, paths = recording_server
-        with connect(url=f"http://127.0.0.1:{port}/omnitax") as client:
+        with Client(f"http://127.0.0.1:{port}/omnitax") as client:
             assert client.get("taxonomies") == {"path": "/omnitax/taxonomies"}
         assert paths == ["/omnitax/taxonomies"]
 
 
-class TestCliAddressPrecedence:
-    @staticmethod
-    def _client(*argv: str) -> Client:
-        args = cli.build_parser().parse_args(["lookup", "562", *argv])
-        kind, where = api.resolve_address(args.url or args.tcp, args.socket, args.db)
-        return api.client_for(kind, where, retries=args.retries)
+def test_exactly_one_address() -> None:
+    with pytest.raises(ValueError, match="exactly one"):
+        Client()
+    with pytest.raises(ValueError, match="exactly one"):
+        Client("http://example.org", socket="/tmp/x.sock")
 
-    def test_env_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("OMNITAX_URL", "http://env.example:1234/prefix")
-        with self._client() as client:
-            assert client.base_url == "http://env.example:1234/prefix"
 
-    def test_url_flag_beats_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("OMNITAX_URL", "http://env.example:1234")
-        with self._client("--url", "https://flag.example/omnitax") as client:
-            assert client.base_url == "https://flag.example/omnitax"
-            assert client.socket_path is None
-
-    def test_socket_flag_beats_env_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("OMNITAX_URL", "http://env.example:1234")
-        with self._client("--socket", "/tmp/x.sock") as client:
-            assert client.socket_path is not None
-            assert client.base_url is None
-
-    @pytest.mark.parametrize(
-        "flags",
-        [
-            ("--url", "http://example.org", "--socket", "/tmp/x.sock"),
-            ("--url", "http://example.org", "--tcp", "127.0.0.1:8765"),
-        ],
-    )
-    def test_address_flags_are_mutually_exclusive(self, flags: tuple[str, ...]) -> None:
-        with pytest.raises(SystemExit) as caught:
-            cli.build_parser().parse_args(["lookup", "562", *flags])
-        assert caught.value.code == 2
+@pytest.mark.parametrize(
+    "flags",
+    [("--url", "http://example.org", "--socket", "/tmp/x.sock"), ("--url", "http://example.org", "--tcp", "127.0.0.1:8765")],
+)
+def test_address_flags_are_mutually_exclusive(flags: tuple[str, ...]) -> None:
+    with pytest.raises(SystemExit) as caught:
+        cli.build_parser().parse_args(["lookup", "562", *flags])
+    assert caught.value.code == 2
 
 
 class TestRetries:
@@ -130,7 +109,7 @@ class TestRetries:
             return replies[min(len(calls), len(replies)) - 1]
 
         monkeypatch.setattr("omnitax.client.time.sleep", sleeps.append)
-        client = Client(base_url="http://example.test", retries=retries)
+        client = Client("http://example.test", retries=retries)
         client._client = httpx.Client(
             transport=httpx.MockTransport(handler), base_url="http://example.test/"
         )
@@ -181,75 +160,15 @@ class TestRetries:
         assert len(calls) == 1 and sleeps == []
 
     def test_cli_flag(self) -> None:
-        with TestCliAddressPrecedence._client("--retries", "4") as client:
-            assert client.retries == 4
-        with TestCliAddressPrecedence._client() as client:
-            assert client.retries == 0
+        for argv, retries in ((["--retries", "4"], 4), ([], 0)):
+            args = cli.build_parser().parse_args(["lookup", "562", "--url", "http://example.org", *argv])
+            with api.client_for("url", args.url, retries=args.retries) as client:
+                assert client.retries == retries
 
 
-def test_token_is_sent_as_bearer_header() -> None:
-    client = Client(base_url="https://example.org", token="s" * 20)
-    assert client._client.headers["authorization"] == "Bearer " + "s" * 20
-    assert "authorization" not in Client(base_url="https://example.org")._client.headers
-
-
-def test_token_is_refused_over_plain_http_to_a_remote_host() -> None:
-    with pytest.raises(ValueError, match="plain http"):
-        Client(base_url="http://example.org", token="s" * 20)
-    Client(base_url="http://localhost:8080", token="s" * 20)
-
-
-class TestTokenVerdict:
-    def _client(self, replies: list[httpx.Response]):
-        client = Client(base_url="https://example.test", token="s" * 20)
-        client._client = httpx.Client(
-            transport=httpx.MockTransport(lambda request: replies.pop(0)),
-            base_url="https://example.test/",
-        )
-        return client
-
-    def test_warns_once_when_the_server_rejects_the_token(self) -> None:
-        import warnings
-
-        from omnitax.client import TokenWarning
-
-        client = self._client(
-            [httpx.Response(200, json={}, headers={"x-token-valid": "false"})] * 3
-        )
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
+def test_a_connection_error_is_a_client_error_also_when_streaming() -> None:
+    with Client("http://127.0.0.1:1") as client:
+        with pytest.raises(ClientError, match="cannot talk to omnitax"):
             client.get("taxonomies")
-            client.get("taxonomies")
-            client.get("taxonomies")
-        assert [w.category for w in caught] == [TokenWarning]
-        assert "does not accept this access token" in str(caught[0].message)
-        assert client.token_valid is False
-
-    def test_valid_token_is_silent_and_a_later_rejection_warns_again(self) -> None:
-        import warnings
-
-        client = self._client(
-            [
-                httpx.Response(200, json={}, headers={"x-token-valid": "true"}),
-                httpx.Response(200, json={}, headers={"x-token-valid": "false"}),
-            ]
-        )
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            client.get("taxonomies")
-            assert client.token_valid is True and not caught
-            client.get("taxonomies")
-        assert len(caught) == 1
-
-    def test_no_header_means_nothing_is_known(self) -> None:
-        client = self._client([httpx.Response(200, json={})])
-        client.get("taxonomies")
-        assert client.token_valid is None
-
-    def test_a_401_names_the_token_requirement(self) -> None:
-        client = self._client(
-            [httpx.Response(401, json={"error": "this server requires an access token: send ..."})]
-        )
-        with pytest.raises(ClientError, match="requires an access token") as raised:
-            client.get("taxonomies")
-        assert raised.value.status_code == 401
+        with pytest.raises(ClientError, match="cannot talk to omnitax"):
+            list(client.lines("rows/nodes"))

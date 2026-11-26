@@ -51,9 +51,9 @@ def prepare(args) -> dict:
     gdir = Path(args.gtdb_dir)
     ncbi = load("ncbi", "current", files=[args.taxdump])
     gtdb = load("gtdb", "232", files=sorted(gdir.glob("*_taxonomy_r232.tsv.gz")))
-    links = [(genome_key(a), t) for a, t in gtdb_links("232", files=sorted(gdir.glob("*_metadata_r232.tsv.gz")))]
+    links = [(genome_key(a), t) for a, t, _ in gtdb_links("232", files=sorted(gdir.glob("*_metadata_r232.tsv.gz")))]
     log(f"loaded ncbi {ncbi}, gtdb {gtdb}, {len(links)} links")
-    genome_species = dict(gtdb.store.rows().genomes)
+    genome_species = {g.accession: g.node for g in gtdb.store.rows().genomes}
     unin = {int(r.id) for r in ncbi.store.nodes(list(ncbi.uninformative)).values()}
 
     species = sorted({genome_species[a] for a, _ in links if a in genome_species})

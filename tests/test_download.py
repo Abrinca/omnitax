@@ -9,7 +9,7 @@ import pytest
 
 import omnitax
 from omnitax import _download, loaders
-from omnitax._download import DownloadError, download_urls, remote_size
+from omnitax._download import DownloadError, download
 
 
 @pytest.fixture()
@@ -25,13 +25,13 @@ def http_server(tarball):
                 self.send_header(key, value)
             self.end_headers()
 
-        def do_HEAD(self) -> None:  # noqa: N802
+        def do_HEAD(self) -> None:
             if self.path != "/new_taxdump.tar.gz":
                 self.send_error(404)
                 return
             self._head(200, data)
 
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             requests.append(self.headers.get("Range"))
             if self.path != "/new_taxdump.tar.gz":
                 self.send_error(404)
@@ -39,6 +39,9 @@ def http_server(tarball):
             start = 0
             if (rng := self.headers.get("Range")) and rng.startswith("bytes="):
                 start = int(rng[6:].split("-")[0])
+            if start >= len(data) > 0 and rng:
+                self.send_error(416)
+                return
             if start:
                 body = data[start:]
                 self._head(206, body, {"content-range": f"bytes {start}-{len(data) - 1}/{len(data)}"})
@@ -61,11 +64,10 @@ def http_server(tarball):
         thread.join(timeout=5)
 
 
-def test_remote_size_and_download(http_server, tmp_path) -> None:
+def test_download(http_server, tmp_path) -> None:
     url, data, _ = http_server
-    assert remote_size(url) == len(data)
     seen: list[tuple[str, int, int | None]] = []
-    target = download_urls([url], tmp_path / "d.tar.gz", expected_size=len(data), progress=lambda *a: seen.append(a))
+    target = download(url, tmp_path / "d.tar.gz", lambda *a: seen.append(a))
     assert target.read_bytes() == data and not (tmp_path / "d.tar.gz.part").exists()
     assert seen and seen[-1] == ("d.tar.gz", len(data), len(data))
 
@@ -73,22 +75,23 @@ def test_remote_size_and_download(http_server, tmp_path) -> None:
 def test_a_partial_file_is_resumed(http_server, tmp_path) -> None:
     url, data, requests = http_server
     (tmp_path / "d.tar.gz.part").write_bytes(data[:100])
-    download_urls([url], tmp_path / "d.tar.gz", expected_size=len(data))
+    download(url, tmp_path / "d.tar.gz")
     assert (tmp_path / "d.tar.gz").read_bytes() == data
     assert requests == ["bytes=100-"]
 
 
-def test_a_wrong_size_or_a_missing_file_fails_on_every_mirror(http_server, tmp_path) -> None:
+def test_a_partial_file_that_does_not_fit_starts_over(http_server, tmp_path) -> None:
     url, data, _ = http_server
-    with pytest.raises(DownloadError, match="expected"):
-        download_urls([url], tmp_path / "a", expected_size=len(data) + 1)
+    (tmp_path / "d.tar.gz.part").write_bytes(data + b"too long")  # the server answers 206 at a wrong offset or 200
+    download(url, tmp_path / "d.tar.gz")
+    assert (tmp_path / "d.tar.gz").read_bytes() == data
+
+
+def test_a_missing_file_fails(http_server, tmp_path) -> None:
+    url, _, _ = http_server
     with pytest.raises(DownloadError, match="could not download"):
-        download_urls([url.replace("new_taxdump", "missing")], tmp_path / "b")
-    with pytest.raises(DownloadError):
-        remote_size(url.replace("new_taxdump", "missing"))
-    with pytest.raises(ValueError):
-        download_urls([], tmp_path / "c")
-    assert not (tmp_path / "a").exists() and not (tmp_path / "b").exists()
+        download(url.replace("new_taxdump", "missing"), tmp_path / "b")
+    assert not (tmp_path / "b").exists()
 
 
 def test_load_downloads_the_current_taxdump(http_server, tmp_path, monkeypatch) -> None:
@@ -105,7 +108,7 @@ def test_load_downloads_the_current_taxdump(http_server, tmp_path, monkeypatch) 
 
 
 def test_urls_replace_the_default_sources(http_server, tmp_path) -> None:
-    url, _, requests = http_server
+    url, _, _ = http_server
     tax = omnitax.load("ncbi", "my-mirror", urls=[url])
     assert tax["562"].name == "Escherichia coli" and tax.version == "my-mirror" and tax.sources == (url,)
     with pytest.raises(ValueError, match="not both"):

@@ -55,7 +55,9 @@ NCBI's assembly summaries name its taxid. Two modifiers of `ncbi` add them as ge
   downloads of about 100 MB; `--file gtdb-links=PATH` for local copies). It is much smaller than the
   assembly summaries, and it covers exactly the genomes GTDB knows.
 
-Both can be combined (`ncbi+assemblies+gtdb:232`). With genomes in both, `omnitax translate`
+Both can be combined (`ncbi+assemblies+gtdb:232`; the sources overlap, and the first listing of an
+accession wins). A genome listed twice within one source is an error: the build fails and the file
+stays as it was. With genomes in both, `omnitax translate`
 and `Taxonomy.translate` go from GTDB to NCBI and back, and between GTDB releases:
 
 ```bash

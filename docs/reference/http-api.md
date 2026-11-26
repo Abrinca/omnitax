@@ -16,17 +16,16 @@ curl --unix-socket "$XDG_RUNTIME_DIR/omnitax.sock" http://localhost/ncbi/nodes -
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /` | service name, version and the endpoints |
+| `GET /` | service name, version, `api_version` and the endpoints |
 | `GET /health` | liveness: status, version, uptime |
-| `GET /taxonomies` | the taxonomies served, and the server's batch limit |
+| `GET /taxonomies` | the taxonomies served, the server's batch limit and the API version |
 | `POST /{taxonomy}/nodes` | nodes by id |
 | `POST /{taxonomy}/ancestors` | lineages |
 | `POST /{taxonomy}/children` | children |
 | `POST /{taxonomy}/names` | names and synonyms |
 | `POST /{taxonomy}/search` | exact, prefix and fuzzy name search |
-| `POST /{taxonomy}/genomes` | the node of genomes, by accession key |
+| `POST /{taxonomy}/genomes` | the genomes of accession numbers, all versions |
 | `POST /{taxonomy}/genomes_under` | the genomes at and below a node |
-| `POST /{taxonomy}/organisms` | organism names of genomes |
 | `GET /{taxonomy}/meta` | the taxonomy's metadata tables |
 | `GET /{taxonomy}/rank/{rank}` | the nodes of a rank, as NDJSON |
 | `GET /{taxonomy}/rows/{part}` | a whole taxonomy as NDJSON |
@@ -36,7 +35,9 @@ string); lists hold at most `max_batch` (1000) entries.
 
 ## Taxonomies
 
-`GET /taxonomies` answers `{"max_batch": 1000, "taxonomies": [entry, ...]}`; an entry has `id`,
+`GET /taxonomies` answers `{"api_version": 1, "max_batch": 1000, "taxonomies": [entry, ...]}`. The API
+version is an integer that changes with the wire format; `RemoteStore` refuses a server whose version is
+not its own (strict equality). An entry has `id`,
 `label` (`kind:version`), `kind`, `version`, `sources`, `built`, `fuzzy`, `nodes`, `names`,
 `aliases`, `genomes`.
 
@@ -54,16 +55,15 @@ node, under the id you asked for.
 | `children` | `{"ids": [...]}` | `{"children": {id: [record]}}`; ids without children are left out |
 | `names` | `{"ids": [...]}` | `{"names": {id: [[name, class], ...]}}`; the node's own name first, class `"name"` |
 | `search` | `{"text": "escherichia c", "rank": null, "match": "prefix", "limit": 10}` | `{"hits": [record]}`: names equal to the text (any case); for `match` `"prefix"` then names starting with it, `"substring"` names containing it, `"fuzzy"` similar ones (`"exact"`: only the first); one hit per node; `limit` at most 100. Fuzzy search on a taxonomy saved without its index is a `400` |
-| `genomes` | `{"keys": [...]}` | `{"genomes": {key: node id}}`; a key is the accession's number (`GCF_000005845.2` is `000005845`) |
-| `genomes_under` | `{"id": "561"}` | `{"genomes": {key: node id}, "truncated": false}`; at most 500 000 genomes, more is `truncated` |
+| `genomes` | `{"bases": ["GCF_000005845"]}` | `{"genomes": {base: [[accession, node id, organism or null], ...]}}`: a base is an accession without its version (upper case, no `RS_`/`GB_`), the answer lists every stored version of it; unknown bases are left out. Choosing among versions is the client's job (see the [design](../project/design.md#genome-links-between-taxonomies)) |
+| `genomes_under` | `{"id": "561"}` | `{"genomes": {accession: node id}, "truncated": false}`; at most 500 000 genomes, more is `truncated` |
 
-`organisms` takes `{"keys": [...]}` and answers `{"organisms": {key: name}}` (genomes without a name are left out).
 `meta` answers the tables of the taxonomy (NCBI: `divisions`, `genetic_codes`; `{}` for others).
 
 ## Export
 
 `GET /{taxonomy}/rows/nodes`, `names`, `aliases` or `genomes` stream one JSON value per line: node
-records, `[node, name, class]`, `[old id, new id or null]` and `[key, node, organism or null]`;
+records, `[node, name, class]`, `[old id, new id or null]` and `[accession, node, organism or null]`;
 `GET /{taxonomy}/rank/{rank}` the node records of one rank (URL-encode a rank with a space). They are what
 `Taxonomy.subset`, `prune`, `add`, `stats`, `write` and `save` need when the taxonomy is remote.
 `--no-export` answers `403`.
@@ -77,11 +77,7 @@ records, `[node, name, class]`, `[old id, new id or null]` and `[key, node, orga
 | `404` | an unknown path or taxonomy |
 | `405` | the wrong method |
 | `413` | a body over 1 MiB |
-| `429` | rate limited (`--rate-limit`); with `Retry-After` in seconds; a valid token skips it |
+| `429`, `503` | not sent by omnitax itself; a reverse proxy that limits requests sends them, and the Python client retries them (`retries=`, after `Retry-After`) |
 
-## Access tokens
-
-A request may carry `Authorization: Bearer <token>`. A token from the server's
-`--privileged-token-file` skips the rate limit; anything else is treated as no token. The response
-to a request that carries a token has `X-Token-Valid: true` or `false`, so a client can warn about a
-mistyped or rotated token (the Python client does).
+There is no authentication and no rate limit in the server; see
+[running it publicly](../commands/serve.md#running-it-publicly).

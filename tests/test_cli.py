@@ -7,14 +7,12 @@ import socket
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 import pytest
+from conftest import DATA
 
 import omnitax
-from conftest import DATA
 from omnitax import cli
-from omnitax.client import ClientError
 
 
 def _run(*argv: str, env: dict | None = None, check: bool = True) -> subprocess.CompletedProcess:
@@ -38,7 +36,7 @@ class TestBuild:
         code, _, err = _main(capsys, "build", "-o", str(out), f"--file=ncbi={DATA / 'ncbi'}", *gtdb, *links, "ncbi:current+gtdb:232", "gtdb:232")
         assert code == 0 and "wrote ncbi:current" in err and "wrote gtdb:232" in err
         assert [e["label"] for e in omnitax.taxonomies(out)] == ["gtdb:232", "ncbi:current"]
-        assert omnitax.open(out, "ncbi").genome("GCF_000005845.2").id == "83333"  # the links are genomes of NCBI
+        assert omnitax.open(out, "ncbi").genome("GCF_000005845.2").taxon.id == "83333"  # the links are genomes of NCBI
         assert omnitax.taxonomies(out)[1]["genomes"] == 6  # the metadata lists seven genomes, one has no taxid
         assert cli.main(["build", "-q", "-o", str(out), f"--file=ncbi={DATA / 'ncbi'}", "--no-fuzzy", "ncbi:current"]) == 0
         assert capsys.readouterr().err == "" and omnitax.taxonomies(out)[1]["fuzzy"] is False and omnitax.taxonomies(out)[1]["genomes"] == 0
@@ -59,7 +57,7 @@ class TestBuild:
     @pytest.mark.parametrize(("spec", "message"), [("ncbi+nope", "unknown modifier"), ("gtdb:232+assemblies", "unknown modifier"), ("nope", "unknown kind"), ("gtdb:1", "version"), ("custom", "needs files")])
     def test_bad_specs_are_errors_not_tracebacks(self, spec, message, tmp_path, capsys) -> None:
         code, _, err = _main(capsys, "build", "-q", "-o", str(tmp_path / "x.sqlite"), spec)
-        assert code == 1 and f"omnitax: error:" in err and message in err
+        assert code == 1 and "omnitax: error:" in err and message in err
         assert not (tmp_path / "x.sqlite").exists()
 
 
@@ -72,7 +70,7 @@ class TestQueries:
     def test_list(self, capsys) -> None:
         code, rows, _ = _main(capsys, "list")
         assert code == 0 and rows[0][:2] == ["taxonomy", "nodes"]
-        assert [r[0] for r in rows[1:]] == ["custom:unit", "custom:t", "dst:t", "gtdb:mt", "gtdb:v1", "gtdb:v2", "gtdb:232", "ncbi:mt", "ncbi:current", "ncbi:linked", "plain:t", "src:t"] and rows[10][1] == "13"
+        assert [r[0] for r in rows[1:]] == ["custom:unit", "custom:t", "dst:t", "gen:t", "gen2:t", "gtdb:mt", "gtdb:v1", "gtdb:v2", "gtdb:232", "ncbi:mt", "ncbi:current", "ncbi:linked", "plain:t", "src:t"] and {r[0]: r[1] for r in rows[1:]}["ncbi:current"] == "13"
 
     def test_lookup_by_id_alias_and_name(self, capsys) -> None:
         code, rows, _ = _main(capsys, "lookup", "562", "12", "Homo sapiens", "e. coli")
@@ -117,11 +115,20 @@ class TestQueries:
 
     def test_genome_and_translate_details(self, capsys) -> None:
         code, rows, _ = _main(capsys, "genome", "-t", "ncbi:linked", "GCF_000005845.2", "GCA_000000001", "GCF_999")
-        assert code == 1 and rows[1] == ["GCF_000005845.2", "83333", "Escherichia coli K-12", "no rank", "Escherichia coli str. K-12 substr. MG1655"]
-        assert rows[2][1:] == ["562", "Escherichia coli", "species", "Escherichia coli"]
+        assert code == 1 and rows[1] == ["GCF_000005845.2", "GCF_000005845.2", "83333", "Escherichia coli K-12", "no rank", "Escherichia coli str. K-12 substr. MG1655"]
+        assert rows[2][1:] == ["GCA_000000001.1", "562", "Escherichia coli", "species", "Escherichia coli"]  # the version was left out
         base = ["translate", "-t", "src:t", "--to", "dst:t", "--threshold", "0.5", "--weight", "genome", "--details"]
         code, rows, _ = _main(capsys, *base, "G")
         assert rows[0][-2:] == ["support", "total"] and rows[1] == ["G", "G", "T1", "T1", "species", "8", "11"]
+
+    def test_genome_versions_ambiguity_and_sources(self, capsys) -> None:
+        code, rows, err = _main(capsys, "genome", "-t", "gen:t", "GCF_000000002", "GCF_000000001", "GCF_000000004.1")
+        assert code == 1 and rows[1][:3] == ["GCF_000000002", "GCF_000000002.1", "B"]
+        assert "ambiguous: GCF_000000001 is GCF_000000001.1, GCF_000000001.2" in err and "not found: GCF_000000004.1" in err
+        code, rows, _ = _main(capsys, "genome", "-t", "gen:t", "--gca-gcf", "GCF_000000004.1")
+        assert code == 0 and rows[1][:3] == ["GCF_000000004.1", "GCA_000000004.1", "B"]
+        base = ["translate", "-t", "gen:t", "--to", "gen2:t", "--weight", "genome", "--threshold", "0.9", "B"]
+        assert _main(capsys, *base)[1][1][2] == "X" and _main(capsys, *base, "--gca-gcf")[1][1][2] == "R2"
 
     def test_a_named_taxonomy_that_is_not_there(self, capsys) -> None:
         code, _, err = _main(capsys, "lookup", "-t", "silva", "562")
@@ -177,19 +184,18 @@ def _connectable(family: int, address) -> bool:
 
 @pytest.fixture(scope="module")
 def server(ncbi_file, tmp_path_factory):
-    """``omnitax serve`` on a Unix socket and on TCP at once, with a token and a rate limit."""
+    """``omnitax serve`` on a Unix socket and on TCP at once."""
     directory = tmp_path_factory.mktemp("serve")
-    socket_path, tokens, token, port = directory / "omnitax.sock", directory / "tokens", "serve-token-" + "z" * 24, _free_port()
-    tokens.write_text(token + "\n")
+    socket_path, port = directory / "omnitax.sock", _free_port()
     process = subprocess.Popen(
         [sys.executable, "-m", "omnitax", "serve", str(ncbi_file), "--socket", str(socket_path), "--tcp", f"127.0.0.1:{port}",
-         "--rate-limit", "30/min", "--privileged-token-file", str(tokens), "--log-level", "warning"],
+         "--log-level", "warning"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
     try:
         _wait_for(lambda: _connectable(socket.AF_UNIX, str(socket_path)), process, "the socket")
         _wait_for(lambda: _connectable(socket.AF_INET, ("127.0.0.1", port)), process, "the port")
-        yield {"socket": socket_path, "port": port, "tokens": tokens, "token": token}
+        yield {"socket": socket_path, "port": port}
     finally:
         process.terminate()
         process.wait(timeout=20)
@@ -199,7 +205,7 @@ class TestServe:
     def test_socket_and_tcp_answer_like_the_file(self, server, ncbi_file) -> None:
         url = f"http://127.0.0.1:{server['port']}"
         with omnitax.open(ncbi_file, "ncbi:current") as local:
-            for tax in (omnitax.connect(socket=server["socket"], taxonomy="ncbi:current", token=server["token"]), omnitax.connect(url=url, taxonomy="ncbi:current", token=server["token"])):
+            for tax in (omnitax.connect(socket=server["socket"], taxonomy="ncbi:current"), omnitax.connect(url=url, taxonomy="ncbi:current")):
                 with tax:
                     assert (tax.kind, tax.version) == ("ncbi", "current")
                     assert [t.id for t in tax["562"].lineage()] == [t.id for t in local["562"].lineage()] == ["1", "2", "561", "562"]
@@ -208,7 +214,7 @@ class TestServe:
                     assert tax.subset(["562"]).stats()["nodes"] == 4  # rows() over the wire
 
     def test_translate_between_two_taxonomies_of_one_server(self, server) -> None:
-        with omnitax.connect(socket=server["socket"], taxonomy="gtdb", token=server["token"]) as gtdb, omnitax.connect(socket=server["socket"], taxonomy="ncbi:linked", token=server["token"]) as ncbi:
+        with omnitax.connect(socket=server["socket"], taxonomy="gtdb") as gtdb, omnitax.connect(socket=server["socket"], taxonomy="ncbi:linked") as ncbi:
             assert gtdb.translate("g__Escherichia", ncbi).id == "561"
             assert ncbi.translate("562", gtdb).id == "s__Escherichia coli"
 
@@ -216,28 +222,15 @@ class TestServe:
         assert (server["socket"].stat().st_mode & 0o777) == 0o660
 
     def test_cli_against_the_server(self, server) -> None:
-        result = _run("lookup", "--socket", str(server["socket"]), "--token-file", str(server["tokens"]), "-t", "ncbi:current", "562")
+        result = _run("lookup", "--socket", str(server["socket"]), "-t", "ncbi:current", "562")
         assert "562\tEscherichia coli\tspecies\t561" in result.stdout
-        assert "gtdb:232\t" in _run("list", "--socket", str(server["socket"]), "--token-file", str(server["tokens"])).stdout
+        assert "gtdb:232\t" in _run("list", "--socket", str(server["socket"])).stdout
 
     def test_environment_selects_the_server(self, server) -> None:
-        env = {**os.environ, "OMNITAX_SOCKET": str(server["socket"]), "OMNITAX_TOKEN": server["token"], "OMNITAX_TAXONOMY": "ncbi:current"}
+        env = {**os.environ, "OMNITAX_SOCKET": str(server["socket"]), "OMNITAX_TAXONOMY": "ncbi:current"}
         env.pop("OMNITAX_DB", None)
         env.pop("OMNITAX_URL", None)
         assert "562\t" in _run("lookup", "562", env=env).stdout
-
-    def test_a_wrong_token_warns(self, server, tmp_path) -> None:
-        wrong = tmp_path / "wrong"
-        wrong.write_text("w" * 30 + "\n")
-        result = _run("lookup", "--socket", str(server["socket"]), "--token-file", str(wrong), "-t", "ncbi:current", "562")
-        assert "omnitax: warning:" in result.stderr and "does not accept this access token" in result.stderr
-
-    def test_rate_limit_without_a_token(self, server) -> None:
-        with omnitax.connect(url=f"http://127.0.0.1:{server['port']}", taxonomy="ncbi:current") as tax:
-            with pytest.raises(ClientError) as raised:
-                for _ in range(40):
-                    tax.many(["562"])
-            assert raised.value.status_code == 429
 
     def test_sigterm_removes_the_socket(self, ncbi_file, tmp_path) -> None:
         path = tmp_path / "s.sock"
@@ -258,9 +251,3 @@ class TestServe:
         assert result.returncode == 1 and "not found" in result.stderr
         env = {k: v for k, v in os.environ.items() if k != "OMNITAX_DB"}
         assert "no taxonomy file" in _run("serve", "--socket", str(tmp_path / "s"), check=False, env=env).stderr
-
-    def test_a_short_token_file_is_refused(self, ncbi_file, tmp_path) -> None:
-        tokens = tmp_path / "t"
-        tokens.write_text("short\n")
-        result = _run("serve", str(ncbi_file), "--socket", str(tmp_path / "s"), "--privileged-token-file", str(tokens), check=False)
-        assert result.returncode == 1 and "shorter than" in result.stderr

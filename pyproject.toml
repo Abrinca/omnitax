@@ -27,8 +27,8 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Bio-Informatics",
   "Typing :: Typed",
 ]
-# The base install is light on purpose: omnitax.taxonomy and omnitax.taxdb import only the
-# standard library; httpx is loaded when a server is used or a taxdump is downloaded.
+# The base install is light on purpose: importing omnitax needs only the standard library;
+# httpx is loaded when a server is used or a source is downloaded.
 dependencies = [
   "httpx",
 ]
@@ -73,3 +73,14 @@ markers = ["network: downloads the real sources (opt in with -m network)"]
 filterwarnings = [
     "ignore:Using `httpx` with `starlette.testclient` is deprecated",
 ]
+
+[tool.ruff]
+line-length = 180
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "I", "RUF", "C90", "SIM"]
+ignore = ["E501", "RUF012", "B905"]  # long lines: the code is written wide on purpose
+
+[tool.ruff.lint.mccabe]
+max-complexity = 14

@@ -8,38 +8,37 @@ from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from functools import cached_property
 
-from .store import GenomeRow, Rec, Rows, genome_key
-
-MAX_DEPTH = 10_000
+from .store import MAX_ALIAS_HOPS, MAX_DEPTH, GenomeRow, Rec, Rows, genome_key, split_accession
 
 
 class MemoryStore:
+    """Normalises ``rows`` the way :func:`omnitax.dbwrite.write_taxonomy` does: ``parent == id``
+    is a root, names of unknown nodes go, aliases of live nodes go, a genome of a merged id moves
+    to its current node and one of an unknown or deleted id goes; of several entries for one id
+    or alias the last wins, a genome listed twice is an error."""
+
     def __init__(self, rows: Rows) -> None:
         nodes: dict[str, Rec] = {}
         for rec in rows.nodes:
-            if not rec.parent or rec.parent == rec.id:
-                rec = rec._replace(parent=None)
-            nodes[rec.id] = rec
+            nodes[rec.id] = rec._replace(parent=None) if not rec.parent or rec.parent == rec.id else rec
         self._nodes = nodes
         self._names = [(i, n, c) for i, n, c in rows.names if i in nodes]
         self._aliases = {old: new for old, new in rows.aliases if old not in nodes}
-        self._genomes: dict[str, str] = {}
-        self._organisms: dict[str, str] = {}
-        self._meta = dict(rows.meta)
+        self.meta = dict(rows.meta)
+        self._genomes: dict[str, GenomeRow] = {}
         for accession, node, *organism in rows.genomes:
+            key = genome_key(accession)
+            if key in self._genomes:
+                raise ValueError(f"genome {key} is listed twice")
             if found := self._resolve(node):
-                key = genome_key(accession)
-                self._genomes[key] = nodes[found].id  # the shared string
-                if organism and organism[0]:
-                    self._organisms[key] = organism[0]
+                self._genomes[key] = GenomeRow(key, nodes[found].id, (organism or [None])[0] or None)  # the shared id string
 
     def _resolve(self, id: str) -> str | None:
-        for _ in range(MAX_DEPTH):  # merged ids may chain
+        for _ in range(MAX_ALIAS_HOPS + 1):  # merged ids may chain
             if id in self._nodes:
                 return id
-            if self._aliases.get(id) is None:
+            if (id := self._aliases.get(id)) is None:
                 return None
-            id = self._aliases[id]
         return None
 
     def _get(self, id: str) -> Rec | None:
@@ -117,12 +116,6 @@ class MemoryStore:
     def of_rank(self, rank: str) -> Iterator[Rec]:
         return (rec for rec in self._nodes.values() if rec.rank == rank)
 
-    def meta(self) -> dict:
-        return self._meta
-
-    def organisms(self, keys: Sequence[str]) -> dict[str, str]:
-        return {k: self._organisms[k] for k in keys if k in self._organisms}
-
     @cached_property
     def _names_of(self) -> dict[str, list[tuple[str, str]]]:
         names: dict[str, list[tuple[str, str]]] = defaultdict(list)
@@ -137,22 +130,26 @@ class MemoryStore:
                 out[i] = [*([(rec.name, "name")] if rec.name else []), *self._names_of.get(rec.id, ())]
         return out
 
-    def genomes(self, keys: Sequence[str]) -> dict[str, str]:
-        return {k: self._genomes[k] for k in keys if k in self._genomes}
-
     @cached_property
-    def _genomes_at(self) -> dict[str, list[str]]:
+    def _genomes_by(self) -> tuple[dict[str, list[GenomeRow]], dict[str, list[str]]]:
+        """The genomes of each versionless accession, and the accessions at each node."""
+        by_base: dict[str, list[GenomeRow]] = defaultdict(list)
         at: dict[str, list[str]] = defaultdict(list)
-        for key, node in self._genomes.items():
-            at[node].append(key)
-        return at
+        for genome in self._genomes.values():
+            by_base[split_accession(genome.accession)[0]].append(genome)
+            at[genome.node].append(genome.accession)
+        return by_base, at
+
+    def genomes(self, bases: Sequence[str]) -> dict[str, list[GenomeRow]]:
+        by_base = self._genomes_by[0]
+        return {b: by_base[b] for b in bases if b in by_base}
 
     def genomes_under(self, id: str) -> dict[str, str]:
         start = self._resolve(id)
         found, stack = {}, [start] if start else []
         while stack:
             node = stack.pop()
-            found.update((key, node) for key in self._genomes_at.get(node, ()))
+            found.update((key, node) for key in self._genomes_by[1].get(node, ()))
             stack += [c.id for c in self._children.get(node, ())]
         return found
 
@@ -163,7 +160,7 @@ class MemoryStore:
         return Rows(
             self._nodes.values(),
             self._names,
-            [(old, new) for old, new in self._aliases.items()],
-            [GenomeRow(key, node, self._organisms.get(key)) for key, node in self._genomes.items()],
-            self._meta,
+            self._aliases.items(),
+            self._genomes.values(),
+            self.meta,
         )

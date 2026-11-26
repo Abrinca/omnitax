@@ -9,13 +9,14 @@ Taxonomies are read-only: ``subset``, ``prune``, ``add``, ``remove`` and
 from __future__ import annotations
 
 import gzip
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from functools import cache
 from itertools import batched, chain
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple, overload
 
 from .memory import MemoryStore
-from .store import NO_ATTRS, GenomeRow, Rec, Rows, Store, genome_key
+from .store import EMPTY, MATCHES, GenomeRow, Rec, Rows, Store, genome_bases, match_genome
 
 STANDARD_RANKS = ("domain", "phylum", "class", "order", "family", "genus", "species")
 
@@ -30,12 +31,13 @@ DEFAULT_THRESHOLD = 0.9
 #: turn an exact tie into a coin toss.
 EPSILON = 1e-9
 
-#: How ``search`` compares: each mode finds what the one before finds, then more.
-MATCHES = ("exact", "prefix", "substring", "fuzzy")
+#: How ``translate`` weighs the genomes below a node.
+WEIGHTS = ("leaf", "genome")
 
-COLUMNS = ("id", "parent", "rank", "name", "lineage", "name_lineage", "rank_lineage", "leaves", "children")
+COLUMNS = ("id", "parent", "rank", "name", "lineage", "name_lineage", "rank_lineage", "lineage_string", "leaves", "children")
 
-type Ids = str | int | Taxon | Iterable[str | int | Taxon]
+type Id = str | int | Taxon
+type Ids = Id | Iterable[Id]
 
 
 class Placement(NamedTuple):
@@ -54,18 +56,20 @@ class Placement(NamedTuple):
 
 
 class Genome(NamedTuple):
-    """What a taxonomy knows of a genome: its ``taxon`` and (when recorded) its ``organism`` name."""
+    """What a taxonomy knows of a genome: the ``accession`` it is stored under, its ``taxon``
+    and (when recorded) its ``organism`` name."""
 
+    accession: str
     taxon: Taxon
     organism: str | None
 
 
-def _id(node: Any) -> str:
+def _id(node: Id) -> str:
     return node.id if isinstance(node, Taxon) else str(node)
 
 
-def _ids(nodes: Any) -> list[str]:
-    return [_id(nodes)] if isinstance(nodes, (str, int, Taxon)) else [_id(n) for n in nodes]
+def _ids(nodes: Ids) -> list[str]:
+    return [_id(nodes)] if isinstance(nodes, str | int | Taxon) else [_id(n) for n in nodes]
 
 
 def _slots(lineage: Sequence[Rec], ranks: Sequence[str]) -> list[Rec | None]:
@@ -79,6 +83,15 @@ def _formal(rec: Rec) -> bool:
     return not (rec.rank == "species" and rec.attrs.get("specified_species") == 0)
 
 
+def _lineage_string(chain: Sequence[Rec], ranks: Sequence[str], sep: str, prefixes: bool) -> str:
+    """The names of a lineage on ``ranks``, root first; with ``prefixes`` each carries the first letter of its rank (``g__``) unless it has it already."""
+    slots = _slots(chain, ranks)
+    names = [rec.name if rec else "" for rec in slots]
+    if prefixes:
+        names = [name if name.startswith(prefix := f"{rank[0]}__") else prefix + name for rank, name in zip(ranks, names, strict=True)]
+    return sep.join(names)
+
+
 def _closest(chain: Sequence[Rec], ranks: Sequence[str] | None, formal: bool) -> Rec | None:
     """The last node of a lineage with one of ``ranks`` (any rank when ``None``), skipping informal species when ``formal``."""
     return next((r for r in reversed(chain) if (ranks is None or r.rank in ranks) and (not formal or _formal(r))), None)
@@ -87,16 +100,27 @@ def _closest(chain: Sequence[Rec], ranks: Sequence[str] | None, formal: bool) ->
 class Taxon:
     """A node, bound to its taxonomy.  Immutable; equal when taxonomy and id are."""
 
-    __slots__ = ("taxonomy", "_rec")
+    __slots__ = ("_rec", "taxonomy")
 
     def __init__(self, taxonomy: Taxonomy, rec: Rec) -> None:
         self.taxonomy = taxonomy
         self._rec = rec
 
-    id = property(lambda self: self._rec.id)
-    name = property(lambda self: self._rec.name)
-    rank = property(lambda self: self._rec.rank)
-    attrs = property(lambda self: self._rec.attrs)
+    @property
+    def id(self) -> str:
+        return self._rec.id
+
+    @property
+    def name(self) -> str:
+        return self._rec.name
+
+    @property
+    def rank(self) -> str:
+        return self._rec.rank
+
+    @property
+    def attrs(self) -> Mapping[str, object]:
+        return self._rec.attrs
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Taxon) and (self.taxonomy, self.id) == (other.taxonomy, other.id)
@@ -126,7 +150,7 @@ class Taxon:
     def _lineage(self) -> list[Rec]:
         return self.taxonomy.store.ancestors([self.id])[self.id]
 
-    def lineage(self, ranks: Sequence[str] | None = None, root: Any = None) -> list[Taxon] | list[Taxon | None]:
+    def lineage(self, ranks: Sequence[str] | None = None, root: Id | None = None) -> list[Taxon] | list[Taxon | None]:
         """Root to this node; with ``ranks``, one slot per rank (``None`` where missing).  ``root``
         (an id or taxon) starts the lineage at that ancestor instead; it is empty (all slots
         ``None``) when ``root`` is not an ancestor of this node."""
@@ -136,6 +160,12 @@ class Taxon:
             chain = chain[start:] if start is not None else []
         recs = chain if ranks is None else _slots(chain, ranks)
         return [self.taxonomy._taxon(r) if r else None for r in recs]  # type: ignore[return-value]
+
+    def lineage_string(self, ranks: Sequence[str] = STANDARD_RANKS, sep: str = ";", prefixes: bool = True) -> str:
+        """The names of the lineage on ``ranks``, root first: ``d__Bacteria;p__Pseudomonadota;...;s__Escherichia coli``,
+        GTDB's format (a missing rank stays empty: ``g__``).  ``prefixes=False``: the bare names.
+        The prefix is the first letter of the rank, and a name that has it already (GTDB's) does not get it twice."""
+        return _lineage_string(self._lineage(), ranks, sep, prefixes)
 
     def at(self, rank: str) -> Taxon | None:
         """This node or its ancestor of ``rank``."""
@@ -155,16 +185,64 @@ class Taxon:
         return [self.taxonomy._taxon(r) for r, leaf in self.taxonomy._descend([self._rec]) if leaf]
 
 
+def _votes(lineages: Mapping[str, list[Rec]], weights: Mapping[str, float], skip: set[str]) -> list[tuple[list[Rec], float]]:
+    """Who votes, as ``(lineage, weight)`` merged per leaf node: the ids with a lineage that does not pass through ``skip``."""
+    merged: dict[str, tuple[list[Rec], float]] = {}
+    for key, weight in weights.items():
+        chain = lineages.get(key)
+        if chain and not any(r.id in skip for r in chain):
+            merged[chain[-1].id] = (chain, merged.get(chain[-1].id, (chain, 0.0))[1] + weight)
+    return list(merged.values())
+
+
+def _lca(paths: Sequence[Sequence[str]]) -> str | None:
+    """The last id the paths (lineages, root first) share."""
+    common = []
+    for column in zip(*paths, strict=False):
+        if len(set(column)) > 1:
+            break
+        common.append(column[0])
+    return common[-1] if common else None
+
+
+def _decide(votes: Sequence[tuple[list[Rec], float]], threshold: float | None, top: float | None) -> str | None:
+    """The id of the consensus node of ``votes`` (see :meth:`Taxonomy.consensus`)."""
+    if threshold is not None and top is not None:
+        raise ValueError("give threshold or top, not both")
+    paths = [([r.id for r in chain], weight) for chain, weight in votes]
+    total = sum(weight for _, weight in paths)
+    if not paths:
+        return None
+    if top is not None:
+        chosen, covered = [], 0.0
+        for path, weight in sorted(paths, key=lambda p: (-round(p[1], 9), -len(p[0]), p[0][-1])):
+            chosen.append(path)
+            covered += weight
+            if covered >= top * total * (1 - EPSILON):
+                break
+        return _lca(chosen)
+    threshold = DEFAULT_THRESHOLD if threshold is None else threshold
+    if threshold >= 1.0:
+        return _lca([path for path, _ in paths])
+    counts: Counter[str] = Counter()
+    for path, weight in paths:
+        for id in path:
+            counts[id] += weight
+    best = min(  # the deeper node, then the heavier, then the smaller id
+        ((-depth, -counts[id], id) for path, _ in paths for depth, id in enumerate(path) if counts[id] > threshold * total * (1 + EPSILON)),
+        default=None,
+    )
+    return best[2] if best else None
+
+
 class Taxonomy:
     """A read-only taxonomy of any ``kind`` (``ncbi``, ``gtdb``, ``silva``, ``custom``, ...)."""
 
-    def __init__(
-        self, store: Store, kind: str = "custom", version: str | None = None, sources: Sequence[str] = ()
-    ) -> None:
+    def __init__(self, store: Store, kind: str = "custom", version: str | None = None, sources: Sequence[str] = ()) -> None:
         self.store, self.kind, self.version, self.sources = store, kind, version, tuple(sources)
 
     @classmethod
-    def from_rows(cls, rows: Rows, kind: str = "custom", version: str | None = None, sources=()) -> Taxonomy:
+    def from_rows(cls, rows: Rows, kind: str = "custom", version: str | None = None, sources: Sequence[str] = ()) -> Taxonomy:
         return cls(MemoryStore(rows), kind, version, sources)
 
     def close(self) -> None:
@@ -186,7 +264,7 @@ class Taxonomy:
     def _derive(self, rows: Rows) -> Taxonomy:
         return Taxonomy.from_rows(rows, self.kind, self.version, self.sources)
 
-    def _descend(self, recs: Sequence[Rec]) -> Iterator[tuple[Rec, bool]]:
+    def _descend(self, recs: Iterable[Rec]) -> Iterator[tuple[Rec, bool]]:
         """``recs`` and everything below them, level by level, with whether each is a leaf."""
         level = list(recs)
         while level:
@@ -197,18 +275,18 @@ class Taxonomy:
 
     # -- lookup -------------------------------------------------------------
 
-    def __getitem__(self, id: str | int | Taxon) -> Taxon:
+    def __getitem__(self, id: Id) -> Taxon:
         if (taxon := self.get(id)) is None:
             raise KeyError(_id(id))
         return taxon
 
     def __contains__(self, id: object) -> bool:
-        return self.get(id) is not None  # type: ignore[arg-type]
+        return isinstance(id, str | int | Taxon) and self.get(id) is not None
 
-    def get(self, id: str | int | Taxon) -> Taxon | None:
+    def get(self, id: Id) -> Taxon | None:
         return self.many([id])[0]
 
-    def many(self, ids: Iterable[str | int | Taxon]) -> list[Taxon | None]:
+    def many(self, ids: Iterable[Id]) -> list[Taxon | None]:
         """One batched lookup; ``None`` where an id is unknown or deleted."""
         keys = [_id(i) for i in ids]
         found = self.store.nodes(keys)
@@ -232,144 +310,98 @@ class Taxonomy:
         """Tables about the whole taxonomy.  NCBI: ``divisions`` (``{"0": {"code": "BCT", "name":
         "Bacteria"}}``) and ``genetic_codes`` (``{"11": {"name": ..., "amino_acids": ..., "starts": ...}}``);
         the ids are those in a node's attrs (``division``, ``genetic_code``, ...), as strings."""
-        return self.store.meta()
-
-    def genome(self, accession: str) -> Taxon | None:
-        """The node of a genome, by any accession: ``GCF_000005845.2``, ``GCA_000005845`` and
-        ``RS_GCF_000005845.1`` are one genome (see :func:`omnitax.store.genome_key`)."""
-        node = self.store.genomes([genome_key(accession)]).get(genome_key(accession))
-        return self.get(node) if node else None
-
-    def genomes(self, accessions: Iterable[str]) -> dict[str, Genome]:
-        """Several genomes at once, keyed by the accession as given: their taxon and organism
-        name.  Unknown accessions are left out."""
-        accessions = list(accessions)
-        keys = [genome_key(a) for a in accessions]
-        nodes, organisms = self.store.genomes(keys), self.store.organisms(keys)
-        taxa = dict(zip(nodes.values(), self.many(nodes.values())))
-        return {a: Genome(taxa[nodes[k]], organisms.get(k)) for a, k in zip(accessions, keys) if k in nodes and taxa[nodes[k]]}
+        return self.store.meta
 
     @property
     def uninformative(self) -> tuple[str, ...]:
         return UNINFORMATIVE.get(self.kind, ())
 
+    # -- genomes ------------------------------------------------------------
+
+    def _match(self, accessions: Iterable[str], gca_gcf: bool = False) -> dict[str, list[GenomeRow]]:
+        """The stored genomes each accession stands for (:func:`~omnitax.store.match_genome`); unknown ones are left out."""
+        accessions = list(accessions)
+        stored = self.store.genomes(genome_bases(accessions, gca_gcf))
+        matches = {a: match_genome(a, stored, gca_gcf) for a in accessions}
+        return {a: m for a, m in matches.items() if m}
+
+    def genomes(self, accessions: Iterable[str], gca_gcf: bool = False) -> dict[str, Genome | list[str]]:
+        """Several genomes at once, keyed by the accession as given.  An accession finds the genome
+        stored under it; failing that (``RS_``/``GB_`` prefixes and upper or lower case do not matter),
+        the one stored version of its number if there is exactly one (``GCF_000005845.2`` finds
+        ``GCF_000005845.1``, ``GCF_000005845`` finds the only version).  ``gca_gcf``: ``GCA_`` and
+        ``GCF_`` accessions of one number are one genome, otherwise they are two.
+
+        The answer holds a :class:`Genome` for each accession that finds one genome, the list of the
+        stored accessions for each one that is ambiguous (several versions, say) and nothing for the unknown."""
+        matches = self._match(accessions, gca_gcf)
+        nodes = sorted({m[0].node for m in matches.values() if len(m) == 1})
+        taxa = dict(zip(nodes, self.many(nodes), strict=True))
+        out: dict[str, Genome | list[str]] = {}
+        for accession, found in matches.items():
+            if len(found) > 1:
+                out[accession] = [g.accession for g in found]
+            elif taxon := taxa[found[0].node]:
+                out[accession] = Genome(found[0].accession, taxon, found[0].organism)
+        return out
+
+    def genome(self, accession: str, gca_gcf: bool = False) -> Genome | None:
+        """One genome by accession (see :meth:`genomes`); ``None`` when unknown or ambiguous."""
+        found = self.genomes([accession], gca_gcf).get(accession)
+        return found if isinstance(found, Genome) else None
+
     # -- consensus ----------------------------------------------------------
 
     def lca(self, nodes: Ids) -> Taxon | None:
-        return self.consensus(_ids(nodes), threshold=1.0)
+        return self.consensus(nodes, threshold=1.0)
 
-    def consensus(
-        self,
-        nodes: Mapping[Any, float] | Iterable[Any],
-        threshold: float | None = None,
-        *,
-        top: float | None = None,
-        exclude: Ids = (),
-        ranks: Sequence[str] | None = None,
-        formal: bool = False,
-        details: bool = False,
-    ) -> Taxon | Placement | None:
+    @overload
+    def consensus(self, nodes: Mapping[Id, float] | Ids, threshold: float | None = None, *, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, details: Literal[False] = False) -> Taxon | None: ...
+    @overload
+    def consensus(self, nodes: Mapping[Id, float] | Ids, threshold: float | None = None, *, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, details: Literal[True]) -> Placement: ...
+    def consensus(self, nodes, threshold=None, *, top=None, exclude=(), ranks=None, formal=False, details=False):
         """The node that best summarizes ``nodes`` (ids, or ``{id: weight}``).
 
         ``threshold=t`` (default 0.9): the deepest node that strictly more than ``t`` of the
         weight has as ancestor-or-self (``1.0``: the strict LCA).  ``top=p``: the most common
-        nodes (ties: the deeper, then the smaller id) until they cover ``p`` of the weight, then
-        their LCA.  Giving both is an error.  Nodes in or below ``exclude`` and unknown ids do
-        not vote.  ``ranks``/``formal`` lift the answer to :meth:`Taxon.closest`, which is
-        ``None`` when nothing at or above the result has one of the ``ranks``: the signal to
-        try a larger clade.  ``details=True`` returns a :class:`Placement` (the taxon, its
-        support, the voting weight and the votes) instead of the taxon.
+        nodes until they cover ``p`` of the weight, then their LCA.  Giving both is an error.
+        Ties are broken the same way everywhere: the deeper node wins, then the smaller id.
+        Nodes in or below ``exclude`` and unknown ids do not vote.  ``ranks``/``formal`` lift the
+        answer to :meth:`Taxon.closest`, which is ``None`` when nothing at or above the result has
+        one of the ``ranks``: the signal to try a larger clade.  ``details=True`` returns a
+        :class:`Placement` (the taxon, its support, the voting weight and the votes) instead of the taxon.
         """
-        taxon, votes = self._consensus(nodes, threshold, top, exclude, ranks, formal)
+        weights = {_id(k): w for k, w in nodes.items()} if isinstance(nodes, Mapping) else Counter(_ids(nodes))
+        lineages = self.store.ancestors(list(weights), attrs=formal)  # only ids vote; attrs tell the informal species
+        skip = {r.id for r in self.store.nodes(_ids(exclude)).values()}
+        votes = _votes(lineages, weights, skip)
+        taxon = self._answer(_decide(votes, threshold, top), votes, ranks, formal)
         return self._placement(taxon, votes) if details else taxon
 
-    def _consensus(self, nodes, threshold, top, exclude, ranks, formal, finish=None, lineages=None, skip=None):
-        """``(taxon, votes)``: the answer, and every vote as ``(lineage ids, weight)``.  ``finish``
-        may still move the answer (translate's cap); ``lineages`` (fetched with ``attrs=formal``)
-        and ``skip`` (the ids under ``exclude``) save translate a second round trip for what it
-        already knows."""
-        if threshold is not None and top is not None:
-            raise ValueError("give threshold or top, not both")
-        threshold = DEFAULT_THRESHOLD if threshold is None else threshold
-        if isinstance(nodes, Mapping):
-            weights: Mapping[str, float] = {_id(k): w for k, w in nodes.items()}
-        else:
-            weights = Counter(_ids(nodes))
-        if lineages is None:
-            lineages = self.store.ancestors(list(weights), attrs=formal)  # only ids vote; attrs tell the informal species
-        if skip is None:
-            skip = {r.id for r in self.store.nodes(_ids(exclude)).values()}
-        voting: dict[str, tuple[list[str], float]] = {}  # leaf id -> lineage ids, weight
-        chains: dict[str, list[Rec]] = {}
-        for key, weight in weights.items():
-            if key in lineages and not any(r.id in skip for r in lineages[key]):
-                ids = [r.id for r in lineages[key]]
-                voting[ids[-1]] = (ids, voting.get(ids[-1], (ids, 0))[1] + weight)
-                chains[ids[-1]] = lineages[key]
-        votes = list(voting.values())
-        chosen = votes
-        if top is not None:
-            total, chosen, covered = sum(w for _, w in votes), [], 0.0
-            for ids, weight in sorted(votes, key=lambda v: (-round(v[1], 9), -len(v[0]), v[0][-1])):
-                chosen.append((ids, weight))
-                covered += weight
-                if covered >= top * total * (1 - EPSILON):
-                    break
-            threshold = 1.0
-        found = self._vote(chosen, threshold)
-        taxon = None
-        if found:  # the lineage of any vote below it holds it and its ancestors
-            chain = next(chains[ids[-1]] for ids, _ in votes if found in ids)
-            chain = chain[: next(i for i, r in enumerate(chain) if r.id == found) + 1]
-            rec = _closest(chain, ranks, formal) if ranks is not None or formal else chain[-1]
-            taxon = self.get(rec.id) if rec else None
-        if taxon and finish:
-            taxon = finish(taxon)
-        return taxon, votes
+    def _answer(self, found: str | None, votes: Sequence[tuple[list[Rec], float]], ranks: Sequence[str] | None, formal: bool) -> Taxon | None:
+        """The node ``found`` (on the lineage of some vote), lifted to its closest of ``ranks``."""
+        if found is None:
+            return None
+        chain = next(c for c, _ in votes if any(r.id == found for r in c))  # the lineage of any vote below it holds it and its ancestors
+        chain = chain[: next(i for i, r in enumerate(chain) if r.id == found) + 1]
+        rec = _closest(chain, ranks, formal) if ranks is not None or formal else chain[-1]
+        return self.get(rec.id) if rec else None  # fetched again: the lineage may have come without attrs
 
-    def _placement(self, taxon: Taxon | None, votes: list[tuple[list[str], float]]) -> Placement:
-        support = sum(w for ids, w in votes if taxon and taxon.id in ids)
-        taxa = dict(zip((ids[-1] for ids, _ in votes), self.many([ids[-1] for ids, _ in votes])))
-        ordered = sorted(((taxa[ids[-1]], w) for ids, w in votes), key=lambda v: (-v[1], v[0].id))
+    def _placement(self, taxon: Taxon | None, votes: Sequence[tuple[list[Rec], float]]) -> Placement:
+        support = sum(w for chain, w in votes if taxon and any(r.id == taxon.id for r in chain))
+        leaves = [chain[-1].id for chain, _ in votes]
+        taxa = dict(zip(leaves, self.many(leaves), strict=True))
+        ordered = sorted(((taxa[chain[-1].id], w) for chain, w in votes), key=lambda v: (-v[1], v[0].id))
         return Placement(taxon, support, sum(w for _, w in votes), ordered)
 
-    @staticmethod
-    def _vote(votes: Sequence[tuple[list[str], float]], threshold: float) -> str | None:
-        if not votes:
-            return None
-        if threshold >= 1.0:  # strict LCA: the longest common prefix of the lineages
-            common = votes[0][0]
-            for ids, _ in votes[1:]:
-                size = next((i for i, (a, b) in enumerate(zip(common, ids)) if a != b), min(len(common), len(ids)))
-                common = common[:size]
-            return common[-1] if common else None
-        total = sum(w for _, w in votes)
-        counts: Counter[str] = Counter()
-        for ids, weight in votes:
-            for id in ids:
-                counts[id] += weight
-        best = max(  # deepest first, then heaviest
-            ((depth, counts[id], id) for ids, _ in votes for depth, id in enumerate(ids) if counts[id] > threshold * total * (1 + EPSILON)),
-            default=None,
-        )
-        return best[2] if best else None
-
-    def translate(
-        self,
-        node: str | int | Taxon,
-        other: Taxonomy,
-        *,
-        weight: str = "leaf",
-        cap: bool = False,
-        threshold: float | None = None,
-        top: float | None = None,
-        exclude: Ids = (),
-        ranks: Sequence[str] | None = None,
-        formal: bool = False,
-        details: bool = False,
-    ) -> Taxon | Placement | None:
+    @overload
+    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool = False, gca_gcf: bool = False, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, details: Literal[False] = False) -> Taxon | None: ...
+    @overload
+    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool = False, gca_gcf: bool = False, threshold: float | None = None, top: float | None = None, exclude: Ids = (), ranks: Sequence[str] | None = None, formal: bool = False, details: Literal[True]) -> Placement: ...
+    def translate(self, node, other, *, weight="leaf", cap=False, gca_gcf=False, threshold=None, top=None, exclude=(), ranks=None, formal=False, details=False):
         """``node`` as a node of ``other``: the consensus (see :meth:`consensus`) of the nodes of
-        ``other`` that hold the genomes below ``node``.  Needs genomes in both taxonomies.
+        ``other`` that hold the genomes below ``node``.  Needs genomes in both taxonomies, joined
+        by accession as in :meth:`genomes` (``gca_gcf`` as there; an ambiguous accession does not vote).
 
         ``weight="leaf"`` (default): every node of the subtree that holds genomes (the leaves, in
         practice) votes with total weight 1, split equally among its genomes in ``other``, so a
@@ -384,22 +416,26 @@ class Taxonomy:
         :class:`Placement` whose ``votes`` are the distribution of the genomes over ``other``
         (multitax's ``translate(counts=True)``).
         """
-        if weight not in ("leaf", "genome"):
-            raise ValueError("weight is 'leaf' or 'genome'")
+        if weight not in WEIGHTS:
+            raise ValueError(f"weight is one of {', '.join(WEIGHTS)}")
         source = self[node]
-        mapped = other.store.genomes(list((under := self.store.genomes_under(source.id))))
+        under = self.store.genomes_under(source.id)  # accession -> the source node holding it
+        mapped = {a: m[0].node for a, m in other._match(under, gca_gcf).items() if len(m) == 1}
         skip = {r.id for r in other.store.nodes(_ids(exclude)).values()}
         lineages = other.store.ancestors(sorted(set(mapped.values())), attrs=formal)  # one fetch, for the exclusion and the vote
         if skip:  # genomes of excluded nodes do not vote, nor share a leaf's weight
-            mapped = {k: n for k, n in mapped.items() if not any(r.id in skip for r in lineages.get(n, ()))}
+            mapped = {a: n for a, n in mapped.items() if not any(r.id in skip for r in lineages.get(n, ()))}
         if weight == "genome":
             counts: Counter[str] = Counter(mapped.values())
         else:
-            size = Counter(under[key] for key in mapped)  # genomes with a node in ``other``, per source node
+            size = Counter(under[a] for a in mapped)  # genomes with a node in ``other``, per source node
             counts = Counter()
-            for key, target in mapped.items():
-                counts[target] += 1 / size[under[key]]
-        taxon, votes = other._consensus(counts, threshold, top, exclude, ranks, formal, (lambda t: self._capped(source, t)) if cap else None, lineages, skip)
+            for accession, target in mapped.items():
+                counts[target] += 1 / size[under[accession]]
+        votes = _votes(lineages, counts, skip)
+        taxon = other._answer(_decide(votes, threshold, top), votes, ranks, formal)
+        if taxon and cap:
+            taxon = self._capped(source, taxon)
         return other._placement(taxon, votes) if details else taxon
 
     @staticmethod
@@ -419,19 +455,17 @@ class Taxonomy:
     def subset(self, ids: Ids, descendants: bool = False) -> Taxonomy:
         """The nodes ``ids`` with their ancestors (and with ``descendants`` everything below)."""
         start = self.store.nodes(_ids(ids))
-        keep = {r.id for chain_ in self.store.ancestors(list(start), attrs=False).values() for r in chain_}
+        keep = {r.id for lineage in self.store.ancestors(list(start), attrs=False).values() for r in lineage}
         if descendants:
-            keep |= {r.id for r, _ in self._descend(list(start.values()))}
+            keep |= {r.id for r, _ in self._descend(start.values())}
         return self._derive(self._filtered(keep))
 
     def prune(self, ids: Ids, keep: bool = False) -> Taxonomy:
-        """Without the nodes ``ids`` and everything below them (``keep``: they stay, as leaves).
-        Genomes of removed nodes are dropped."""
+        """Without the nodes ``ids`` and everything below them (``keep``: they stay, as leaves, unless
+        another of them lies above).  Genomes of removed nodes are dropped."""
         start = self.store.nodes(_ids(ids))
-        drop = {r.id for r, _ in self._descend(list(start.values()))}
-        if keep:
-            drop -= {r.id for r in start.values()}
-        return self._derive(self._filtered(drop, invert=True))
+        top = [child for kids in self.store.children([r.id for r in start.values()]).values() for child in kids] if keep else start.values()
+        return self._derive(self._filtered({r.id for r, _ in self._descend(top)}, invert=True))
 
     def _filtered(self, ids: set[str], invert: bool = False) -> Rows:
         rows = self.store.rows()
@@ -444,16 +478,16 @@ class Taxonomy:
             rows.meta,
         )
 
-    def add(self, id: str | int, parent: str | int | Taxon | None, name: str | None = None, rank: str = "no rank", **attrs: object) -> Taxonomy:
+    def add(self, id: str | int, parent: Id | None, name: str | None = None, rank: str = "no rank", **attrs: object) -> Taxonomy:
         """With one more node (``parent=None``: a root)."""
         if self.get(id) is not None:
             raise ValueError(f"{id} exists already")
         parent_id = None if parent is None else self[parent].id
-        rec = Rec(str(id), parent_id, rank, name if name is not None else str(id), attrs or NO_ATTRS)
+        rec = Rec(str(id), parent_id, rank, name if name is not None else str(id), attrs or EMPTY)
         rows = self.store.rows()
         return self._derive(rows._replace(nodes=chain(rows.nodes, [rec])))
 
-    def remove(self, id: str | int | Taxon) -> Taxonomy:
+    def remove(self, id: Id) -> Taxonomy:
         """Without one node; its children and genomes move to its parent."""
         gone = self[id]._rec
         rows = self.store.rows()
@@ -469,7 +503,7 @@ class Taxonomy:
 
     def with_genomes(self, genomes: Iterable[tuple]) -> Taxonomy:
         """With more genomes, ``(accession, node id)`` or ``(accession, node id, organism)``, e.g.
-        GTDB's genome to NCBI taxid links."""
+        GTDB's genome to NCBI taxid links.  An accession the taxonomy has already is an error."""
         rows = self.store.rows()
         return self._derive(rows._replace(genomes=chain(rows.genomes, (GenomeRow(*g) for g in genomes))))
 
@@ -483,16 +517,16 @@ class Taxonomy:
     # -- reports ------------------------------------------------------------
 
     def stats(self) -> dict[str, Any]:
-        rows, ranks, parents = self.store.rows(), Counter(), set()
+        rows, rank_of, parents = self.store.rows(), {}, set()
         for rec in rows.nodes:
-            ranks[rec.rank] += 1
+            rank_of[rec.id] = rec.rank
             parents.add(rec.parent)
-        leaves = [r.rank for r in self.store.rows().nodes if r.id not in parents]
+        leaf_ranks = Counter(rank for id, rank in rank_of.items() if id not in parents)
         return {
-            "nodes": sum(ranks.values()),
-            "leaves": len(leaves),
-            "ranks": ranks,
-            "leaf_ranks": Counter(leaves),
+            "nodes": len(rank_of),
+            "leaves": leaf_ranks.total(),
+            "ranks": Counter(rank_of.values()),
+            "leaf_ranks": leaf_ranks,
             "aliases": sum(1 for _ in rows.aliases),
             "genomes": sum(1 for _ in rows.genomes),
         }
@@ -509,28 +543,38 @@ class Taxonomy:
         """One line per node (``.gz`` paths are compressed).  ``columns``: id, parent, rank,
         name, lineage, name_lineage, rank_lineage (ids, names or ranks from the root down;
         with ``ranks``, one slot per rank and only nodes of those ranks are written),
+        lineage_string (:meth:`Taxon.lineage_string`, on ``ranks`` or the standard ones),
         leaves, children (ids)."""
         if bad := [c for c in columns if c not in COLUMNS]:
             raise ValueError(f"unknown columns {bad}; choose from {COLUMNS}")
-        join = lambda items: sep_multi.join(items)  # noqa: E731
+        join = sep_multi.join
+        kids: dict[str, list[str]] = defaultdict(list)
+        if "children" in columns or "leaves" in columns:
+            for rec in self.store.rows().nodes:
+                if rec.parent:
+                    kids[rec.parent].append(rec.id)
+
+        @cache
+        def leaves(id: str) -> list[str]:
+            return [leaf for kid in kids[id] for leaf in leaves(kid)] if id in kids else [id]
+
+        fields: dict[str, Callable[[Rec, list[Rec], list[Rec | None]], str]] = {
+            "id": lambda r, lineage, line: r.id,
+            "parent": lambda r, lineage, line: r.parent or "",
+            "rank": lambda r, lineage, line: r.rank,
+            "name": lambda r, lineage, line: r.name,
+            "lineage": lambda r, lineage, line: join(x.id if x else "" for x in line),
+            "name_lineage": lambda r, lineage, line: join(x.name if x else "" for x in line),
+            "rank_lineage": lambda r, lineage, line: join(x.rank if x else "" for x in line),
+            "lineage_string": lambda r, lineage, line: _lineage_string(lineage, ranks or STANDARD_RANKS, ";", True),
+            "children": lambda r, lineage, line: join(kids.get(r.id, ())),
+            "leaves": lambda r, lineage, line: join(leaves(r.id)),
+        }
         with (gzip.open if str(path).endswith(".gz") else open)(path, "wt") as out:
             nodes = (r for r in self.store.rows().nodes if ranks is None or r.rank in ranks)
             for batch in batched(nodes, 1000):
-                ids = [r.id for r in batch]
-                lineages = self.store.ancestors(ids, attrs=False) if any("lineage" in c for c in columns) else {}
-                kids = self.store.children(ids) if "children" in columns else {}
+                lineages = self.store.ancestors([r.id for r in batch], attrs=False) if any("lineage" in c for c in columns) else {}
                 for rec in batch:
-                    line = lineages.get(rec.id, [])
-                    line = line if ranks is None else _slots(line, ranks)
-                    fields = {
-                        "id": lambda: rec.id,
-                        "parent": lambda: rec.parent or "",
-                        "rank": lambda: rec.rank,
-                        "name": lambda: rec.name,
-                        "lineage": lambda: join(r.id if r else "" for r in line),
-                        "name_lineage": lambda: join(r.name if r else "" for r in line),
-                        "rank_lineage": lambda: join(r.rank if r else "" for r in line),
-                        "children": lambda: join(c.id for c in kids.get(rec.id, ())),
-                        "leaves": lambda: join(t.id for t in self._taxon(rec).leaves()),
-                    }
-                    out.write(sep.join(fields[c]() for c in columns) + "\n")
+                    lineage = lineages.get(rec.id, [])
+                    line = lineage if ranks is None else _slots(lineage, ranks)
+                    out.write(sep.join(fields[c](rec, lineage, line) for c in columns) + "\n")

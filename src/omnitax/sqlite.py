@@ -14,16 +14,18 @@ import os
 import re
 import sqlite3
 import threading
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from functools import cached_property
+from itertools import batched
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from .dbwrite import SCHEMA_VERSION
-from .store import NO_ATTRS, GenomeRow, Rec, Rows, pick
+from .store import EMPTY, MAX_ALIAS_HOPS, MAX_DEPTH, GenomeRow, Rec, Rows
 
-MAX_DEPTH = 10_000
+#: ``PRAGMA user_version`` of the layout; other files are refused.
+SCHEMA_VERSION = 4
+
 CHUNK = 500  # ids per IN (...)
 
 FUZZY_CANDIDATES = 600  # names re-ranked per query
@@ -71,13 +73,27 @@ def list_taxonomies(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
     aliases, genomes."""
     rows = connect(path).execute(f"SELECT {', '.join(_COLUMNS)} FROM taxonomy ORDER BY kind, id").fetchall()
     return [
-        {**dict(zip(_COLUMNS, r)), "label": f"{r[1]}:{r[2]}" if r[2] else r[1], "sources": json.loads(r[3]), "fuzzy": bool(r[5])}
+        {**dict(zip(_COLUMNS, r, strict=True)), "label": f"{r[1]}:{r[2]}" if r[2] else r[1], "sources": json.loads(r[3]), "fuzzy": bool(r[5])}
         for r in rows
     ]
 
 
-def _marks(count: int) -> str:
-    return ",".join("?" * count)
+def _version_key(version: str) -> tuple:
+    return tuple(int(part) if part.isdigit() else -1 for part in re.split(r"[._-]", version))
+
+
+def pick(entries: Sequence[Mapping], label: str | None, where: str = "here") -> Mapping:
+    """The entry (``kind``, ``version``) that ``label`` names: ``kind:version``, a bare ``kind``
+    for its newest version (the highest number, else the last added), or no label when there is
+    just one taxonomy."""
+    kind, _, version = (label or "").partition(":")
+    found = [e for e in entries if kind in ("", e["kind"]) and version in ("", e["version"])]
+    if not found:
+        have = ", ".join(e["label"] for e in entries) or "none"
+        raise KeyError(f"no taxonomy {label!r} {where} (there is: {have})")
+    if len(found) > 1 and not kind:
+        raise KeyError(f"several taxonomies {where}, name one: " + ", ".join(e["label"] for e in found))
+    return max(found, key=lambda e: (_version_key(e["version"]), e["id"]))  # ties: the one added last
 
 
 class SqliteStore:
@@ -91,6 +107,7 @@ class SqliteStore:
         return connect(self.path)
 
     def close(self) -> None:
+        """Close the calling thread's connection (other threads keep theirs)."""
         if entry := _local.__dict__.setdefault("connections", {}).pop(self.path, None):
             entry[1].close()
 
@@ -99,38 +116,34 @@ class SqliteStore:
         rows = self._db.execute("SELECT id, json FROM attrs WHERE taxonomy = ?", (self.id,))
         return {i: MappingProxyType(json.loads(text)) for i, text in rows}
 
+    @cached_property
+    def meta(self) -> Mapping[str, object]:
+        return json.loads(self._db.execute("SELECT meta FROM taxonomy WHERE id = ?", (self.id,)).fetchone()[0])
+
     def _rec(self, row: Sequence[Any]) -> Rec:
-        return Rec(row[0], row[1], row[2], row[3], self._attrs[row[4]] if row[4] else NO_ATTRS)
+        return Rec(row[0], row[1], row[2], row[3], self._attrs[row[4]] if row[4] else EMPTY)
+
+    def _in(self, sql: str, keys: Iterable[Any]) -> Iterator[tuple]:
+        """The rows of ``sql`` (``... WHERE taxonomy = ? AND col IN ({marks})``) for ``keys``, a chunk at a time."""
+        for chunk in batched(keys, CHUNK):
+            yield from self._db.execute(sql.format(marks=",".join("?" * len(chunk))), [self.id, *chunk])
 
     _NODE = "SELECT n.id, n.parent, n.rank, n.name, n.attrs FROM node n"
 
     def _fetch(self, ids: Iterable[str]) -> dict[str, Rec]:
-        ids, found = list(ids), {}
-        for start in range(0, len(ids), CHUNK):
-            chunk = ids[start : start + CHUNK]
-            for row in self._db.execute(f"{self._NODE} WHERE n.taxonomy = ? AND n.id IN ({_marks(len(chunk))})", [self.id, *chunk]):
-                found[row[0]] = self._rec(row)
-        return found
+        return {row[0]: self._rec(row) for row in self._in(f"{self._NODE} WHERE n.taxonomy = ? AND n.id IN ({{marks}})", ids)}
 
     def nodes(self, ids: Sequence[str]) -> dict[str, Rec]:
         found: dict[str, Rec] = {}
         pending = {i: i for i in ids}  # asked -> id to look for (aliases are followed)
-        for _ in range(5):
+        for _ in range(MAX_ALIAS_HOPS + 1):
+            recs = self._fetch(set(pending.values()))
+            found.update((asked, recs[current]) for asked, current in pending.items() if current in recs)
+            pending = {asked: current for asked, current in pending.items() if current not in recs}
+            moved = dict(self._in("SELECT old, new FROM alias WHERE taxonomy = ? AND new IS NOT NULL AND old IN ({marks})", set(pending.values())))
+            pending = {asked: moved[current] for asked, current in pending.items() if current in moved}
             if not pending:
                 break
-            recs = self._fetch(set(pending.values()))
-            missing = {}
-            for asked, current in pending.items():
-                if current in recs:
-                    found[asked] = recs[current]
-                else:
-                    missing[asked] = current
-            moved = {}
-            wanted = sorted(set(missing.values()))
-            for start in range(0, len(wanted), CHUNK):
-                chunk = wanted[start : start + CHUNK]
-                moved.update(self._db.execute(f"SELECT old, new FROM alias WHERE taxonomy = ? AND new IS NOT NULL AND old IN ({_marks(len(chunk))})", [self.id, *chunk]))
-            pending = {asked: moved[current] for asked, current in missing.items() if current in moved}
         return found
 
     def ancestors(self, ids: Sequence[str], attrs: bool = True) -> dict[str, list[Rec]]:
@@ -153,60 +166,37 @@ class SqliteStore:
 
     def children(self, ids: Sequence[str]) -> dict[str, list[Rec]]:
         start = self.nodes(ids)
-        current = sorted({rec.id for rec in start.values()})
         kids: dict[str, list[Rec]] = {}
-        for begin in range(0, len(current), CHUNK):
-            chunk = current[begin : begin + CHUNK]
-            sql = f"SELECT n.parent, n.id, n.parent, n.rank, n.name, n.attrs FROM node n INDEXED BY node_by_parent WHERE n.taxonomy = ? AND n.parent IN ({_marks(len(chunk))})"
-            for row in self._db.execute(sql, [self.id, *chunk]):
-                kids.setdefault(row[0], []).append(self._rec(row[1:]))
+        sql = "SELECT n.parent, n.id, n.parent, n.rank, n.name, n.attrs FROM node n INDEXED BY node_by_parent WHERE n.taxonomy = ? AND n.parent IN ({marks})"
+        for row in self._in(sql, sorted({rec.id for rec in start.values()})):
+            kids.setdefault(row[0], []).append(self._rec(row[1:]))
         return {asked: kids[rec.id] for asked, rec in start.items() if rec.id in kids}
 
     def names(self, ids: Sequence[str]) -> dict[str, list[tuple[str, str]]]:
         start = self.nodes(ids)
-        current = sorted({rec.id for rec in start.values()})
         names: dict[str, list[tuple[str, str]]] = {}
-        for begin in range(0, len(current), CHUNK):
-            chunk = current[begin : begin + CHUNK]
-            sql = f"SELECT node, name, class FROM name WHERE taxonomy = ? AND node IN ({_marks(len(chunk))}) ORDER BY id"
-            for node, name, cls in self._db.execute(sql, [self.id, *chunk]):
-                names.setdefault(node, []).append((name, cls))
+        for node, name, cls in self._in("SELECT node, name, class FROM name WHERE taxonomy = ? AND node IN ({marks}) ORDER BY id", sorted({rec.id for rec in start.values()})):
+            names.setdefault(node, []).append((name, cls))
         return {asked: names.get(rec.id, []) for asked, rec in start.items()}
 
-    def genomes(self, keys: Sequence[str]) -> dict[str, str]:
-        out = {}
-        keys = list(keys)
-        for start in range(0, len(keys), CHUNK):
-            chunk = keys[start : start + CHUNK]
-            out.update(self._db.execute(f"SELECT key, node FROM genome WHERE taxonomy = ? AND key IN ({_marks(len(chunk))})", [self.id, *chunk]))
-        return out
-
-    def organisms(self, keys: Sequence[str]) -> dict[str, str]:
-        out, keys = {}, list(keys)
-        for start in range(0, len(keys), CHUNK):
-            chunk = keys[start : start + CHUNK]
-            out.update(self._db.execute(f"SELECT key, organism FROM genome WHERE taxonomy = ? AND organism IS NOT NULL AND key IN ({_marks(len(chunk))})", [self.id, *chunk]))
-        return out
+    def genomes(self, bases: Sequence[str]) -> dict[str, list[GenomeRow]]:
+        found: dict[str, list[GenomeRow]] = {}
+        for base, *row in self._in("SELECT base, accession, node, organism FROM genome WHERE taxonomy = ? AND base IN ({marks}) ORDER BY accession", bases):
+            found.setdefault(base, []).append(GenomeRow(*row))
+        return found
 
     def of_rank(self, rank: str) -> Iterator[Rec]:
         for row in self._db.execute(f"{self._NODE} WHERE n.taxonomy = ? AND n.rank = ?", (self.id, rank)):
             yield self._rec(row)
 
-    def meta(self) -> dict:
-        return json.loads(self._db.execute("SELECT meta FROM taxonomy WHERE id = ?", (self.id,)).fetchone()[0])
-
-    def genomes_under(self, id: str) -> dict[str, str]:
+    def genomes_under(self, id: str, limit: int | None = None) -> dict[str, str]:
+        """``limit``: stop at the first level of the subtree that makes more genomes than that."""
         if not (start := self.nodes([id])):
             return {}
         keys, level = {}, [start[id].id]
-        while level:  # one query per level of the subtree: the planner is not trusted with a recursive join
-            below: list[str] = []
-            for begin in range(0, len(level), CHUNK):
-                chunk = level[begin : begin + CHUNK]
-                marks = _marks(len(chunk))
-                keys.update(self._db.execute(f"SELECT key, node FROM genome WHERE taxonomy = ? AND node IN ({marks})", [self.id, *chunk]))
-                below += [i for (i,) in self._db.execute(f"SELECT id FROM node INDEXED BY node_by_parent WHERE taxonomy = ? AND parent IN ({marks})", [self.id, *chunk])]
-            level = below
+        while level and (limit is None or len(keys) <= limit):  # one query per level: the planner is not trusted with a recursive join
+            keys.update(self._in("SELECT accession, node FROM genome WHERE taxonomy = ? AND node IN ({marks})", level))
+            level = [i for (i,) in self._in("SELECT id FROM node INDEXED BY node_by_parent WHERE taxonomy = ? AND parent IN ({marks})", level)]
         return keys
 
     # -- search -------------------------------------------------------------
@@ -246,11 +236,11 @@ class SqliteStore:
         sql, params = f"{select} WHERE m.taxonomy = ? AND instr(m.lc, ?) > 0" + (" AND n.rank = ?" if rank else ""), [t, text, *([rank] if rank else [])]
         if words and self.fuzzy:  # the longest word is the most selective; the check on the whole text follows
             word = max(words, key=len)
-            found = [w for (w,) in self._db.execute(f"SELECT w FROM fw{t} WHERE id IN (SELECT rowid FROM fg{t} WHERE fg{t} MATCH ? LIMIT {SUBSTRING_WORDS})", ('"' + word.replace('"', '""') + '"',))]
+            found = [w for (w,) in self._db.execute(f"SELECT w FROM fw{t} WHERE id IN (SELECT rowid FROM fg{t} WHERE fg{t} MATCH ? LIMIT {SUBSTRING_WORDS})", (_phrases([word]),))]
             if not found:
                 return []
             sql = f"{select} JOIN (SELECT rowid FROM ft{t} WHERE ft{t} MATCH ?) f ON f.rowid = m.id" + sql[len(select) :]
-            params = [" OR ".join('"' + w.replace('"', '""') + '"' for w in found), *params]
+            params = [_phrases(found), *params]
         sql += " ORDER BY length(m.lc), n.id LIMIT ?"
         return [self._rec(r) for r in self._db.execute(sql, [*params, limit])]
 
@@ -262,23 +252,20 @@ class SqliteStore:
         exact = db.execute(f"SELECT w FROM fw{self.id} WHERE w = ?", (word,)).fetchone()
         grams = sorted({word[i : i + 3] for i in range(n - 2)})
         halves = {word[: (n + 1) // 2 + 1], word[max(0, n // 2 - 1) :]}
-        quoted = lambda parts: " OR ".join('"' + p.replace('"', '""') + '"' for p in parts)  # noqa: E731
         t = self.id
         candidates = {
             w
-            for (w,) in db.execute(f"SELECT w FROM fw{t} WHERE id IN (SELECT rowid FROM fg{t} WHERE fg{t} MATCH ? ORDER BY rank LIMIT ?)", (quoted(grams), FUZZY_WORDS))
+            for (w,) in db.execute(f"SELECT w FROM fw{t} WHERE id IN (SELECT rowid FROM fg{t} WHERE fg{t} MATCH ? ORDER BY rank LIMIT ?)", (_phrases(grams), FUZZY_WORDS))
         }
         candidates.update(
             w
             for (w,) in db.execute(
-                f"SELECT w FROM fw{t} WHERE id IN (SELECT rowid FROM fg{t} WHERE fg{t} MATCH ?) ORDER BY abs(length(w) - ?) LIMIT ?", (quoted(halves), n, FUZZY_WORDS)
+                f"SELECT w FROM fw{t} WHERE id IN (SELECT rowid FROM fg{t} WHERE fg{t} MATCH ?) ORDER BY abs(length(w) - ?) LIMIT ?", (_phrases(halves), n, FUZZY_WORDS)
             )
         )
         if n <= FUZZY_SHORT:  # too few trigrams to find a typo in a short word: try every single edit
-            variants = _edits(word)
-            for start in range(0, len(variants), CHUNK):
-                chunk = variants[start : start + CHUNK]
-                candidates.update(w for (w,) in db.execute(f"SELECT w FROM fw{t} WHERE w IN ({_marks(len(chunk))})", chunk))
+            for chunk in batched(_edits(word), CHUNK):
+                candidates.update(w for (w,) in db.execute(f"SELECT w FROM fw{t} WHERE w IN ({','.join('?' * len(chunk))})", chunk))
         candidates.discard(word)
         scored = sorted(((difflib.SequenceMatcher(None, word, w).ratio(), w) for w in candidates), reverse=True)
         close = [w for score, w in scored if score >= FUZZY_WORD_CUTOFF]
@@ -293,7 +280,7 @@ class SqliteStore:
             return []
         t, rows = self.id, []
         for joiner in (" AND ", " OR "):  # all words first; if that finds nothing, any of them
-            expression = joiner.join("(" + " OR ".join('"' + w.replace('"', '""') + '"' for w in group) + ")" for group in groups)
+            expression = joiner.join(f"({_phrases(group)})" for group in groups)
             sql = (
                 "SELECT n.id, n.parent, n.rank, n.name, n.attrs, m.lc "
                 f"FROM (SELECT rowid FROM ft{t} WHERE ft{t} MATCH ?) f JOIN name m ON m.id = f.rowid "
@@ -324,9 +311,14 @@ class SqliteStore:
             (self._rec(r) for r in query("SELECT id, parent, rank, name, attrs FROM node WHERE taxonomy = ?")),
             query("SELECT node, name, class FROM name WHERE taxonomy = ? AND class != 'name' ORDER BY id"),
             query("SELECT old, new FROM alias WHERE taxonomy = ?"),
-            (GenomeRow(*r) for r in query("SELECT key, node, organism FROM genome WHERE taxonomy = ?")),
-            self.meta(),
+            (GenomeRow(*r) for r in query("SELECT accession, node, organism FROM genome WHERE taxonomy = ?")),
+            self.meta,
         )
+
+
+def _phrases(words: Iterable[str]) -> str:
+    """An FTS5 query for any of ``words``, each quoted as a phrase."""
+    return " OR ".join('"' + w.replace('"', '""') + '"' for w in words)
 
 
 def _edits(word: str) -> list[str]:

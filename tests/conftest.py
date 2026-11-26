@@ -54,6 +54,20 @@ def weight_trees() -> dict[str, Taxonomy]:
     return {"src": src, "dst": dst, "plain": plain}
 
 
+def genome_trees() -> dict[str, Taxonomy]:
+    """Accession versions and sources.  ``gen`` has GCF_1 in two versions (at B and C), GCF_2 in one (at B),
+    GCA_3.1 at B and GCF_3.1 at C, and GCA_4.1 at B; ``gen2`` has GCF_2.2 and GCA_3.1 at X, GCF_4.1 at Y, and GCF_1.7 at Y and GCF_1.8 at X."""
+    from omnitax.store import Rec, Rows
+
+    def tree(kind: str, nodes: list[tuple], genomes: list[tuple]) -> Taxonomy:
+        return Taxonomy.from_rows(Rows([Rec(i, p, "no rank", i) for i, p in nodes], genomes=genomes), kind, "t")
+
+    return {
+        "gen": tree("gen", [("R", None), ("B", "R"), ("C", "R")], [("GCF_000000001.1", "B"), ("GCF_000000001.2", "C"), ("GCF_000000002.1", "B"), ("GCA_000000003.1", "B"), ("GCF_000000003.1", "C"), ("GCA_000000004.1", "B")]),
+        "gen2": tree("gen2", [("R2", None), ("X", "R2"), ("Y", "R2")], [("GCF_000000002.2", "X"), ("GCA_000000003.1", "X"), ("GCF_000000004.1", "Y"), ("GCF_000000001.7", "Y"), ("GCF_000000001.8", "X")]),
+    }
+
+
 def multitax_trees() -> dict[str, Taxonomy]:
     """Fixtures taken from multitax (tests/data/multitax): a 14-node tree with leaves at mixed depth, an NCBI
     and a GTDB taxonomy sharing genomes, and two GTDB releases (``v1`` keeps only its representative genomes)."""
@@ -80,14 +94,14 @@ def ncbi_file(tmp_path_factory) -> Path:
     Taxonomy(ncbi.with_genomes(gtdb_links()).store, "ncbi", "linked").save(path)
     load_gtdb().save(path)
     omnitax.load("custom", "t", files=[DATA / "custom.tsv"]).save(path)
-    for tree in weight_trees().values():
+    for tree in (*weight_trees().values(), *genome_trees().values()):
         tree.save(path)
     return path
 
 
 def client_for_app(app) -> Client:
     """A client that talks to ``app`` in process."""
-    client = Client(base_url="http://testserver")
+    client = Client("http://testserver")
     client._client = TestClient(app)  # a TestClient is an httpx.Client
     return client
 
@@ -103,7 +117,7 @@ def backend(request, ncbi_file):
             tax = omnitax.open(ncbi_file, label)
         elif request.param == "remote":
             tax = api._wrap(RemoteStore(client_for_app(app), label))
-        else:  # the same data, parsed into memory
+        else:  # the same data, parsed into memory (raw loader rows go through test_stores.py)
             kind, _, version = label.partition(":")
             tax = Taxonomy.from_rows(omnitax.open(ncbi_file, label).store.rows(), kind, version or None)
         opened.append(tax)

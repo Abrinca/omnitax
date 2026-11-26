@@ -15,7 +15,7 @@ def _wrap(store: Any) -> Taxonomy:
     return Taxonomy(store, store.kind, store.version or None, store.sources)
 
 
-def open(path: str | os.PathLike[str], taxonomy: str | None = None) -> Taxonomy:  # noqa: A001
+def open(path: str | os.PathLike[str], taxonomy: str | None = None) -> Taxonomy:
     """A taxonomy of a SQLite file: ``"ncbi"`` (its newest version), ``"gtdb:232"``, or no name
     when the file holds just one.  See :meth:`Taxonomy.save` and ``omnitax build``."""
     return _wrap(SqliteStore(path, taxonomy))
@@ -40,11 +40,11 @@ def resolve_address(url: str | None = None, socket: str | os.PathLike[str] | Non
     return "socket", str(default_socket_path())
 
 
-def client_for(kind: str, where: str, *, token: str | None = None, timeout: float | None = None, retries: int = 0):
-    from . import client
+def client_for(kind: str, where: str, *, timeout: float | None = None, retries: int = 0):
+    """The client of a server address (``kind`` ``"url"`` or ``"socket"``, as :func:`resolve_address` says)."""
+    from .client import Client
 
-    options = {"timeout": timeout, "retries": retries, "token": token or os.environ.get("OMNITAX_TOKEN", "").strip() or None}
-    return client.connect(url=where, **options) if kind == "url" else client.connect(socket_path=where, **options)
+    return Client(**{kind: where}, timeout=timeout, retries=retries)
 
 
 def connect(
@@ -53,21 +53,19 @@ def connect(
     socket: str | os.PathLike[str] | None = None,
     db: str | os.PathLike[str] | None = None,
     taxonomy: str | None = None,
-    token: str | None = None,
     timeout: float | None = None,
     retries: int = 0,
 ) -> Taxonomy:
     """A taxonomy from a file (``db``), a server on a URL or a Unix socket; none given: what the
     environment says (see :func:`resolve_address`).  ``taxonomy`` (default ``$OMNITAX_TAXONOMY``)
-    names it as in :func:`open`.  ``token`` (default ``$OMNITAX_TOKEN``) is sent to servers;
-    ``retries`` is how often a 429 or 503 is retried after its ``Retry-After``."""
+    names it as in :func:`open`.  ``retries`` is how often a 429 or 503 is retried after its ``Retry-After``."""
     kind, where = resolve_address(url, socket, db)
     taxonomy = taxonomy or os.environ.get("OMNITAX_TAXONOMY") or None
     if kind == "db":
         return open(where, taxonomy)
     from .remote import RemoteStore
 
-    client = client_for(kind, where, token=token, timeout=timeout, retries=retries)
+    client = client_for(kind, where, timeout=timeout, retries=retries)
     try:
         return _wrap(RemoteStore(client, taxonomy))
     except BaseException:
