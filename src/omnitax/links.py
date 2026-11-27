@@ -4,7 +4,8 @@ A link attaches a key to a node.  The kind says what the key is, and so how it i
 
 * ``genome``  an assembly accession (GCF_000005845.2): exact; else the same version; else the same number (versions of an assembly);
 * ``seq``     an INSDC sequence accession, optionally with a region (``ACC.start.stop``, SILVA's ids): exact; else the same accession,
-              whatever the region (so an accession without a region stands for its regions, as a genome's number for its versions);
+              whatever the region (so an accession without a region stands for its regions, and a region finds the only other one stored,
+              as a genome's number stands for its versions); several regions left are ambiguous;
 * anything else (a taxonomy kind: ``ncbi`` with the key ``562``): exact.
 
 Every taxonomy also carries an *implicit* link ``<its kind>:<id>`` for each of its own nodes (see ``Taxonomy.links``).

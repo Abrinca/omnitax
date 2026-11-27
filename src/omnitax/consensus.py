@@ -10,7 +10,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
-from .store import Rec
+from .store import GTDB_RANKS, Rec
 
 if TYPE_CHECKING:
     from .core import Taxon
@@ -21,20 +21,24 @@ EPSILON = 1e-9
 
 
 class Defaults(NamedTuple):
-    """The consensus rule of a conversion: the ``threshold`` and the abstention guard ``min_informative`` (``False``: no abstention)."""
+    """The rule of a conversion when the caller says nothing: the ``threshold``, the abstention guard ``min_informative`` (``False``: no
+    abstention), the ``ranks`` ladder the votes and the answer are lifted to (``None``: no ladder) and whether the target's
+    ``uninformative`` nodes are excluded (``exclude_uninformative``)."""
 
     threshold: float
     min_informative: float | Literal[False]
+    ranks: tuple[str, ...] | None = None
+    exclude_uninformative: bool = False
 
 
-#: What ``consensus`` and the conversions nobody measured use: the values of the measured one, for now.
-FALLBACK = Defaults(0.9, 0.2)
+#: What ``consensus`` and the conversions nobody measured use: plain voting at 0.9, no abstention, no ladder, nothing excluded.
+FALLBACK = Defaults(0.9, False)
 #: The defaults of ``translate`` by ``(kind of the source, kind of the target)``.  Only measured conversions are entered, each with its source.
 DEFAULTS: dict[tuple[str, str], Defaults] = {
     # GTDB 232 -> NCBI 2026-11, bacteria and archaea, leave-one-species-out and leave-one-genome-out: benchmarks/translate_weights.py
-    # (results/translate_weights.md; 0.9 for naming, 0.8 is better for placing novel genomes, see benchmarks/README.md).  ncbi -> gtdb and
-    # release -> release were not measured and use FALLBACK.
-    ("gtdb", "ncbi"): Defaults(0.9, 0.2),
+    # (results/translate_weights.md; 0.9 for naming, 0.8 is better for placing novel genomes, see benchmarks/README.md).  The measured
+    # configuration is this whole entry: ranks and exclusion were part of it.  ncbi -> gtdb and release -> release were not measured and use FALLBACK.
+    ("gtdb", "ncbi"): Defaults(0.9, 0.2, GTDB_RANKS, True),
 }
 
 
@@ -42,13 +46,16 @@ class Placement(NamedTuple):
     """A consensus with its evidence (``details=True``): the ``taxon`` (or ``None``), the weight
     ``support`` of the votes at or below it, the ``total`` weight that counted at its level, and every vote as
     ``(taxon, weight)``, heaviest first.  With ``min_informative`` the votes above the taxon abstained: ``abstained``
-    is their weight, ``total`` the rest (``total + abstained`` is the weight of all votes)."""
+    is their weight, ``total`` the rest.  With ``ranks`` a vote whose lineage has no node of those ranks says nothing and is in neither:
+    ``unplaced`` is its weight.  So ``total + abstained + unplaced`` is the weight of every vote that was cast (ids that are unknown, under
+    ``exclude`` or of weight 0 do not vote)."""
 
     taxon: Taxon | None
     support: float
     total: float
     votes: list[tuple[Taxon, float]]
     abstained: float = 0.0
+    unplaced: float = 0.0
 
     @property
     def share(self) -> float:
@@ -56,9 +63,19 @@ class Placement(NamedTuple):
 
 
 def rule_for(defaults: Defaults, threshold: float | None, top: float | None, min_informative: float | Literal[False] | None) -> tuple[float | None, float | None]:
-    """``(threshold, min_informative)`` to use: what was asked, else the defaults; ``top=`` has no abstention; no abstention is ``None``."""
+    """``(threshold, min_informative)`` to use: what was asked, else the defaults; ``top=`` has no abstention; no abstention is ``None``.
+    A value out of range, ``top=`` with ``threshold=``, and ``top=`` with a ``min_informative`` that is not ``False`` are a ``ValueError``."""
+    if threshold is not None and top is not None:
+        raise ValueError("give threshold or top, not both")
+    for name, value in (("threshold", threshold), ("top", top)):
+        if value is not None and not 0 < value <= 1:  # not (a share above 0 and at most 1) also catches nan
+            raise ValueError(f"{name} is a share of the weight, above 0 and at most 1 (got {value!r})")
+    if min_informative is not None and min_informative is not False and (min_informative is True or not 0 <= min_informative <= 1):
+        raise ValueError(f"min_informative is a share of the weight from 0 to 1, or False (got {min_informative!r})")
     if top is not None:
-        return threshold, None
+        if min_informative is not None and min_informative is not False:
+            raise ValueError("top= has no abstention: give top or min_informative, not both")
+        return None, None
     guard = defaults.min_informative if min_informative is None else min_informative
     return (defaults.threshold if threshold is None else threshold), (None if guard is False else guard)
 
@@ -73,22 +90,26 @@ def is_formal(rec: Rec) -> bool:
     return not (rec.rank == "species" and rec.attrs.get("specified_species") == 0)
 
 
-def votes_of(lineages: Mapping[str, list[Rec]], weights: Mapping[str, float], skip: set[str], lift: bool = False, ranks: Sequence[str] | None = None) -> list[tuple[list[Rec], float]]:
-    """Who votes, as ``(lineage, weight)`` merged per leaf node: the ids with a lineage that does not pass through ``skip``.
-    ``lift``: a vote on an informal species (or below one) is a vote for its nearest formal ancestor, and when ``ranks`` are
-    given for its nearest ancestor of one of them ("unclassified X" nodes between are no taxa): it says nothing finer."""
+def votes_of(lineages: Mapping[str, list[Rec]], weights: Mapping[str, float], skip: set[str], lift: bool = False, ranks: Sequence[str] | None = None) -> tuple[list[tuple[list[Rec], float]], float]:
+    """``(votes, unplaced)``: who votes, as ``(lineage, weight)`` merged per leaf node: the ids with a lineage that does not pass through
+    ``skip``, and a weight above 0.  ``lift``: a vote on an informal species (or below one) is a vote for its nearest formal ancestor,
+    and when ``ranks`` are given *every* vote is a vote for its nearest ancestor of one of them ("unclassified X" nodes between are
+    no taxa, a strain votes for its species): it says nothing finer.  A vote with no node of those ranks in its lineage says nothing at
+    all: its weight is ``unplaced``."""
     merged: dict[str, tuple[list[Rec], float]] = {}
+    unplaced = 0.0
     for key, weight in weights.items():
         chain = lineages.get(key)
-        if chain and any(r.id in skip for r in chain):  # judged on the whole lineage: lifting must not take an excluded node out of it
+        if weight <= 0 or (chain and any(r.id in skip for r in chain)):  # judged on the whole lineage: lifting must not take an excluded node out of it
             continue
         if chain and lift:
             chain = chain[: next((i for i, r in enumerate(chain) if not is_formal(r)), len(chain))]
             if ranks is not None:
                 chain = chain[: next((i + 1 for i in range(len(chain) - 1, -1, -1) if chain[i].rank in ranks), 0)]
+                unplaced += weight * (not chain)
         if chain:
             merged[chain[-1].id] = (chain, merged.get(chain[-1].id, (chain, 0.0))[1] + weight)
-    return list(merged.values())
+    return list(merged.values()), unplaced
 
 
 def _lca(paths: Sequence[Sequence[str]]) -> str | None:

@@ -172,14 +172,17 @@ TRANSLATIONS = [
 def test_gtdb_clades_into_ncbi_with_and_without_abstention(ncbi_linked, gtdb, clade, threshold, default, off) -> None:
     options = {"threshold": threshold, "ranks": GTDB_RANKS, "exclude": ncbi_linked.uninformative}
     assert gtdb.translate(clade, ncbi_linked, **options).name == default
+    assert gtdb.translate(clade, ncbi_linked, threshold=threshold).name == default  # the bare call is the measured configuration: ladder and exclusion are defaults
     assert gtdb.translate(clade, ncbi_linked, min_informative=False, **options).name == off
 
 
 def test_placeholder_species_do_not_decide_a_clade(ncbi_linked, gtdb) -> None:
-    placement = gtdb.translate("g__Arenimonas", ncbi_linked, details=True, ranks=GTDB_RANKS, exclude=ncbi_linked.uninformative)
+    placement = gtdb.translate("g__Arenimonas", ncbi_linked, details=True)  # nothing but the defaults
     assert placement.taxon.name == "Arenimonas" and placement.abstained > 20 and placement.support / placement.total > 0.95  # the informal species' votes abstain below their family
-    plain = gtdb.translate("g__Arenimonas", ncbi_linked, details=True, ranks=GTDB_RANKS, exclude=ncbi_linked.uninformative, min_informative=False)
+    plain = gtdb.translate("g__Arenimonas", ncbi_linked, details=True, min_informative=False)
     assert plain.taxon.name == "Gammaproteobacteria" and plain.abstained == 0
+    bare = gtdb.translate("g__Arenimonas", ncbi_linked, details=True, ranks=(), exclude=())  # the defaults' ladder and exclusion turned off
+    assert bare.taxon.name == "Gammaproteobacteria"  # without the ladder abstention has little to act on: the informal species are filed under unranked "unclassified X" nodes
 
 
 def test_a_release_into_another_release(gtdb, gtdb226) -> None:

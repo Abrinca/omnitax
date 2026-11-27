@@ -1,0 +1,105 @@
+{
+ "details": {
+  "g__Arenimonas": {
+   "genomes": 120.0,
+   "species": 83.0,
+   "answer": "Arenimonas (genus)",
+   "support": 56.9761904762,
+   "total": 57.9761904762,
+   "abstained": 25.0238095238,
+   "unplaced": 0.0
+  },
+  "g__Ruminococcoides": {
+   "genomes": 1531.0,
+   "species": 222.0,
+   "answer": "Ruminococcus (genus)",
+   "support": 152.798312649,
+   "total": 155.217932212,
+   "abstained": 66.7820677877,
+   "unplaced": 0.0
+  },
+  "o__Aenigmatarchaeales": {
+   "genomes": 58.0,
+   "species": 42.0,
+   "answer": "Archaea (domain)",
+   "support": 42.0,
+   "total": 42.0,
+   "abstained": 0.0,
+   "unplaced": 0.0
+  },
+  "g__Thiolapillus": {
+   "genomes": 221.0,
+   "species": 20.0,
+   "answer": "Sedimenticolaceae (family)",
+   "support": 17.0,
+   "total": 18.0,
+   "abstained": 2.0,
+   "unplaced": 0.0
+  }
+ },
+ "inputs": {
+  "gtdb": "Taxonomy(gtdb:232)",
+  "ncbi": "Taxonomy(ncbi:2026-11-26)",
+  "gtdb files": [
+   {
+    "source": "https://data.gtdb.ecogenomic.org/releases/release232/232.0/ar53_taxonomy_r232.tsv.gz",
+    "size": 311583,
+    "sha256": "53c71cf120662c527ade15fa3994550f0012fdc0f37b2f32b0ca0eaa17424f84",
+    "verified": null,
+    "modified": "2026-11-26"
+   },
+   {
+    "source": "https://data.gtdb.ecogenomic.org/releases/release232/232.0/bac120_taxonomy_r232.tsv.gz",
+    "size": 9886191,
+    "sha256": "d565d92730db443cd394a4b685ea682fe3691a3a1da3713804bbef2025d2cc71",
+    "verified": null,
+    "modified": "2026-11-26"
+   }
+  ],
+  "ncbi files": [
+   {
+    "source": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/new_taxdump/new_taxdump.tar.gz",
+    "size": 163709418,
+    "sha256": "0c6b78569e043544d0cc73efc5a54f0480c84013d710c8a40dd873ecb0a10dd9",
+    "verified": null,
+    "modified": "2026-11-26"
+   }
+  ],
+  "releases": [
+   "Taxonomy(gtdb:214.1)",
+   "Taxonomy(gtdb:232)"
+  ],
+  "gtdb 214.1 files": [
+   {
+    "source": "https://data.gtdb.ecogenomic.org/releases/release214/214.1/ar53_taxonomy_r214.tsv.gz",
+    "size": 119958,
+    "sha256": "7043b59f6026f7da416484cc744b557b8ae90519e824e04253bdd9d70d4ec22d",
+    "verified": null,
+    "modified": "2026-11-26"
+   },
+   {
+    "source": "https://data.gtdb.ecogenomic.org/releases/release214/214.1/bac120_taxonomy_r214.tsv.gz",
+    "size": 4211682,
+    "sha256": "7d45f99de329707d146a2423579ad224cf8d4eeb31dcb5833d51d8cb37402c1b",
+    "verified": null,
+    "modified": "2026-11-26"
+   }
+  ],
+  "gtdb 232 files (releases file)": [
+   {
+    "source": "https://data.gtdb.ecogenomic.org/releases/release232/232.0/ar53_taxonomy_r232.tsv.gz",
+    "size": 311583,
+    "sha256": "53c71cf120662c527ade15fa3994550f0012fdc0f37b2f32b0ca0eaa17424f84",
+    "verified": null,
+    "modified": "2026-11-26"
+   },
+   {
+    "source": "https://data.gtdb.ecogenomic.org/releases/release232/232.0/bac120_taxonomy_r232.tsv.gz",
+    "size": 9886191,
+    "sha256": "d565d92730db443cd394a4b685ea682fe3691a3a1da3713804bbef2025d2cc71",
+    "verified": null,
+    "modified": "2026-11-26"
+   }
+  ]
+ }
+}

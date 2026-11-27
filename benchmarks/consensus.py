@@ -11,9 +11,13 @@ holding out a genome or species is a subtraction); ``--verify`` cross-checks the
 ``Taxonomy.consensus`` of omnitax on random queries.
 """
 
+# ruff: noqa: B023  (the lambdas of ``combine`` are called at once, inside the loop that binds their names)
 from __future__ import annotations
 
 import argparse
+import datetime
+import hashlib
+import json
 import pickle
 import random
 import resource
@@ -46,12 +50,55 @@ def log(*a) -> None:
 # -- data ---------------------------------------------------------------------
 
 
+def file_record(path: Path, source: str | None = None) -> dict:
+    """Name, source, size, modification date and sha256 of an input file."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while block := f.read(1 << 24):
+            digest.update(block)
+    date = datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.UTC).date().isoformat()
+    return {"file": path.name, "source": source, "size": path.stat().st_size, "modified": date, "sha256": digest.hexdigest()}
+
+
+def download_urls() -> dict[str, str]:
+    """File name -> the URL ``omnitax build`` downloads it from (NCBI's taxdump, GTDB 232's taxonomy and metadata files)."""
+    from omnitax.loaders import NCBI_TAXDUMP, _gtdb_urls
+
+    return {url.rsplit("/", 1)[1]: url for url in (NCBI_TAXDUMP, *_gtdb_urls("232"), *_gtdb_urls("232", metadata=True))}
+
+
+def provenance(taxonomies: dict, extra: dict) -> dict:
+    """The inputs of a run: for each loaded taxonomy the files that ``Taxonomy.provenance`` records (the size and sha256 are checked against
+    the file), plus the files that were read directly (``extra``: label -> paths, e.g. GTDB's metadata, which holds the genome links).
+    Each file has its URL, size, modification date (of the local copy) and sha256."""
+    urls = download_urls()
+    out: dict = {"omnitax": omnitax_version(), "taxonomies": {}, "other_files": {}}
+    for label, tax in taxonomies.items():
+        files = []
+        for f in tax.provenance["files"]:
+            rec = file_record(Path(f.get("path") or f["source"]), urls.get(Path(f["source"]).name))
+            assert (rec["size"], rec["sha256"]) == (f["size"], f["sha256"]), f"{rec['file']} changed since it was loaded"
+            files.append(rec)
+        out["taxonomies"][label] = {"taxonomy": str(tax), "files": files}
+    for label, paths in extra.items():
+        out["other_files"][label] = [file_record(Path(p), urls.get(Path(p).name)) for p in paths]
+    return out
+
+
+def omnitax_version() -> str:
+    from importlib.metadata import version
+
+    return version("omnitax")
+
+
 def prepare(args) -> dict:
     """Plain-python tables: NCBI lineages of the lifted taxids, GTDB lineages, genome records."""
     gdir = Path(args.gtdb_dir)
     ncbi = load("ncbi", "current", files=[args.taxdump])
     gtdb = load("gtdb", "232", files=sorted(gdir.glob("*_taxonomy_r232.tsv.gz")))
-    links = [(genome_key(a), t) for a, t, *_ in gtdb_links("232", files=sorted(gdir.glob("*_metadata_r232.tsv.gz")))]
+    metadata = sorted(gdir.glob("*_metadata_r232.tsv.gz"))
+    links = [(genome_key(a), t) for a, t, *_ in gtdb_links("232", files=metadata)]
+    prov = provenance({"ncbi": ncbi, "gtdb": gtdb}, {"gtdb metadata (the genome links)": metadata}) | {"genome links": len(links)}
     log(f"loaded ncbi {ncbi}, gtdb {gtdb}, {len(links)} links")
     genome_species = {g.key: g.node for g in gtdb.store.rows().links}
     unin = {int(r.id) for r in ncbi.store.nodes(list(ncbi.uninformative)).values()}
@@ -105,7 +152,7 @@ def prepare(args) -> dict:
             genomes.append((sid, node, not bad))
             dropped["uninformative" if bad else "eligible"] += 1
     log("genomes:", dict(dropped))
-    return dict(paths=paths, depth=depth, lift=lift, ridx=ridx, lineage=lineage, genomes=genomes, dropped=dict(dropped), ncbi=ncbi)
+    return dict(paths=paths, depth=depth, lift=lift, ridx=ridx, lineage=lineage, genomes=genomes, dropped=dict(dropped), ncbi=ncbi, provenance=prov | {"genomes": dict(dropped)})
 
 
 # -- per-clade tables ---------------------------------------------------------
@@ -135,9 +182,10 @@ class Clade:
         return self._nsorted
 
     @property
-    def tsorted(self) -> list[tuple[int, int]]:
+    def tsorted(self) -> list[tuple[int, int, str, int]]:
+        """The votes as ``(-weight, -depth, id as text, taxid)``: the order of ``top=`` in omnitax (heavier, deeper, smaller id as text)."""
         if self._tsorted is None:
-            self._tsorted = sorted((-w, t) for t, w in self.tax.items())
+            self._tsorted = sorted((-w, -len(self._paths[t]), str(t), t) for t, w in self.tax.items())
         return self._tsorted
 
 
@@ -174,12 +222,12 @@ class Bench:
     def _top(self, clade: Clade, hidden: Counter, total: int) -> list[int | None]:
         """multitax ``top``: for each p, the LCA of the most common nodes covering p of the weight."""
         tax, paths, lift = clade.tax, self.paths, self.lift[False]
-        adj = sorted((-(tax[t] - w), t) for t, w in hidden.items() if tax.get(t, 0) - w > 0)
+        adj = sorted((-(tax[t] - w), -len(paths[t]), str(t), t) for t, w in hidden.items() if tax.get(t, 0) - w > 0)
 
-        def stream():  # entries by decreasing weight (ties by taxid), hidden weight subtracted
+        def stream():  # entries by decreasing weight (ties: deeper, then smaller id as text, as in omnitax), hidden weight subtracted
             j = 0
             for e in clade.tsorted:
-                if e[1] in hidden:
+                if e[3] in hidden:
                     continue
                 while j < len(adj) and adj[j] < e:
                     yield adj[j]
@@ -190,7 +238,7 @@ class Bench:
         goals = [p * total for p in TOPS]
         out: list[int | None] = []
         covered, cur = 0.0, None
-        for negw, t in stream():
+        for negw, _, _, t in stream():
             covered -= negw
             path = paths[t]
             if cur is None:
@@ -393,14 +441,14 @@ class Score:
 
 def run_logo(bench: Bench, score: Score, rng: random.Random, n_sample: int) -> dict:
     by_species = defaultdict(list)
-    for i, (sid, node, elig) in enumerate(bench.genomes):
+    for i, (sid, _, elig) in enumerate(bench.genomes):
         if elig:
             by_species[sid].append(i)
     small = [i for g in by_species.values() if len(g) <= SMALL_SPECIES for i in g]
     big = [g for g in by_species.values() if len(g) > SMALL_SPECIES]
     rng.shuffle(big)
     picked = []
-    for round_ in range(1 + n_sample // max(len(big), 1)):  # species-balanced: two genomes per species per round
+    for _ in range(1 + n_sample // max(len(big), 1)):  # species-balanced: two genomes per species per round
         for g in big:
             if len(picked) >= n_sample:
                 break
@@ -494,13 +542,13 @@ def table(rows, header) -> str:
     return "\n".join(lines)
 
 
-def report(score: Score, outdir: Path, runtime: float, rss: float, info: dict) -> str:
+def report(score: Score, outdir: Path, runtime: float, rss: float, info: dict) -> str:  # noqa: C901
     cells = score.cells
     md = []
     best = {}
     for scenario, title in (("logo", "Leave-one-genome-out"), ("lso", "Leave-one-species-out")):
         for formal in (False, True):
-            rows, csv = [], []
+            rows = []
             for rule in RULES:
                 s = summary(combine(cells, lambda k: k[:2] == (scenario, "excl") and k[2] == rule and k[3] == formal))
                 best[scenario, formal, rule] = s
@@ -537,7 +585,7 @@ def report(score: Score, outdir: Path, runtime: float, rss: float, info: dict) -
     for scenario, title in (("logo", "Leave-one-genome-out"), ("lso", "Leave-one-species-out")):
         rows = []
         for rule in RULES:
-            for lvl in LEVELS[::-1] + ("none",):
+            for lvl in (*LEVELS[::-1], "none"):
                 c = combine(cells, lambda k: k[:2] == (scenario, "excl") and k[2] == rule and not k[3] and k[4] == lvl)
                 if c.n:
                     s = summary(c)
@@ -547,7 +595,7 @@ def report(score: Score, outdir: Path, runtime: float, rss: float, info: dict) -
         for rule in RULES:
             s = summary(combine(cells, lambda k: k[:2] == (scenario, "excl") and k[2] == rule and not k[3]))
             rows.append([rule_name(rule)] + [f"{100 * h:.1f}" for h in s["hist"]])
-        md.append(f"### {title}: predicted rank distribution (% of predictions)\n\n" + table(rows, ["rule"] + list(GTDB_RANKS)))
+        md.append(f"### {title}: predicted rank distribution (% of predictions)\n\n" + table(rows, ["rule", *GTDB_RANKS]))
     # exclusion ablation for every rule (the README picks the best)
     rows = []
     for scenario in ("logo", "lso"):
@@ -558,7 +606,7 @@ def report(score: Score, outdir: Path, runtime: float, rss: float, info: dict) -
     md.append("### Without excluding uninformative members (`all`) vs excluding (`excl`)\n\n" + table(rows, ["scenario", "rule", "excl precision %", "excl mean rank", "all precision %", "all mean rank"]))
     for scenario, title in (("logo", "Leave-one-genome-out"), ("lso", "Leave-one-species-out")):
         rows = [rank_row(rule_name(rule), combine(cells, lambda k: k[:2] == (scenario, "excl") and k[2] == rule and not k[3])) for rule in RULES]
-        md.append(f"### {title}: precision / recall (%) at each rank\n\nprecision = right / (predictions that reach the rank, truth has it); recall = right / (truths that have the rank).\n\n" + table(rows, ["rule"] + list(GTDB_RANKS)))
+        md.append(f"### {title}: precision / recall (%) at each rank\n\nprecision = right / (predictions that reach the rank, truth has it); recall = right / (truths that have the rank).\n\n" + table(rows, ["rule", *GTDB_RANKS]))
     md.append(f"Runtime {runtime:.0f} s, peak RSS {rss / 1024:.0f} MB.  Sample: {info}")
     text = "\n\n".join(md) + "\n"
     (outdir / "consensus.md").write_text(text)
@@ -602,35 +650,34 @@ def plot(best: dict, outdir: Path) -> None:
 # -- verification against omnitax ---------------------------------------------
 
 
-def verify(bench: Bench, ncbi, rng: random.Random, n: int) -> None:
-    """Compare against ``Taxonomy.consensus`` on random genus-level leave-one-genome-out queries."""
+def verify(bench: Bench, ncbi, rng: random.Random, n: int) -> str:
+    """Compare against ``Taxonomy.consensus`` on random genus-level leave-one-genome-out queries.  The benchmark is plain voting (no
+    abstention), so the library is asked for exactly that (``min_informative=False``); ties among equal weights are ordered the same way."""
     elig = [(s, t) for s, t, e in bench.genomes if e]
     clades = bench.clades["excl"]
-    checked = mismatches = ties = 0
+    checked = mismatches = 0
     for sid, node in rng.sample(elig, n):
         genus = bench.lineage[sid][5]
         clade = clades[5, genus]
         counts = Counter(clade.tax)
         counts[node] -= 1
-        # core breaks ties among equal weights by insertion order: insert in the order used here
-        ordered = sorted((-w, t) for t, w in counts.items() if w > 0)
-        weights = {str(t): -negw for negw, t in ordered}
+        weights = {str(t): w for t, w in counts.items() if w > 0}
         if not weights:
             continue
         res = bench.level("excl", 5, genus, ("g", node), Counter({node: 1}), {x: 1 for x in bench.paths[node]}, 1)
         for i, rule in enumerate(RULES):
             for formal in (False, True):
                 kw = {"threshold": rule[1]} if rule[0] == "thr" else {"top": rule[1]}
-                ref = ncbi.consensus(weights, exclude=ncbi.uninformative, ranks=GTDB_RANKS, formal=formal, **kw)
+                ref = ncbi.consensus(weights, exclude=ncbi.uninformative, ranks=GTDB_RANKS, formal=formal, min_informative=False, **kw)
                 mine = res[i][int(formal)] if res[i] else None
                 checked += 1
                 if (ref.id if ref else None) != (str(mine) if mine else None):
                     mismatches += 1
-                    top_tie = rule[0] == "top"
-                    ties += top_tie
                     if mismatches <= 5:
-                        log("MISMATCH", rule, formal, "omnitax", ref, "bench", mine, "(top: tie-break order may differ)" if top_tie else "")
-    log(f"verify: {checked} comparisons, {mismatches} mismatches ({ties} in top= rules, where ties among equal weights are broken differently)")
+                        log("MISMATCH", rule, formal, "omnitax", ref, "bench", mine)
+    line = f"verify: {checked} comparisons ({n} queries, {len(RULES)} rules, formal and not), {mismatches} mismatches"
+    log(line)
+    return line
 
 
 # -- main ---------------------------------------------------------------------
@@ -666,7 +713,9 @@ def main() -> None:
     if args.verify:
         if "ncbi" not in data:
             data["ncbi"] = load("ncbi", "current", files=[args.taxdump])
-        verify(bench, data["ncbi"], rng, args.verify)
+        info["verify"] = verify(bench, data["ncbi"], rng, args.verify)
+    info["inputs"] = "results/provenance.json"
+    (outdir / "provenance.json").write_text(json.dumps(data["provenance"], indent=1) + "\n")
     runtime, rss = time.perf_counter() - T0, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     print(report(score, outdir, runtime, rss, info))
     log(f"runtime {runtime:.0f}s, peak RSS {rss / 1024:.0f} MB")

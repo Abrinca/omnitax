@@ -14,15 +14,19 @@ hide a genome, predict from its species, then genus, ...; leave-one-species-out:
 from its genus, ...), and so is the scoring (``Judge``: the truth is lifted to its nearest formal ancestor; a prediction is
 correct, consistent-but-deeper or wrong; precision and recall per rank).  Every clade is a set of numpy arrays, so hiding is an
 adjustment of them and all thresholds and guards of a query are judged at once; ``--verify`` cross-checks whole
-clades against ``Taxonomy.translate``.
+clades and a sample of leave-out queries (the hiding itself) against ``Taxonomy.translate``.
 
-    uv run python benchmarks/translate_weights.py --taxdump scratch/cache/new_taxdump.tar.gz \
-        --gtdb-dir scratch/gtdb232 --cache scratch/gtdb232/prepared.pkl --verify 300
+Every query also counts in the half (A or B) of the GTDB phyla that its own phylum is in, and ``translate_weights_heldout.md`` shows what a
+configuration picked on one half does on the other.  ``provenance.json`` records the inputs.
+
+    uv run --with numpy python benchmarks/translate_weights.py --taxdump scratch/cache/new_taxdump.tar.gz \
+        --gtdb-dir scratch/cache --cache scratch/bench/prepared.pkl --verify 200
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import pickle
 import random
 import resource
@@ -32,7 +36,7 @@ from pathlib import Path
 
 import consensus as base  # prepare(), the scoring; imports omnitax
 import numpy as np
-from consensus import LEVELS, GTDB_RANKS, Judge, Stats, log, prepare, summary, table
+from consensus import GTDB_RANKS, Judge, Stats, log, prepare, summary, table
 
 THRESHOLDS = (0.5, 0.7, 0.8, 0.9)
 GUARDS = (0.0, 0.05, 0.1, 0.2, 0.3, 0.5)  # min_informative values; "off" is the plain rule
@@ -49,7 +53,8 @@ class Tables:
     def __init__(self, data: dict, judge: Judge, lifted: bool) -> None:
         self.judge, self.depth, self.lift = judge, data["depth"], data["lift"][False]
         self.lineage = data["lineage"]
-        up = data["lift"][True]
+        self.lifted = lifted
+        self.up = up = data["lift"][True]
         tax = defaultdict(Counter)  # species -> vote node -> genomes (eligible ones only)
         for sid, node, elig in data["genomes"]:
             if elig:
@@ -180,15 +185,29 @@ def delta_genome(t: Tables, mode: str, sid, node) -> tuple[dict, dict, float]:
 
 
 def walk(t: Tables, mode: str, start: int, sid, delta, own, dtotal, thresholds, guards, abstain: bool):
-    """Per ``(threshold, guard)`` the standard node of the first clade, from level ``start`` upwards, that predicts."""
+    """Per ``(threshold, guard)`` the standard node of the first clade, from level ``start`` upwards, that predicts, and the level of that clade (-1: none)."""
     out = np.zeros((len(thresholds), len(guards)), dtype=np.int64)
+    at = np.full(out.shape, -1)
     for lvl in range(start, -1, -1):
         found = t.clade(mode, (lvl, t.lineage[sid][lvl])).place(t, delta, own, dtotal, thresholds, guards, abstain)
         take = (out == 0) & (found > 0)
         out[take] = found[take]
+        at[take] = lvl
         if out.all():
             break
-    return out
+    return out, at
+
+
+def leave_one_genome_out(t: Tables, mode: str, sid, node: int, thresholds, guards):
+    """The walk for the genome at ``node`` of species ``sid`` hidden: its species minus the genome, then upwards (the votes are those of ``t``)."""
+    delta, own, dtotal = delta_genome(t, mode, sid, (t.up.get(node) or node) if t.lifted else node)
+    return walk(t, mode, 6, sid, delta, own, dtotal, thresholds, guards, t.lifted)
+
+
+def leave_one_species_out(t: Tables, mode: str, sid, thresholds, guards):
+    """The walk for species ``sid`` hidden: its genus minus the species, then upwards."""
+    delta, own, dtotal = delta_species(t, mode, sid)
+    return walk(t, mode, 5, sid, delta, own, dtotal, thresholds, guards, t.lifted)
 
 
 class Results:
@@ -215,7 +234,7 @@ class Results:
 def select_logo(genomes, rng: random.Random, n_sample: int):
     """The queries of consensus.py: all genomes of small species, plus a species-balanced sample."""
     by_species = defaultdict(list)
-    for i, (sid, node, elig) in enumerate(genomes):
+    for i, (sid, _, elig) in enumerate(genomes):
         if elig:
             by_species[sid].append(i)
     small = [i for g in by_species.values() if len(g) <= base.SMALL_SPECIES for i in g]
@@ -230,11 +249,44 @@ def select_logo(genomes, rng: random.Random, n_sample: int):
     return small, picked[:n_sample]
 
 
+def halves(data: dict) -> dict:
+    """GTDB phylum -> ``"A"`` or ``"B"``: the phyla by number of eligible genomes, largest first, each to the half that has fewer so far
+    (deterministic, and the two halves are of about the same size, each with some of the large phyla)."""
+    count: Counter = Counter()
+    for sid, _, elig in data["genomes"]:
+        if elig:
+            count[data["lineage"][sid][1]] += 1
+    size, half = {"A": 0, "B": 0}, {}
+    for phylum, n in sorted(count.items(), key=lambda item: (-item[1], item[0])):
+        pick = min(size, key=lambda h: (size[h], h))
+        half[phylum] = pick
+        size[pick] += n
+    return half
+
+
+def describe_halves(data: dict, half: dict) -> str:
+    """One line per half: phyla, species, genomes and the largest phyla."""
+    lines = []
+    for h in "AB":
+        phyla = [p for p, x in half.items() if x == h]
+        genomes: Counter = Counter()
+        species = set()
+        for sid, _, elig in data["genomes"]:
+            if elig and half[data["lineage"][sid][1]] == h:
+                genomes[data["lineage"][sid][1]] += 1
+                species.add(sid)
+        top = ", ".join(f"{p} ({n:,})" for p, n in genomes.most_common(4))
+        lines.append(f"- half {h}: {len(phyla)} phyla, {len(species):,} species, {sum(genomes.values()):,} genomes; largest: {top}")
+    return "\n".join(lines)
+
+
 def run(data: dict, judge: Judge, n_sample: int, seed: int, abstain: bool, res: Results, limit: int | None = None):
-    """One pass: plain votes (``abstain`` False, one guard: off) or lifted votes with abstention (every guard)."""
+    """One pass: plain votes (``abstain`` False, one guard: off) or lifted votes with abstention (every guard).  Every query is also
+    counted in the scenario of the half (``logo:A``, ``lso:B``, ...) that its GTDB phylum belongs to (see :func:`halves`)."""
     t = Tables(data, judge, lifted=abstain)
     first = not res.truths  # the truths are the same in every pass: record them once
     guards = GUARDS if abstain else (-1.0,)
+    half = halves(data)
     log(f"tables ({'abstention' if abstain else 'plain'}): {len(t.tax)} species, {sum(t.n.values())} eligible genomes")
     small, picked = select_logo(data["genomes"], random.Random(seed), n_sample)
     small = small[:limit]
@@ -247,12 +299,11 @@ def run(data: dict, judge: Judge, n_sample: int, seed: int, abstain: bool, res: 
     for stratum, members in (("logo_small", small), ("logo_sample", picked)):
         for i in members:  # leave-one-genome-out: the species minus the genome, then upwards
             sid, node, _ = data["genomes"][i]
-            vote = (data["lift"][True].get(node) or node) if abstain else node
+            scenarios = (stratum, "logo", f"logo:{half[t.lineage[sid][1]]}")
             if first:
-                res.truth((stratum, "logo"), [(node, 1.0)])
+                res.truth(scenarios, [(node, 1.0)])
             for mode in MODES:
-                delta, own, dtotal = delta_genome(t, mode, sid, vote)
-                record((stratum, "logo"), mode, walk(t, mode, 6, sid, delta, own, dtotal, THRESHOLDS, guards, abstain), [(node, 1.0)])
+                record(scenarios, mode, leave_one_genome_out(t, mode, sid, node, THRESHOLDS, guards)[0], [(node, 1.0)])
     log("leave-one-genome-out done", len(small), len(picked))
     truths: dict = defaultdict(Counter)
     for sid, node, elig in data["genomes"]:
@@ -261,11 +312,11 @@ def run(data: dict, judge: Judge, n_sample: int, seed: int, abstain: bool, res: 
     for sid, tr in list(truths.items())[:limit]:  # leave-one-species-out: the genus minus the species, then upwards
         n = sum(tr.values())
         queries = [(node, k / n) for node, k in tr.items()]
+        scenarios = ("lso", f"lso:{half[t.lineage[sid][1]]}")
         if first:
-            res.truth(("lso",), queries)
+            res.truth(scenarios, queries)
         for mode in MODES:
-            delta, own, dtotal = delta_species(t, mode, sid)
-            record(("lso",), mode, walk(t, mode, 5, sid, delta, own, dtotal, THRESHOLDS, guards, abstain), queries)
+            record(scenarios, mode, leave_one_species_out(t, mode, sid, THRESHOLDS, guards)[0], queries)
     log("leave-one-species-out done", len(truths))
     return t
 
@@ -286,6 +337,57 @@ def stats(res: Results, judge: Judge, scenario: str, config: tuple) -> Stats:
     return Stats.from_outcomes(judge, res.truths[scenario], res.outcomes[scenario, config])
 
 
+HALF_SCENARIOS = ("lso:A", "lso:B", "logo:A", "logo:B")
+DEFAULT = ("leaf", 0.9, 0.2)  # the library's default for GTDB -> NCBI
+PLAIN = ("leaf", 0.9, None)  # the same without abstention
+OLD = ("genome", 0.5, None)  # one vote per genome, threshold 0.5, no abstention
+#: How a configuration is picked on one half of the phyla: the highest yield among those that keep a floor on the share of predictions that are not wrong ("precision"), or correct ("strict").
+CRITERIA = (("precision >= 95 %", "precision", 0.95), ("strict precision >= 80 %", "strict", 0.80))
+
+
+def heldout(res: Results, judge: Judge, description: str) -> str:
+    """The configurations tuned on one half of the phyla and judged on the other (and the other way round), as a markdown report.  The
+    selection is by the leave-one-species-out scenario (a novel genome); the tables show leave-one-species-out and leave-one-genome-out
+    on each half for the old rule, plain voting and the default, and the pick of every criterion on each half."""
+    fields = lambda s: [f"{100 * s['precision']:.2f}", f"{100 * s['strict']:.2f}", f"{100 * s['deeper']:.2f}", f"{s['yield_']:.2f}"]  # noqa: E731
+    short = lambda s: [f"{100 * s['precision']:.2f}", f"{100 * s['strict']:.2f}", f"{s['yield_']:.2f}"]  # noqa: E731
+    head = ["precision %", "strict %", "deeper %", "yield"]
+    md = [
+        "## Held-out check: tuned on half of the phyla, judged on the other half\n\n"
+        "The GTDB phyla are split in two halves of about the same size (largest phylum to the smaller half, in turn; no randomness).  A query belongs to the half of its own phylum.\n"
+        "A clade of the walk may still contain genomes of both halves (at the domain, always), as in the other tables: what is held out is the *choice of the configuration*, which only sees the queries of one half.\n\n" + description
+    ]
+    for scenario, title in (("lso", "Leave-one-species-out"), ("logo", "Leave-one-genome-out")):
+        rows = []
+        for half in "AB":
+            for config in (OLD, PLAIN, DEFAULT):
+                rows.append([f"half {half}", label(config), *fields(summary(stats(res, judge, f"{scenario}:{half}", config)))])
+        md.append(f"### {title}, by half\n\n" + table(rows, ["half", "config", *head]))
+    for scenario, title in (("lso", "Leave-one-species-out"), ("logo", "Leave-one-genome-out")):
+        rows = []
+        for half in "AB":
+            for config in (PLAIN, DEFAULT):
+                rows.append(base.rank_row(f"half {half}: {label(config)}", stats(res, judge, f"{scenario}:{half}", config)))
+        md.append(f"### {title}, by half: precision / recall (%) at each rank\n\n" + table(rows, ["config", *GTDB_RANKS]))
+    rows = []
+    for name, key, floor in CRITERIA:
+        for chosen_on, other in (("A", "B"), ("B", "A")):
+            scored = {c: summary(stats(res, judge, f"lso:{chosen_on}", c)) for c in configs()}
+            feasible = [c for c, s in scored.items() if s[key] >= floor]
+            pick = max(feasible, key=lambda c: (round(scored[c]["yield_"], 6), label(c))) if feasible else None
+            if pick is None:
+                rows.append([name, f"half {chosen_on}", "(none reaches it)", *[""] * 9])
+                continue
+            held, held_default = summary(stats(res, judge, f"lso:{other}", pick)), summary(stats(res, judge, f"lso:{other}", DEFAULT))
+            rows.append([name, f"half {chosen_on}", label(pick), *short(scored[pick]), *short(held), *short(held_default)])
+    md.append(
+        "### The pick of each criterion, leave-one-species-out\n\n"
+        "The configuration with the highest yield among the 48 that keep the floor on the picking half; its numbers there, then on the held-out half (the other one), then those of the default on the held-out half.\n\n"
+        + table(rows, ["criterion", "picked on", "picked", "pick: precision %", "pick: strict %", "pick: yield", "held out: precision %", "held out: strict %", "held out: yield", "default, held out: precision %", "default: strict %", "default: yield"])
+    )
+    return "\n\n".join(md) + "\n"
+
+
 def report(res: Results, judge: Judge, info: dict, runtime: float, rss: float, outdir: Path) -> str:
     md = []
     titles = (("lso", "Leave-one-species-out (source = the GTDB genus minus the hidden species)"), ("logo", "Leave-one-genome-out"), ("logo_sample", "Leave-one-genome-out, species-balanced sample"), ("logo_small", "Leave-one-genome-out, small species"))
@@ -298,21 +400,27 @@ def report(res: Results, judge: Judge, info: dict, runtime: float, rss: float, o
         md.append(f"### {title}\n\nn = {sum(res.truths[scenario].values()):.0f}; precision = not wrong (correct + deeper) / predicted.\n\n" + table(rows, header))
     for scenario, title in titles[:2]:
         rows = [base.rank_row(label(c), stats(res, judge, scenario, c)) for c in configs()]
-        md.append(f"### {title}: precision / recall (%) at each rank\n\nprecision = right / (predictions that reach the rank, truth has it); recall = right / (truths that have the rank).\n\n" + table(rows, ["config"] + list(GTDB_RANKS)))
+        md.append(f"### {title}: precision / recall (%) at each rank\n\nprecision = right / (predictions that reach the rank, truth has it); recall = right / (truths that have the rank).\n\n" + table(rows, ["config", *GTDB_RANKS]))
     md.append(f"Runtime {runtime:.0f} s, peak RSS {rss / 1024:.0f} MB.  Queries: {info}")
     text = "\n\n".join(md) + "\n"
     (outdir / "translate_weights.md").write_text(text)
     with open(outdir / "translate_weights.csv", "w") as out:
         out.write("scenario,weight,threshold,min_informative,n,correct,deeper,wrong,none," + ",".join(f"{f}_{r}" for f in ("pred", "elig", "judged", "right") for r in GTDB_RANKS) + "\n")
-        for scenario, _ in titles:
+        for scenario in [t for t, _ in titles] + list(HALF_SCENARIOS):
             for config in configs():
                 c = stats(res, judge, scenario, config)
                 out.write(f"{scenario},{config[0]},{config[1]},{'off' if config[2] is None else config[2]},{c.n:.4f},{c.ok:.4f},{c.deeper:.4f},{c.wrong:.4f},{c.none:.4f}," + ",".join(f"{x:.4f}" for f in (c.ph, c.elig, c.judged, c.right) for x in f) + "\n")
     return text
 
 
-def verify(tables: dict, args, n: int, seed: int) -> None:
-    """Whole-clade placements (nothing hidden) against ``Taxonomy.translate`` of omnitax."""
+def verify(tables: dict, data: dict, args, n: int, seed: int) -> list[str]:
+    """Two checks of the benchmark's array code against ``Taxonomy.translate`` of omnitax; returns the report lines.
+
+    1. Whole clades (nothing hidden): ``n`` random clades.  The library is asked for the same rule by options (``min_informative=False``
+       or the guard, ``ranks=``/``exclude=`` given in full) and, for the default configuration, with nothing but the weight and threshold
+       (``translate(clade, ncbi, weight=..., threshold=...)``: the bare call must be the measured configuration).
+    2. Leave-out queries (the adjustments of ``delta_genome`` and ``delta_species``, and the walk): about ``n`` random queries, half
+       leave-one-genome-out and half leave-one-species-out, in :func:`verify_leave_out`."""
     from omnitax.loaders import gtdb_links, load
 
     gdir = Path(args.gtdb_dir)
@@ -333,7 +441,7 @@ def verify(tables: dict, args, n: int, seed: int) -> None:
                         mine = int(t.clade(mode, (lvl, cid)).place(t, {}, {}, 0.0, [thr], [g if g is not None else -1.0], abstain)[0, 0])
                         ref = gtdb.translate(cid, target, weight=mode, threshold=thr, min_informative=False if g is None else g, ranks=GTDB_RANKS, exclude=ncbi.uninformative)
                         if abstain and g == 0.2:  # the library default is this configuration
-                            default = gtdb.translate(cid, target, weight=mode, threshold=thr, ranks=GTDB_RANKS, exclude=ncbi.uninformative)
+                            default = gtdb.translate(cid, target, weight=mode, threshold=thr)
                             checked += 1
                             if (default.id if default else None) != (ref.id if ref else None):
                                 bad += 1
@@ -343,7 +451,86 @@ def verify(tables: dict, args, n: int, seed: int) -> None:
                             bad += 1
                             if bad <= 8:
                                 log("MISMATCH", cid, mode, thr, g, "omnitax", ref, "bench", mine)
-    log(f"verify: {checked} comparisons, {bad} mismatches")
+    lines = [f"verify, whole clades: {checked} comparisons ({min(n, len(clades))} clades, both weights, thresholds 0.5 and 0.9, off and guards 0 and 0.2, plus the bare default call), {bad} mismatches"]
+    log(lines[0])
+    lines.append(verify_leave_out(tables, data, gtdb, ncbi, links, rng, n))
+    return lines
+
+
+#: The configurations of the leave-out check: (weight, threshold, guard; None: abstention off).
+LEAVE_OUT_CONFIGS = (DEFAULT, ("genome", 0.5, None), ("leaf", 0.8, 0.2), ("leaf", 0.9, None), ("genome", 0.9, 0.0))
+FAMILY_LIMIT = 3000  # genomes: the clade of the check is the family of the query, so only queries whose family is of this size or smaller are checked
+
+
+def verify_leave_out(tables: dict, data: dict, gtdb, ncbi, links: list, rng: random.Random, n: int) -> str:  # noqa: C901
+    """Hide a genome, or a species, in the library itself and compare with the benchmark's adjusted arrays.
+
+    The library has no "hide": the links of the hidden genome(s) are left out of ``ncbi_small.with_links(...)``, a small copy of NCBI
+    (the nodes of the genomes of the queries' families and their ancestors), so ``gtdb.translate(clade, that)`` votes with the remaining
+    genomes, exactly the situation that ``delta_genome``/``delta_species`` and ``place(..., delta, own, dtotal)`` model.  The walk is that
+    of the benchmark (genome: species, genus, family; species: genus, family), asked of the library with its defaults for the pair apart from the weight,
+    the threshold and ``min_informative``.  Only queries whose answer under the default configuration comes from the family or finer are drawn
+    (the family is as high as the small copy reaches), among the genomes of families of at most ``FAMILY_LIMIT`` genomes; of the other
+    configurations only the answers from the family or finer are compared, the rest are counted as skipped."""
+    from omnitax.links import genome_key
+
+    species_of = {g.key: g.node for g in gtdb.store.rows().links}  # genome key -> GTDB species
+    unin = {r.id for r in ncbi.store.nodes(list(ncbi.uninformative)).values()}
+    plain = tables[False]
+    by_family: dict = defaultdict(list)  # GTDB family -> links (accession, taxid) of its genomes
+    for link in links:
+        sid = species_of.get(genome_key(link.key))
+        if sid in data["lineage"]:
+            by_family[data["lineage"][sid][4]].append(link)
+    small = {f: ls for f, ls in by_family.items() if len(ls) <= FAMILY_LIMIT}
+    # the queries: random genomes (leave-one-genome-out) and random species (leave-one-species-out) of those families
+    genome_queries, species_queries = [], []
+    pool = [(fam, link) for fam in sorted(small) for link in small[fam]]  # a random genome of those families (so a family weighs its genomes)
+    while len(genome_queries) < n // 2 or len(species_queries) < n // 2:
+        fam, link = rng.choice(pool)
+        sid = species_of[genome_key(link.key)]
+        taxon = ncbi.get(link.node)
+        chain = taxon.lineage() if taxon else []
+        node = next((int(t.id) for t in reversed(chain) if t.rank in GTDB_RANKS), 0)
+        if not node or any(t.id in unin for t in chain) or sid not in plain.tax:
+            continue
+        guard = [DEFAULT[2]]
+        if len(genome_queries) < n // 2 and leave_one_genome_out(tables[True], DEFAULT[0], sid, node, [DEFAULT[1]], guard)[1][0, 0] >= 4:
+            genome_queries.append((fam, sid, node, link))
+        if len(species_queries) < n // 2 and (fam, sid) not in {(f, s) for f, s, *_ in species_queries} and leave_one_species_out(tables[True], DEFAULT[0], sid, [DEFAULT[1]], guard)[1][0, 0] >= 4:
+            species_queries.append((fam, sid, None, None))
+    wanted = sorted({fam for fam, *_ in genome_queries + species_queries})
+    ncbi_small = ncbi.subset([link.node for fam in wanted for link in small[fam]])
+    log(f"leave-out check: {len(genome_queries)} genome and {len(species_queries)} species queries in {len(wanted)} families; copy of NCBI with {ncbi_small.stats()['nodes']} nodes")
+    checked = bad = skipped = 0
+    for kind, queries in (("genome", genome_queries), ("species", species_queries)):
+        for fam, sid, node, link in queries:
+            hidden = {link.key} if kind == "genome" else {lk.key for lk in small[fam] if species_of[genome_key(lk.key)] == sid}
+            target = ncbi_small.with_links([lk for lk in small[fam] if lk.key not in hidden])
+            for mode, thr, g in LEAVE_OUT_CONFIGS:
+                abstain = g is not None
+                t, guards = tables[abstain], [g if g is not None else -1.0]
+                found, at = leave_one_genome_out(t, mode, sid, node, [thr], guards) if kind == "genome" else leave_one_species_out(t, mode, sid, [thr], guards)
+                mine, level = int(found[0, 0]), int(at[0, 0])
+                if level < 4:  # nothing found at the family or finer (the copy holds no more than the family)
+                    skipped += 1
+                    continue
+                ref = None
+                for lvl in range(6 if kind == "genome" else 5, 3, -1):  # the walk, in the library
+                    ref = gtdb.translate(data["lineage"][sid][lvl], target, weight=mode, threshold=thr, min_informative=False if g is None else g)
+                    if ref:
+                        break
+                checked += 1
+                if (str(mine), level) != ((ref.id, lvl) if ref else (None, None)):
+                    bad += 1
+                    if bad <= 8:
+                        log("MISMATCH leave-out", kind, sid, mode, thr, g, "omnitax", ref, "bench", mine, "at level", level)
+    line = (
+        f"verify, leave-out: {checked} comparisons ({len(genome_queries)} leave-one-genome-out and {len(species_queries)} leave-one-species-out queries, "
+        f"{len(LEAVE_OUT_CONFIGS)} configurations; {skipped} not compared because the benchmark's answer came from above the family), {bad} mismatches"
+    )
+    log(line)
+    return line
 
 
 def main() -> None:
@@ -376,9 +563,13 @@ def main() -> None:
         tables[abstain] = run(data, judge, args.sample, args.seed, abstain, res, args.limit)
         if not args.verify:
             tables[abstain] = None  # free the memory
+    info = dict(species=len(tables[False].tax) if tables.get(False) else None, inputs="results/provenance.json")
     if args.verify:
-        verify(tables, args, args.verify, args.seed)
-    info = dict(species=len(tables[False].tax) if tables.get(False) else None)
+        info["verify"] = verify(tables, data, args, args.verify, args.seed)
+    if "provenance" in data:
+        (outdir / "provenance.json").write_text(json.dumps(data["provenance"], indent=1) + "\n")
+    if not args.only and not args.limit:  # the halves need both passes and every query
+        (outdir / "translate_weights_heldout.md").write_text(heldout(res, judge, describe_halves(data, halves(data))))
     runtime, rss = time.perf_counter() - base.T0, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     print(report(res, judge, info, runtime, rss, outdir))
     log(f"runtime {runtime:.0f}s, peak RSS {rss / 1024:.0f} MB")

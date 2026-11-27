@@ -90,9 +90,11 @@ ncbi.consensus(ids, top=0.95)                                  # multitax's top_
 ncbi.consensus(ids, ranks=omnitax.GTDB_RANKS, formal=True)     # lifted to a standard rank, never an informal species
 ```
 
-`threshold` (default 0.9) is the share of the weight a node must strictly exceed; `top` is the alternative rule, and giving both is a `ValueError`. Ties go to the deeper node, then the heavier, then the smaller id. `ranks=` lifts the answer to the nearest ancestor of one of those ranks and gives `None` when there is none, which is the signal to try a larger clade. `min_informative` (abstention, see [Translation](translation.md#the-method)) is on by default in `consensus` as well; `min_informative=False` gives plain voting. `top=` ignores it.
+`consensus` is **plain voting by default**: every vote counts for or against every node. `threshold` (default 0.9, above 0 and at most 1) is the share of the weight a node must strictly exceed; `top` (above 0, at most 1) is the alternative rule, and giving both is a `ValueError`. Ties go to the deeper node, then the heavier, then the smaller id (`top=`: the heavier vote first, then the deeper, then the smaller id). `ranks=` lifts the answer to the nearest ancestor of one of those ranks and gives `None` when there is none, which is the signal to try a larger clade. Weights must be finite and not negative; a weight of 0 is no vote, and no weight at all gives `None` (the same for `lca`). A threshold, `top` or `min_informative` out of range is a `ValueError`.
 
-`consensus(..., details=True)` and `translate(..., details=True)` return a `Placement`: `taxon` (or `None`), `support` (the weight at or below it), `total` (the weight that counted), `share` (`support / total`), `votes` (every vote as `(taxon, weight)`, heaviest first) and `abstained`. Excluded and unknown nodes are not votes.
+`min_informative=f` (0 to 1) switches on **abstention** (see [Translation](translation.md#the-method)): votes above a node say nothing against it. It is off by default here, because it was measured only for GTDB → NCBI, where `translate` turns it on. `top=` has no abstention, so `top=` together with a `min_informative` other than `False` is a `ValueError`. With abstention and `ranks=`, every vote is lifted to its nearest ancestor of those ranks; a vote with none says nothing.
+
+`consensus(..., details=True)` and `translate(..., details=True)` return a `Placement`: `taxon` (or `None`), `support` (the weight at or below it), `total` (the weight that counted), `share` (`support / total`), `votes` (every vote as `(taxon, weight)`, heaviest first), `abstained` (the weight of the votes above the answer, which abstained) and `unplaced` (the weight of the votes that had no node of `ranks`). So `total + abstained + unplaced` is the weight of all votes cast. Unknown ids, nodes under `exclude` and weights of 0 are not votes.
 
 ## Translation
 
@@ -100,17 +102,18 @@ ncbi.consensus(ids, ranks=omnitax.GTDB_RANKS, formal=True)     # lifted to a sta
 
 ```python
 gtdb = omnitax.open("taxonomies.sqlite", "gtdb:232")    # built with: omnitax build -o taxonomies.sqlite gtdb:232 ncbi+gtdb:232
-gtdb.translate("g__Escherichia", ncbi, ranks=omnitax.GTDB_RANKS, exclude=ncbi.uninformative)   # an NCBI node
+gtdb.translate("g__Escherichia", ncbi)               # an NCBI node: for GTDB -> NCBI the bare call is the measured configuration
+gtdb.translate("g__Escherichia", ncbi, ranks=(), exclude=(), min_informative=False)   # the same, with each default turned off
 ncbi.translate("620", gtdb, threshold=0.5)           # options are those of consensus
 gtdb.translate("g__Pseudomonas", ncbi, weight="genome", cap=True, top=0.95)   # multitax's behaviour
 p = gtdb.translate("g__Escherichia", ncbi, details=True)
 [(t.name, round(w, 2)) for t, w in p.votes[:3]]       # the distribution over NCBI: multitax's translate(counts=True)
-gtdb.defaults_for(ncbi)                              # Defaults(threshold=0.9, min_informative=0.2)
+gtdb.defaults_for(ncbi)   # Defaults(threshold=0.9, min_informative=0.2, ranks=GTDB_RANKS, exclude_uninformative=True)
 ```
 
 - `weight="leaf"` (default) or `"genome"`: whether every source leaf votes once or every genome does.
 - `cap=False` (default), `True`, or a ladder of ranks (`("domain", "phylum", "class", "family")`): never answer finer than the source node.
-- `threshold`, `top`, `exclude`, `ranks`, `formal`, `min_informative`, `details` as in `consensus`. `threshold` and `min_informative` default to the measured values of the conversion (`omnitax.consensus.DEFAULTS`); other conversions use `omnitax.consensus.FALLBACK`.
+- `threshold`, `top`, `exclude`, `ranks`, `formal`, `min_informative`, `details` as in `consensus`. **What you leave out is the default of the conversion** (`omnitax.consensus.DEFAULTS`, `Taxonomy.defaults_for(other)`): for GTDB → NCBI, the one measured pair, threshold 0.9, `min_informative=0.2`, `ranks=GTDB_RANKS` and `exclude=other.uninformative`; for every other pair (`omnitax.consensus.FALLBACK`) threshold 0.9, plain voting, no ranks, nothing excluded. To turn a default off give `min_informative=False`, `ranks=()` or `exclude=()`. The measured configuration has no kingdom, so it cannot answer at kingdom (see [Translation](translation.md#what-was-not-measured)).
 - `gca_gcf=True`, `via=`, `sources=`, `other_sources=` choose the keys (below).
 
 ### Links: genomes, sequences, other taxonomies' ids

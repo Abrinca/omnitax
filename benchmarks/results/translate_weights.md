@@ -376,4 +376,4 @@ precision = right / (predictions that reach the rank, truth has it); recall = ri
 | genome t=0.9 f=0.5 | 99.9 / 99.9 | 97.5 / 89.4 | 97.7 / 84.4 | 97.3 / 79.3 | 96.4 / 73.0 | 95.7 / 65.9 | 91.6 / 44.1 |
 | leaf t=0.9 f=0.5 | 99.9 / 99.9 | 97.5 / 89.2 | 97.8 / 84.6 | 97.4 / 79.4 | 96.5 / 73.3 | 96.0 / 67.1 | 92.0 / 44.2 |
 
-Runtime 166 s, peak RSS 5844 MB.  Queries: {'species': 197907}
+Runtime 555 s, peak RSS 4430 MB.  Queries: {'species': 197907, 'inputs': 'results/provenance.json', 'verify': ['verify, whole clades: 3200 comparisons (200 clades, both weights, thresholds 0.5 and 0.9, off and guards 0 and 0.2, plus the bare default call), 0 mismatches', "verify, leave-out: 1000 comparisons (100 leave-one-genome-out and 100 leave-one-species-out queries, 5 configurations; 0 not compared because the benchmark's answer came from above the family), 0 mismatches"]}

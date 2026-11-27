@@ -268,7 +268,8 @@ def test_translate_both_directions(ncbi_linked, gtdb) -> None:
     ncbi = ncbi_linked
     # GTDB -> NCBI: the genomes of the GTDB node sit at NCBI nodes 83333 (strain), 562, 564, 561
     assert gtdb.translate("s__Escherichia coli", ncbi, min_informative=False).id == "562"  # plain voting: 562 holds 3 of 4 genomes below it
-    assert gtdb.translate("s__Escherichia coli", ncbi).id == "83333"  # abstention (the default): the votes on 562 say nothing below it
+    assert gtdb.translate("s__Escherichia coli", ncbi, ranks=()).id == "83333"  # abstention (the measured default) without its ladder: the votes on 562 say nothing below it
+    assert gtdb.translate("s__Escherichia coli", ncbi).id == "562"  # the measured default has the ladder too: the strain votes for its species
     assert gtdb.translate("g__Escherichia", ncbi, min_informative=False).id == "561"  # 562 holds 2 of 4: not more than half
     assert gtdb.translate("g__Escherichia", ncbi, weight="genome", threshold=0.4, min_informative=False).id == "562"
     # NCBI -> GTDB: the genomes below the NCBI node, at GTDB species coli (2), fergusonii, and the genus
@@ -836,11 +837,41 @@ def test_without_abstention_placeholders_vote_against_the_lower_ranks(absrc, abd
     assert absrc.translate("So", abdst, **kw).id == "D2"  # 6 of 10 under the phylum
 
 
-def test_abstention_is_the_default_and_top_has_none(absrc, abdst) -> None:
+def test_plain_voting_is_the_default_of_unmeasured_conversions_and_top_has_no_abstention(absrc, abdst) -> None:
     kw = {"ranks": GTDB_RANKS}
-    assert absrc.translate("Sg1", abdst, **kw).id == "AG" and absrc.translate("Sg1", abdst, **kw).id == absrc.translate("Sg1", abdst, min_informative=0.2, **kw).id
-    assert absrc.translate("Sg1", abdst, top=0.9, **kw).id == absrc.translate("Sg1", abdst, top=0.9, min_informative=False, **kw).id  # top= has no abstention, and no error either
+    assert absrc.translate("Sg1", abdst, **kw).id == "XF" and absrc.translate("Sg1", abdst, min_informative=0.2, **kw).id == "AG"  # abstention is asked for
+    assert absrc.translate("Sg1", abdst, top=0.9, **kw).id == absrc.translate("Sg1", abdst, top=0.9, min_informative=False, **kw).id  # top= has no abstention
+    assert abdst.consensus({"A1": 1, "PX1": 1}, 0.5).id == "XF" and abdst.consensus({"A1": 1, "PX1": 1}, 0.5, min_informative=0.2).id == "A1"  # consensus: plain too
     assert abdst.lca(["A1", "PX1"]).id == "XF"  # the LCA is plain
+
+
+def test_values_out_of_range_and_clashing_options_are_errors(abdst) -> None:
+    votes = {"A1": 1, "A2": 1, "PX1": 1}
+    for bad in (0, -0.5, 1.5, float("nan")):
+        with pytest.raises(ValueError, match="threshold"):
+            abdst.consensus(votes, bad)
+        with pytest.raises(ValueError, match="top"):
+            abdst.consensus(votes, top=bad)
+    for bad in (-0.1, 1.1, True):
+        with pytest.raises(ValueError, match="min_informative"):
+            abdst.consensus(votes, min_informative=bad)
+    with pytest.raises(ValueError, match="no abstention"):
+        abdst.consensus(votes, top=0.9, min_informative=0.0)  # not silently ignored
+    with pytest.raises(ValueError, match="not both"):
+        abdst.consensus(votes, 0.9, top=0.9)
+    with pytest.raises(ValueError, match="finite numbers"):
+        abdst.consensus({"A1": 1, "A2": -1})
+    with pytest.raises(ValueError, match="finite numbers"):
+        abdst.consensus({"A1": float("inf")})
+    assert abdst.consensus(votes, top=0.9, min_informative=False) is not None  # False is no abstention, so no clash
+    assert abdst.consensus(votes, 1.0, min_informative=False).id == "XF"
+
+
+def test_votes_of_weight_zero_do_not_vote_and_no_weight_is_no_answer(abdst) -> None:
+    assert abdst.lca({"A1": 1, "r1": 0}).id == "A1"  # the vote of weight 0 is no vote, so it cannot widen the LCA
+    for kw in ({}, {"threshold": 1.0}, {"threshold": 1.0, "min_informative": False}, {"min_informative": 0.0}, {"min_informative": 0.0, "threshold": 1.0}):
+        assert abdst.consensus({"A1": 0, "A2": 0}, **kw) is None and abdst.consensus({}, **kw) is None, kw
+    assert abdst.consensus({"A1": 2, "A2": 1, "nope": 5}).id == "AG"  # an id that is no node does not vote either
 
 
 def test_votes_above_a_node_abstain_there_and_the_guard_keeps_thin_evidence_out(absrc, abdst) -> None:
@@ -860,7 +891,8 @@ def test_a_vote_in_another_branch_still_counts_against(abdst) -> None:
     thin = {"A1": 1, "A2": 1, "PX1": 98}
     assert abdst.consensus(thin, 0.9, min_informative=0.0).id == "AG" and abdst.consensus(thin, 0.9, min_informative=0.05).id == "XF"
     assert abdst.consensus(thin, 0.9, formal=True, min_informative=False).id == "XF"  # plain voting: the placeholder (98 of 100) is the answer, lifted by formal
-    assert abdst.consensus(thin, 0.9).id == "XF"  # abstention is the default (0.2): 2 of 100 are informative at the genus
+    assert abdst.consensus(thin, 0.9, min_informative=0.2).id == "XF"  # the guard: 2 of 100 are informative at the genus
+    assert abdst.consensus(thin, 0.9).id == "PX1"  # plain voting is the default of consensus: the placeholder itself holds 98 of 100
 
 
 def test_abstention_details_and_options(absrc, abdst) -> None:
@@ -870,7 +902,11 @@ def test_abstention_details_and_options(absrc, abdst) -> None:
     plain = absrc.translate("Sg1", abdst, min_informative=False, details=True)
     assert plain.taxon.id == "XF" and plain.abstained == 0 and plain.total == 10 and {t.id for t, _ in plain.votes} >= {"PX1", "PX2"}
     assert abdst.consensus({"A1": 1, "PX1": 1}, min_informative=0.5, details=True).abstained == 1  # at the genus the family vote abstains
-    assert abdst.consensus({"A1": 1, "PX1": 1}, top=0.9, min_informative=0.1, ranks=GTDB_RANKS).id == abdst.consensus({"A1": 1, "PX1": 1}, top=0.9, min_informative=False, ranks=GTDB_RANKS).id  # top= has no abstention
+    with pytest.raises(ValueError, match="no abstention"):
+        abdst.consensus({"A1": 1, "PX1": 1}, top=0.9, min_informative=0.1, ranks=GTDB_RANKS)  # top= has no abstention: not silently ignored
+    lost = abdst.consensus({"A1": 3, "PD1": 2, "nope": 7, "r1": 0}, min_informative=0.0, ranks=["genus"], details=True)  # PD1 has no genus above it
+    assert lost.taxon.id == "AG" and (lost.support, lost.total, lost.abstained, lost.unplaced) == (3, 3, 0, 2)  # no weight is lost: 3 + 0 + 2 are the votes cast
+    assert {t.id for t, _ in lost.votes} == {"AG"}  # (unknown ids and weight 0 do not vote)
     assert abdst.consensus({"A1": 1, "r1": 1}, 1.0, min_informative=0.0).id == "D1"  # strict: the votes agree on the domain only
     assert abdst.consensus({"A1": 1, "PX1": 1}, 1.0, min_informative=0.0).id == "A1"  # strict, and the family vote abstains
 
@@ -881,17 +917,21 @@ def test_abstention_details_and_options(absrc, abdst) -> None:
 def test_defaults_come_from_the_table_by_conversion(absrc, abdst, gtdb, ncbi_linked, monkeypatch) -> None:
     from omnitax import core
 
-    assert gtdb.defaults_for(ncbi_linked) == core.Defaults(0.9, 0.2)  # measured: benchmarks/translate_weights.py
-    assert ncbi_linked.defaults_for(gtdb) == core.FALLBACK and absrc.defaults_for(abdst) == core.FALLBACK
-    kw = {"ranks": GTDB_RANKS}
-    assert absrc.translate("Sg1", abdst, **kw).id == "AG"
-    monkeypatch.setitem(core.DEFAULTS, ("absrc", "abdst"), core.Defaults(0.5, False))  # an entry for this pair: threshold 0.5, no abstention
-    assert absrc.defaults_for(abdst) == core.Defaults(0.5, False)
-    assert absrc.translate("Sg1", abdst, **kw).id == "XF"  # the table's rule: plain 0.5, the genus holds 3 of 10
-    assert absrc.translate("Sg1", abdst, min_informative=0.2, threshold=0.9, **kw).id == "AG"  # what is asked wins over the table
-    assert absrc.translate("Sg1", abdst, threshold=0.9, **kw).id == "XF"  # the table's guard is off: plain 0.9
-    assert absrc.translate("Sg1", abdst, top=0.9, **kw).id == "XF"
-    assert abdst.consensus({"A1": 1, "PX1": 1}, 0.5).id == abdst.consensus({"A1": 1, "PX1": 1}, 0.5, min_informative=0.2).id  # consensus: the fallback
+    assert gtdb.defaults_for(ncbi_linked) == core.Defaults(0.9, 0.2, GTDB_RANKS, True)  # measured: benchmarks/translate_weights.py, with its ladder and exclusion
+    assert core.Defaults(0.9, False, None, False) == core.FALLBACK  # plain voting, no ladder, nothing excluded
+    assert ncbi_linked.defaults_for(gtdb) == core.FALLBACK and absrc.defaults_for(abdst) == core.FALLBACK and gtdb.defaults_for(gtdb) == core.FALLBACK
+    assert absrc.translate("Sg1", abdst).id == "XF"  # unmeasured: plain voting, the genus holds 3 of 10
+    monkeypatch.setitem(core.DEFAULTS, ("absrc", "abdst"), core.Defaults(0.5, 0.2, GTDB_RANKS))  # an entry for this pair: 0.5, abstention, a ladder
+    assert absrc.defaults_for(abdst) == core.Defaults(0.5, 0.2, GTDB_RANKS)
+    assert absrc.translate("Sg1", abdst).id == "AG"  # the table's rule: informal species lifted to the family, abstaining under it
+    assert absrc.translate("Sg1", abdst, min_informative=False).id == "XF"  # what is asked wins over the table (the ladder stays)
+    assert absrc.translate("Sg1", abdst, ranks=()).id == "AG" and absrc.translate("Sg1", abdst, ranks=(), details=True).unplaced == 0  # a ladder is off with ()
+    assert absrc.translate("Sg1", abdst, threshold=0.9, min_informative=False).id == "XF"
+    assert absrc.translate("Sg1", abdst, top=0.9).id == "XF"
+    monkeypatch.setitem(core.DEFAULTS, ("absrc", "abdst"), core.Defaults(0.9, False, ("domain", "phylum", "class", "family"), True))  # a ladder without genus; the exclusion of the target's own list
+    assert absrc.translate("Sg1", abdst).id == "XF" and absrc.translate("Sg1", abdst, ranks=GTDB_RANKS).id == "XF"
+    assert absrc.translate("Sg1", abdst, ranks=GTDB_RANKS, min_informative=0.2).id == "AG"
+    assert abdst.consensus({"A1": 1, "PX1": 1}, 0.5).id == "XF"  # consensus uses FALLBACK, whatever the table says
 
 
 def test_cap_uses_a_ladder_you_give(src, dst) -> None:

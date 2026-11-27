@@ -1,0 +1,158 @@
+{
+ "inputs": {
+  "lineages": {
+   "taxonomy": "GlobDB_r232",
+   "origin": "https://fileshare.lisc.univie.ac.at/globdb/globdb_r232/globdb_r232_taxonomy.tsv.gz",
+   "md5 of that file": "7dd4a6b2c3bc3c7727118b3f772f7a4e",
+   "rows": 346233,
+   "keys": 146310,
+   "database": {
+    "built": "2026-11-26T22:37:42+00:00",
+    "release": "232",
+    "sylphd_version": "0.8.0"
+   }
+  },
+  "gtdb": "Taxonomy(gtdb:232)",
+  "ncbi": "Taxonomy(ncbi:2026-11-26)",
+  "omnitax file": "tax.sqlite",
+  "gtdb files": [
+   {
+    "source": "https://data.gtdb.ecogenomic.org/releases/release232/232.0/ar53_taxonomy_r232.tsv.gz",
+    "size": 311583,
+    "sha256": "53c71cf120662c527ade15fa3994550f0012fdc0f37b2f32b0ca0eaa17424f84",
+    "verified": null,
+    "modified": "2026-11-26"
+   },
+   {
+    "source": "https://data.gtdb.ecogenomic.org/releases/release232/232.0/bac120_taxonomy_r232.tsv.gz",
+    "size": 9886191,
+    "sha256": "d565d92730db443cd394a4b685ea682fe3691a3a1da3713804bbef2025d2cc71",
+    "verified": null,
+    "modified": "2026-11-26"
+   }
+  ],
+  "ncbi files": [
+   {
+    "source": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/new_taxdump/new_taxdump.tar.gz",
+    "size": 163709418,
+    "sha256": "0c6b78569e043544d0cc73efc5a54f0480c84013d710c8a40dd873ecb0a10dd9",
+    "verified": null,
+    "modified": "2026-11-26"
+   }
+  ],
+  "lineages file": {
+   "file": "meta-globdb-r232-omnitax.sqlite",
+   "source": null,
+   "size": 312909824,
+   "modified": "2026-11-26",
+   "sha256": "a8f502681c925e1a6c1923e1ae6edb243345f89aff63ce901bfa828e0e59172f"
+  }
+ },
+ "settings": [
+  "old: threshold 0.5, genome weights, no abstention",
+  "leaf, threshold 0.9, no abstention",
+  "abstention 0.9, guard 0",
+  "abstention 0.9, guard 0.2 (default)",
+  "abstention 0.9, guard 0.5",
+  "abstention 0.8, guard 0.2",
+  "abstention 0.7, guard 0.2",
+  "abstention 0.5, guard 0.2",
+  "default, with kingdom in the ladder (not measured against a truth)"
+ ],
+ "ranks": {
+  "old: threshold 0.5, genome weights, no abstention": {
+   "order": 22718,
+   "class": 17119,
+   "species": 44027,
+   "phylum": 9998,
+   "domain": 8435,
+   "family": 22055,
+   "genus": 21958
+  },
+  "leaf, threshold 0.9, no abstention": {
+   "phylum": 38926,
+   "domain": 26763,
+   "order": 16490,
+   "species": 5487,
+   "class": 37539,
+   "genus": 9771,
+   "family": 11334
+  },
+  "abstention 0.9, guard 0": {
+   "phylum": 17105,
+   "domain": 23194,
+   "family": 28911,
+   "genus": 27110,
+   "order": 24129,
+   "class": 22574,
+   "species": 3287
+  },
+  "abstention 0.9, guard 0.2 (default)": {
+   "phylum": 17967,
+   "domain": 23280,
+   "family": 27324,
+   "order": 26274,
+   "genus": 26688,
+   "class": 23751,
+   "species": 1026
+  },
+  "abstention 0.9, guard 0.5": {
+   "phylum": 19876,
+   "domain": 23710,
+   "order": 27191,
+   "family": 26617,
+   "class": 26814,
+   "genus": 21609,
+   "species": 493
+  },
+  "abstention 0.8, guard 0.2": {
+   "phylum": 16773,
+   "domain": 17725,
+   "family": 29780,
+   "order": 27668,
+   "class": 18501,
+   "genus": 34710,
+   "species": 1153
+  },
+  "abstention 0.7, guard 0.2": {
+   "order": 28146,
+   "domain": 12610,
+   "class": 16653,
+   "family": 32071,
+   "phylum": 16387,
+   "genus": 38678,
+   "species": 1765
+  },
+  "abstention 0.5, guard 0.2": {
+   "order": 22059,
+   "class": 15594,
+   "family": 38090,
+   "domain": 4448,
+   "phylum": 15322,
+   "genus": 47600,
+   "species": 3197
+  },
+  "default, with kingdom in the ladder (not measured against a truth)": {
+   "phylum": 17967,
+   "kingdom": 9164,
+   "family": 27324,
+   "order": 26274,
+   "domain": 14117,
+   "genus": 26688,
+   "class": 23751,
+   "species": 1025
+  }
+ },
+ "informal species": {
+  "old: threshold 0.5, genome weights, no abstention": 40537,
+  "leaf, threshold 0.9, no abstention": 5238,
+  "abstention 0.9, guard 0": 0,
+  "abstention 0.9, guard 0.2 (default)": 0,
+  "abstention 0.9, guard 0.5": 0,
+  "abstention 0.8, guard 0.2": 0,
+  "abstention 0.7, guard 0.2": 0,
+  "abstention 0.5, guard 0.2": 0,
+  "default, with kingdom in the ladder (not measured against a truth)": 0
+ },
+ "no answer": {}
+}
