@@ -186,3 +186,41 @@ def test_an_overlay_extends_the_uninformative_nodes(backend, tmp_path) -> None:
 
 def test_taxonomies_without_the_declaration_have_none(backend) -> None:
     assert backend("gtdb:232").uninformative == ()
+
+
+# -- what was silently wrong ---------------------------------------------------------
+
+
+def test_a_node_that_is_changed_and_removed_is_an_error(backend, tmp_path) -> None:
+    base = backend("ncbi:current")
+    with pytest.raises(OverlayError, match=r"both in nodes\.tsv and removed: 561"):
+        base.apply(overlay(tmp_path, nodes="id\tparent\tname\n561\t2\tRenamed\n", links=None, remove="561\n"))
+    with pytest.raises(OverlayError, match=r"both in nodes\.tsv and removed"):
+        base.apply(nodes=[{"id": "561", "parent": "2"}], remove=["561"])
+
+
+def test_a_byte_order_mark_is_ignored(backend, tmp_path) -> None:
+    text = "id\tparent\trank\tname\nabrinca:x\t2\tgenus\tX\n"
+    path = tmp_path / "nodes.tsv"
+    path.write_bytes(b"\xef\xbb\xbf" + text.encode())  # a spreadsheet's UTF-8
+    assert backend("ncbi:current").apply(tmp_path)["abrinca:x"].name == "X"
+    (tmp_path / "remove.tsv").write_bytes(b"\xef\xbb\xbfid\n999\n")
+    assert omnitax.overlay.read_overlay(tmp_path).remove[0][0] == "999"  # the header is still the header
+
+
+def test_attribute_values_that_are_not_numbers_stay_text() -> None:
+    from omnitax.overlay import _value
+
+    assert [_value(v) for v in ("NaN", "Infinity", "-Infinity", "1e999")] == ["NaN", "Infinity", "-Infinity", "1e999"]
+    assert [_value(v) for v in ("11", "2.5", "true", "007", "[1]")] == [11, 2.5, True, "007", "[1]"]
+
+
+def test_a_row_without_an_id_is_an_error_with_its_line(backend, tmp_path) -> None:
+    with pytest.raises(OverlayError, match=r"nodes\.tsv:3: no id"):
+        backend("ncbi:current").apply(overlay(tmp_path, nodes="id\tparent\tname\nabrinca:x\t2\tX\n\t2\tNo id\n", links=None))
+
+
+def test_an_overlay_that_is_not_utf8_is_named(backend, tmp_path) -> None:
+    (tmp_path / "nodes.tsv").write_bytes("id\tparent\tname\nabrinca:x\t2\tcaf\xe9\n".encode("latin-1"))
+    with pytest.raises(OverlayError, match=r"nodes\.tsv is not UTF-8"):
+        backend("ncbi:current").apply(tmp_path)

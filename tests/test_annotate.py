@@ -106,3 +106,23 @@ class TestCommand:
         assert capsys.readouterr().out == "id\tname\tomnitax_id\trank\tomnitax_name\n562\tx\t562\tspecies\tEscherichia coli\n"
         assert cli.main(["annotate", str(table), "--add", "id,rank", "--prefix", "tx_"]) == 0
         assert capsys.readouterr().out.splitlines()[0] == "id\tname\ttx_id\ttx_rank"
+
+    def test_a_column_the_table_does_not_have_and_an_unknown_added_column_are_errors_before_any_output(self, tmp_path, capsys) -> None:
+        table = tmp_path / "t.tsv"
+        table.write_text("sample\tn\ns1\t562\n")
+        assert cli.main(["annotate", str(table), "--column", "5"]) == 1
+        captured = capsys.readouterr()
+        assert "column 5 does not exist: the header of" in captured.err and captured.out == ""
+        table.write_text("s1\t562\n")
+        assert cli.main(["annotate", str(table), "--no-header", "--column", "3"]) == 1 and "the first row of" in capsys.readouterr().err
+        table.write_text("sample\tn\ns1\t562\n")
+        out = tmp_path / "out.tsv"
+        assert cli.main(["annotate", str(table), "--column", "2", "--add", "nope", "-o", str(out)]) == 1
+        captured = capsys.readouterr()
+        assert "cannot add nope" in captured.err and captured.out == "" and not out.exists()  # not even the header was written
+
+    def test_a_table_that_is_not_utf8_is_a_clear_error(self, tmp_path, capsys) -> None:
+        table = tmp_path / "latin.tsv"
+        table.write_bytes("sample\tn\ncaf\xe9\t562\n".encode("latin-1"))
+        assert cli.main(["annotate", str(table), "--column", "2"]) == 1
+        assert f"{table} is not UTF-8 text" in capsys.readouterr().err

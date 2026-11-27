@@ -175,3 +175,31 @@ def test_the_command(ncbi_file, tmp_path, monkeypatch, capsys) -> None:
     assert any(row[2] == "kingdom" for row in dmp(tmp_path / "g" / "nodes.dmp")) and "taxdump of" in capsys.readouterr().err
     assert cli.main(["export-taxdump", str(tmp_path / "n"), "-t", "ncbi:linked", "--source", "gtdb:232"]) == 0 and (tmp_path / "n" / "taxid.map").exists()
     assert cli.main(["export-taxdump", str(tmp_path / "e"), "-t", "ncbi:current", "--rank", "nope"]) == 1
+
+
+# -- a root that is not 1 while a node 1 exists ---------------------------------------
+
+
+def _zero_one(tmp_path: Path) -> omnitax.Taxonomy:
+    table = tmp_path / "n.tsv"
+    table.write_text("0\t\tno rank\ttop\n1\t0\tgenus\tOne\n2\t1\tspecies\tTwo\n")
+    return omnitax.load("custom", files=[table])
+
+
+def test_a_node_1_below_another_root_makes_no_cycle(tmp_path, caplog) -> None:
+    tax = _zero_one(tmp_path)
+    with caplog.at_level("WARNING", logger="omnitax"):
+        summary = tax.write_taxdump(tmp_path / "dump")  # auto: the ids are made as TaxonKit does, as 1 is taken
+    assert summary["ids"] == "hash" and "not the root" in caplog.text
+    back = omnitax.load("taxdump", files=[tmp_path / "dump"])
+    assert [t.name for t in back[next(t.id for t in back.search("Two", match="exact"))].lineage()] == ["root", "top", "One", "Two"]
+    with pytest.raises(ValueError, match="ids='keep' cannot be"):
+        tax.write_taxdump(tmp_path / "keep", ids="keep")
+
+
+def test_a_node_1_that_is_a_root_keeps_the_ids(tmp_path) -> None:
+    table = tmp_path / "n.tsv"
+    table.write_text("1\t\tno rank\ttop\n2\t1\tgenus\tOne\n3\t\tno rank\tOther top\n")
+    summary = omnitax.load("custom", files=[table]).write_taxdump(tmp_path / "dump")
+    assert summary["ids"] == "keep"
+    assert {row[0]: row[1] for row in dmp(tmp_path / "dump" / "nodes.dmp")} == {"1": "1", "2": "1", "3": "1"}

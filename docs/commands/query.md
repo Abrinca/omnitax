@@ -10,8 +10,9 @@ omnitax translate ID... --to NAME [--weight leaf|genome] [--cap] [--gca-gcf] [--
 ```
 
 Questions about taxonomies in a file made by [`build`](build.md) (no server needed) or on a running
-[`omnitax serve`](serve.md). Output is tab-separated with a header line; a query with no answer is
-reported on stderr and makes the exit status 1.
+[`omnitax serve`](serve.md). Output is tab-separated with a header line; every query is answered, and
+one with no answer is reported on stderr (`not found: QUERY`) and makes the exit status 1, as does any other error (`omnitax: error: ...` on
+stderr, nothing else on one line); wrong options give 2.
 
 - **`list`**: the taxonomies there: `taxonomy` (`kind:version`), `nodes`, `names`, `aliases`,
   `links`, `link_sources` (`label=links`, comma separated, in the order they were built), `fuzzy`, `built`,
@@ -41,16 +42,16 @@ reported on stderr and makes the exit status 1.
   `ACC.start.stop`), or the kind of a taxonomy (`--kind ncbi 562`: the taxonomy's own ids, merged ones reaching their current node, source `identity`; no `--source`, no `--gca-gcf`).
 - **`translate`**: the node of another taxonomy of the same file or server that holds the same genomes: `--to ncbi`. The method, the defaults and the benchmark are on the [translation page](../guides/translation.md). Options:
   - `--threshold T` (default 0.9) or `--top SHARE` (multitax's rule; not both).
-  - `--min-informative F|off` (default 0.2): abstention of votes above a node. `--top` has none.
+  - `--min-informative F|off` (default 0.2 for GTDB → NCBI, off for every other conversion): abstention of votes above a node. `--top` has none.
   - `--weight leaf|genome` (default `leaf`): every source leaf votes once, or every genome.
   - `--cap`: never answer finer than the source node.
-  - `--ranks RANK,...|gtdb`: lift the answer to the closest of these ranks, and (with abstention) lift informal species to them; `gtdb` is `domain,phylum,class,order,family,genus,species`. There is no default ladder, so a command without it can answer *Gammaproteobacteria* where Python with `ranks=GTDB_RANKS` answers *Arenimonas*: give it for NCBI targets.
-  - `--exclude ID,...|uninformative` (repeatable): ids of the taxonomy translated into whose members do not vote; `uninformative` is that taxonomy's own list (NCBI: unclassified, other, environmental samples).
+  - `--ranks RANK,...|gtdb|none`: lift the answer to the closest of these ranks, and (with abstention) lift informal species to them; `gtdb` is `domain,phylum,class,order,family,genus,species`; `none` turns the ladder off. Default: `gtdb` for GTDB → NCBI, no ladder for every other conversion.
+  - `--exclude ID,...|uninformative|none` (repeatable): ids of the taxonomy translated into whose members do not vote; `uninformative` is that taxonomy's own list (NCBI: unclassified, other, environmental samples); `none` excludes nothing. Default: `uninformative` for GTDB → NCBI, nothing for every other conversion.
   - `--formal`: skip informally named species when lifting the answer.
   - `--details`: adds `support` (the weight at or below the answer) and `total` (the weight that counted).
   - `--gca-gcf`, `--via KIND`, `--source`, `--to-source`: which keys join the two taxonomies, and which link sources count.
 
-  The defaults are those of the conversion, measured for GTDB 232 → NCBI only. Both taxonomies need genome links (see [`build`](build.md#genomes-and-translation)); SILVA, Greengenes2 and Open Tree have none. **Use `--ranks gtdb --exclude uninformative` for NCBI as the target, as the benchmark did**: without them informal NCBI species abstain less well, and a clade such as GTDB's *Arenimonas* comes out as *Gammaproteobacteria* where with them it is *Arenimonas* ([details](../guides/translation.md#the-command-line-and-the-benchmark)).
+  The defaults are those of the conversion, measured for GTDB 232 → NCBI only (the command and Python have the same ones). Both taxonomies need genome links (see [`build`](build.md#genomes-and-translation)); SILVA, Greengenes2 and Open Tree have none. For GTDB → NCBI the ladder and the exclusion are part of the measured configuration: with `--ranks none --exclude none --min-informative off`, a clade such as GTDB's *Arenimonas* comes out as *Gammaproteobacteria* where the defaults give *Arenimonas* ([details](../guides/translation.md#the-command-line-and-the-benchmark)).
 
 ```bash
 omnitax lookup --db taxonomies.sqlite -t ncbi 562 "Homo sapiens"

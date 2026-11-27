@@ -72,7 +72,7 @@ swell the species counts, are answers that are not names, and vote against the r
 ncbi["1343180"].attrs["specified_species"]                          # False: "Escherichia sp. 4"
 ncbi["1343180"].closest(["species", "genus"], formal=True)          # skips it: the genus Escherichia
 ncbi.consensus(ids, ranks=omnitax.GTDB_RANKS, formal=True)          # an answer that is never a placeholder
-gtdb.translate("g__Arenimonas", ncbi, ranks=omnitax.GTDB_RANKS)     # placeholders abstain below their rank (min_informative, on by default)
+gtdb.translate("g__Arenimonas", ncbi)                               # placeholders abstain below their rank (the defaults of GTDB -> NCBI: min_informative=0.2, ranks=GTDB_RANKS)
 ```
 
 See [Translation](translation.md#the-method) for the rule and its benchmark.
@@ -85,10 +85,10 @@ Three nodes collect sequences that are not taxa: *unclassified sequences* (12908
 ```python
 ncbi.uninformative                                    # ("12908", "28384", "48479"): the NCBI loader writes them into the taxonomy's metadata, `meta["uninformative"]`
 ncbi.consensus(ids, exclude=ncbi.uninformative)       # their members do not vote
-gtdb.translate("g__Escherichia", ncbi, exclude=ncbi.uninformative)
+gtdb.translate("g__Escherichia", ncbi)                # for GTDB -> NCBI this exclusion is the default; other conversions exclude nothing unless you pass exclude=
 ```
 
-(With `min_informative` the votes lifted from "unclassified X" nodes go to the nearest ancestor of the `ranks` you give.)
+(With `min_informative` the votes lifted from "unclassified X" nodes go to the nearest ancestor of the `ranks` in use.)
 
 ## 5. Ranks changed in 2024 and 2025
 

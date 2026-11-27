@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -69,18 +70,32 @@ class Overlay(NamedTuple):
     files: tuple[Path, ...]
 
 
+def _not_a_number(constant: str) -> float:
+    raise ValueError(constant)
+
+
 def _value(text: str) -> Any:
-    """An attribute value: a JSON scalar when it is one (``11``, ``true``, ``2.5``), else the text."""
+    """An attribute value: a JSON scalar when it is one (``11``, ``true``, ``2.5``), else the text (``NaN`` and ``Infinity`` are text)."""
     try:
-        value = json.loads(text)
+        value = json.loads(text, parse_constant=_not_a_number)
     except ValueError:
+        return text
+    if isinstance(value, float) and not math.isfinite(value):  # 1e999
         return text
     return value if isinstance(value, bool | int | float | str) else text
 
 
+def _read(path: Path) -> list[str]:
+    """The lines of an overlay file (UTF-8, a byte order mark is ignored)."""
+    try:
+        return path.read_text(encoding="utf-8-sig").splitlines()
+    except UnicodeDecodeError as error:
+        raise OverlayError(f"{path} is not UTF-8 text: {error}") from error
+
+
 def _table(path: Path, required: Sequence[str]) -> list[tuple[dict[str, str], str]]:
     """The rows of an overlay file, each as ``{column: cell}`` with where it is; blank cells are left out."""
-    lines = [(n, line.rstrip("\r\n")) for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)]
+    lines = [(n, line.rstrip("\r\n")) for n, line in enumerate(_read(path), 1)]
     lines = [(n, line) for n, line in lines if line.strip() and not line.lstrip().startswith("#")]
     if not lines:
         return []
@@ -129,6 +144,8 @@ def _overlay(nodes: list[OverlayNode], links: list[OverlayLink], remove: list[tu
     for what, ids in (("a node", [n.id for n in nodes]), ("a link", [(link_key(link.kind, link.key), link.source) for link in links]), ("a removal", [i for i, _ in remove]), ("an uninformative node", [i for i, _ in uninformative])):
         if twice := sorted(str(i) for i, n in Counter(ids).items() if n > 1):
             raise OverlayError(f"{what} is listed twice in the overlay: {', '.join(twice[:5])}")
+    if both := sorted({n.id for n in nodes} & {i for i, _ in remove}):
+        raise OverlayError(f"a node is both in {NODES} and removed: {', '.join(both[:5])} (an overlay says how nodes should be: either they are, or they are not)")
     return Overlay(tuple(nodes), tuple(links), tuple(remove), tuple(uninformative), tuple(files))
 
 
@@ -146,12 +163,12 @@ def read_overlay(paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]
     files = _files(paths)
     for path in files:
         if path.name.endswith(NODES):
-            nodes += [_node(r, where, _value) for r, where in _table(path, ("id", "parent")) if "id" in r]
+            nodes += [_node(r, where, _value) for r, where in _table(path, ("id", "parent"))]
         elif path.name.endswith(LINKS):
             links += [_link(r, where, _value) for r, where in _table(path, ("key", "node"))]
         else:  # one id per line: the nodes to remove, or the uninformative ones
             into = uninformative if path.name.endswith(UNINFORMATIVE) else remove
-            lines = [(n, line.split("\t")[0].strip()) for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)]
+            lines = [(n, line.split("\t")[0].strip()) for n, line in enumerate(_read(path), 1)]
             lines = [(n, id) for n, id in lines if id and not id.startswith("#")]
             into += [(id, f"{path.name}:{n}") for i, (n, id) in enumerate(lines) if not (i == 0 and id == "id")]  # the first line may be the header
     return _overlay(nodes, links, remove, uninformative, files)

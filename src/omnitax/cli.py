@@ -95,8 +95,8 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--weight", choices=WEIGHTS, default="leaf", help="leaf: every leaf of the source votes once, splitting its vote among its genomes; genome: every genome votes [leaf]")
             command.add_argument("--details", action="store_true", help="add the weight behind the answer (support) and the weight that voted (total)")
             command.add_argument("--cap", action="store_true", help="never answer finer than the source node (compared on standard ranks)")
-            command.add_argument("--ranks", type=_ranks, metavar="RANK,...|gtdb", help="lift the answer to the closest of these ranks (and, with abstention, lift informal species to them); gtdb: domain,phylum,...,species. Recommended for NCBI targets: the benchmark used it [no lift]")
-            command.add_argument("--exclude", action="append", default=[], metavar="ID,...|uninformative", help="ids of the taxonomy translated into whose members do not vote (comma separated, repeatable); uninformative: that taxonomy's own list (NCBI: unclassified, other, environmental samples) [none]")
+            command.add_argument("--ranks", type=_ranks, metavar="RANK,...|gtdb|none", help="lift the answer to the closest of these ranks (and, with abstention, lift the votes to them); gtdb: domain,phylum,...,species; none: no lift [the conversion's default: gtdb for gtdb to ncbi, else none]")
+            command.add_argument("--exclude", action="append", metavar="ID,...|uninformative|none", help="ids of the taxonomy translated into whose members do not vote (comma separated, repeatable); uninformative: that taxonomy's own list (NCBI: unclassified, other, environmental samples); none: exclude nothing [the conversion's default: uninformative for gtdb to ncbi, else none]")
             command.add_argument("--formal", action="store_true", help="skip informally named species when lifting the answer")
             command.add_argument("--threshold", type=float, default=None, help="the deepest node holding more than this share of the genomes [0.9]")
             command.add_argument("--top", type=float, metavar="SHARE", help="instead: the LCA of the most common nodes covering this share")
@@ -166,25 +166,38 @@ def _row(*fields: object) -> None:
     print("\t".join("" if f is None else str(f) for f in fields))
 
 
+def _kind_values(entries: Sequence[str], option: str, kinds: set[str]) -> dict[str, list[str]]:
+    """``KIND=VALUE`` of ``--file`` or ``--source-url`` by kind; one without a kind, or of a kind that is not among the specs built, is an error
+    (it would be ignored and the default downloaded instead)."""
+    found: dict[str, list[str]] = defaultdict(list)
+    for entry in entries:
+        kind, equals, value = entry.partition("=")
+        if not equals or not value or " " in kind or "/" in kind:
+            raise ValueError(f"{option} {entry!r}: give KIND=VALUE, KIND being one of {', '.join(sorted(kinds))}")
+        if kind not in kinds:
+            raise ValueError(f"{option} {entry!r}: no spec of kind {kind!r} is built (the kinds of the specs: {', '.join(sorted(kinds))})")
+        found[kind].append(value)
+    return found
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     from . import loaders
     from ._download import ProgressPrinter
 
-    files: dict[str, list[str]] = defaultdict(list)
-    urls: dict[str, list[str]] = defaultdict(list)
-    for item, where in ((args.file, files), (args.source_url, urls)):
-        for entry in item:
-            kind, _, path = entry.partition("=")
-            where[kind].append(path)
+    parsed = [loaders.parse_spec(spec) for spec in args.specs]
+    kinds = {kind for kind, _, _ in parsed}
+    linked = any("gtdb_links" in options for _, _, options in parsed)
+    files = _kind_values(args.file, "--file", kinds | ({"gtdb-links"} if linked else set()))
+    urls = _kind_values(args.source_url, "--source-url", kinds)
     log = _log_to_stderr("warning" if args.quiet else args.log_level)
-    loaders.check_specs(args.specs)  # before anything is downloaded
+    loaders.check_specs(args.specs, own=files.keys() | urls.keys())  # before anything is downloaded
     progress = None if args.quiet else ProgressPrinter(sys.stderr)
     for spec in args.specs:
         kind, version, options = loaders.parse_spec(spec)
         if kind == "custom":
             options |= {"columns": args.columns.split(","), "sep": args.sep, "header": args.custom_header}
         log.info(spec)
-        loaders.load(kind, version, files[kind] or None, urls=urls[kind] or None, cache_dir=args.cache_dir, progress=progress, link_files=files["gtdb-links"], overlay=args.overlay or None, path=args.output, fuzzy=not args.no_fuzzy, **options).close()
+        loaders.load(kind, version, files.get(kind), urls=urls.get(kind), cache_dir=args.cache_dir, progress=progress, link_files=files.get("gtdb-links", ()), overlay=args.overlay or None, path=args.output, fuzzy=not args.no_fuzzy, **options).close()
     return 0
 
 
@@ -288,26 +301,36 @@ def cmd_export_taxdump(args: argparse.Namespace) -> int:
 def cmd_annotate(args: argparse.Namespace) -> int:
     import csv
 
-    from .annotate import annotate
+    from .annotate import annotate, check
 
     _log_to_stderr("info")
     add = [c.strip() for c in args.add.split(",") if c.strip()]
+    name = args.file if args.file and args.file != "-" else "standard input"
     with contextlib.ExitStack() as stack:
-        source = stack.enter_context(open(args.file, newline="")) if args.file and args.file != "-" else sys.stdin
-        out = stack.enter_context(open(args.output, "w", newline="")) if args.output else sys.stdout
-        lines = iter(source)
-        first = next(lines, None)
-        if first is None:
-            return 0
-        sep = args.sep.replace("\\t", "\t") if args.sep else "\t" if "\t" in first else ","
-        rows = csv.reader(chain([first], lines), delimiter=sep)
-        header = None if args.no_header else next(rows)
-        column = _column(args.column, header)
-        tax = stack.enter_context(_connect(args))
-        writer = csv.writer(out, delimiter=sep, lineterminator="\n")
-        if header is not None:
-            writer.writerow([*header, *column_names(header, add, args.prefix)])
-        writer.writerows(annotate(tax, rows, column, args.by, add, ambiguous=args.ambiguous, sources=args.source, gca_gcf=args.gca_gcf, kind=args.kind))
+        source = stack.enter_context(open(args.file, newline="", encoding="utf-8")) if name != "standard input" else sys.stdin
+        try:
+            lines = iter(source)
+            first = next(lines, None)
+            if first is None:
+                return 0
+            sep = args.sep.replace("\\t", "\t") if args.sep else "\t" if "\t" in first else ","
+            rows = csv.reader(chain([first], lines), delimiter=sep)
+            header = None if args.no_header else next(rows)
+            column = _column(args.column, header)
+            tax = stack.enter_context(_connect(args))
+            check(tax, args.by, add, args.ambiguous)  # before anything is written
+            example = header if header is not None else next(rows, None)  # a column that the table does not have gives nothing but empty cells
+            if example is not None and column >= len(example):
+                raise ValueError(f"column {column + 1} does not exist: the {'header' if header is not None else 'first row'} of {name} has {len(example)}")
+            if header is None and example is not None:
+                rows = chain([example], rows)
+            out = stack.enter_context(open(args.output, "w", newline="")) if args.output else sys.stdout
+            writer = csv.writer(out, delimiter=sep, lineterminator="\n")
+            if header is not None:
+                writer.writerow([*header, *column_names(header, add, args.prefix)])
+            writer.writerows(annotate(tax, rows, column, args.by, add, ambiguous=args.ambiguous, sources=args.source, gca_gcf=args.gca_gcf, kind=args.kind))
+        except UnicodeDecodeError as error:
+            raise ValueError(f"{name} is not UTF-8 text: {error}") from error
     return 0
 
 
@@ -321,21 +344,25 @@ def _column(spec: str, header: list[str] | None) -> int:
 
 
 def _ranks(text: str) -> tuple[str, ...]:
-    """``--ranks``: a comma separated list, or ``gtdb`` for the seven ranks domain to species."""
-    return GTDB_RANKS if text == "gtdb" else tuple(r for r in text.split(",") if r)
+    """``--ranks``: a comma separated list, ``gtdb`` for the seven ranks domain to species, or ``none`` for no ladder."""
+    return GTDB_RANKS if text == "gtdb" else () if text == "none" else tuple(r for r in text.split(",") if r)
 
 
 def cmd_translate(args: argparse.Namespace) -> int:
     missing = 0
     with _connect(args) as tax, _connect(args, args.to) as other:
         _row("id", "name", "to_id", "to_name", "to_rank", *(("support", "total") if args.details else ()))
-        listed = [i for item in args.exclude for i in item.split(",") if i]
-        exclude = [i for i in listed if i != "uninformative"] + (list(other.uninformative) if "uninformative" in listed else [])
-        for query in args.queries:
+        listed = [i for item in args.exclude or () for i in item.split(",") if i]
+        exclude = None if args.exclude is None else [i for i in listed if i not in ("uninformative", "none")] + (list(other.uninformative) if "uninformative" in listed else [])  # None: the conversion's default
+        for query, source in zip(args.queries, tax.many(args.queries)):
+            if source is None:  # every query is answered, the unknown ones are reported
+                _say(f"not found: {query}")
+                missing += 1
+                continue
             result = tax.translate(query, other, weight=args.weight, cap=args.cap, gca_gcf=args.gca_gcf, via=args.via, sources=args.source, other_sources=args.to_source, threshold=args.threshold, top=args.top, min_informative=args.min_informative, ranks=args.ranks, exclude=exclude, formal=args.formal, details=args.details)
             target = result.taxon if args.details else result
             extra = (f"{result.support:.4g}", f"{result.total:.4g}") if args.details else ()
-            _row(query, tax[query].name, *((target.id, target.name, target.rank) if target else (None, None, None)), *extra)
+            _row(query, source.name, *((target.id, target.name, target.rank) if target else (None, None, None)), *extra)
             missing += target is None
     return 1 if missing else 0
 
@@ -370,8 +397,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return int(commands[args.command](args))
     except KeyboardInterrupt:
         return 130
-    except KeyError as error:
-        _say(f"error: {error.args[0]}")
+    except KeyError as error:  # a bare key is an id or a name that was not found; some KeyErrors are sentences
+        text = str(error.args[0])
+        _say(f"error: {text if ' ' in text else f'not found: {text}'}")
         return 1
     except ImportError as error:
         if args.command == "serve":

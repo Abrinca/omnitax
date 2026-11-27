@@ -15,6 +15,7 @@ import datetime
 import gzip
 import hashlib
 import io
+import logging
 import re
 import sys
 import tarfile
@@ -33,6 +34,8 @@ from typing import Any, NamedTuple
 from .core import Taxonomy
 from .store import GENOME, GTDB_RANKS, Link, Rec, Rows
 
+log = logging.getLogger("omnitax")
+
 ROOT = Rec("root", None, "root", "root")  # taxonomies with several top nodes get this one on top
 
 
@@ -40,32 +43,43 @@ ROOT = Rec("root", None, "root", "root")  # taxonomies with several top nodes ge
 
 
 def _expand(paths: Iterable[str | Path]) -> list[Path]:
-    """The files of ``paths`` (a directory is the files in it)."""
-    return [path for given in map(Path, paths) for path in (sorted(given.iterdir()) if given.is_dir() else [given])]
+    """The files of ``paths`` (a directory is the files directly in it: subdirectories are not entered)."""
+    return [path for given in map(Path, paths) for path in (sorted(p for p in given.iterdir() if p.is_file()) if given.is_dir() else [given])]
 
 
 class Files:
-    """Local files by name: plain, ``.gz`` or inside a tarball or zip (members found by their base name).
-    ``date``: the day an NCBI dump was made, when the files say (the newest member of a tarball; the name of
+    """Local files by name: plain, ``.gz`` or inside a tarball or zip (members found by their base name; two files of one name are
+    an error: it would be a guess which one is meant).  ``date``: the day an NCBI dump was made, when the files say (the newest member of a tarball; the name of
     a dump of the monthly archive, ``new_taxdump_2026-10-01.zip``, whose members are of the day before)."""
 
     def __init__(self, paths: Iterable[str | Path]) -> None:
         self._items: dict[str, tuple[Path, str | None]] = {}
         self.date: str | None = None
+
+        def add(name: str, path: Path, member: str | None) -> None:
+            if name in self._items:
+                raise ValueError(f"two files are called {name}: {self._items[name][0]} and {path}")
+            self._items[name] = (path, member)
+
         for path in _expand(paths):
+            if not path.exists():
+                raise FileNotFoundError(f"no such file: {path}")
             if tarfile.is_tarfile(path):
                 with tarfile.open(path) as tar:
                     members = [m for m in tar.getmembers() if m.isfile()]
                 if members:
                     self.date = time.strftime("%Y-%m-%d", time.gmtime(max(m.mtime for m in members)))
-                self._items.update((Path(m.name).name, (path, m.name)) for m in members)
+                for m in members:
+                    add(Path(m.name).name, path, m.name)
             elif zipfile.is_zipfile(path):
                 with zipfile.ZipFile(path) as archive:
-                    self._items.update((Path(n).name, (path, n)) for n in archive.namelist() if not n.endswith("/"))
+                    for n in archive.namelist():
+                        if not n.endswith("/"):
+                            add(Path(n).name, path, n)
                 if found := re.fullmatch(r"new_taxdump_(\d{4}-\d{2}-\d{2})\.zip", path.name):
                     self.date = found[1]
             else:
-                self._items[path.name.removesuffix(".gz")] = (path, None)
+                add(path.name.removesuffix(".gz"), path, None)
 
     def names(self) -> list[str]:
         return list(self._items)
@@ -74,16 +88,23 @@ class Files:
         return name in self._items
 
     def lines(self, name: str) -> Iterator[str]:
+        if name not in self._items:
+            raise ValueError(f"no file {name} among the files given ({', '.join(self._items) or 'none'})")
         path, member = self._items[name]
-        if member and zipfile.is_zipfile(path):
-            with zipfile.ZipFile(path) as archive, archive.open(member) as raw:
-                yield from io.TextIOWrapper(raw, encoding="utf-8")
-        elif member:
-            with tarfile.open(path) as tar, tar.extractfile(member) as raw:  # type: ignore[union-attr]
-                yield from io.TextIOWrapper(raw, encoding="utf-8")
-        else:
-            with (gzip.open if path.suffix == ".gz" else open)(path, "rt", encoding="utf-8") as handle:
-                yield from handle
+        try:
+            if member and zipfile.is_zipfile(path):
+                with zipfile.ZipFile(path) as archive, archive.open(member) as raw:
+                    yield from io.TextIOWrapper(raw, encoding="utf-8")
+            elif member:
+                with tarfile.open(path) as tar, tar.extractfile(member) as raw:  # type: ignore[union-attr]
+                    yield from io.TextIOWrapper(raw, encoding="utf-8")
+            else:
+                with (gzip.open if path.suffix == ".gz" else open)(path, "rt", encoding="utf-8") as handle:
+                    yield from handle
+        except UnicodeDecodeError as error:
+            raise ValueError(f"{path}{f' ({member})' if member else ''} is not UTF-8 text: {error}") from error
+        except EOFError as error:  # a truncated .gz
+            raise ValueError(f"{path} ends too early: {error}") from error
 
     def rows(self, name: str, sep: str = "\t", skip: int = 0) -> Iterator[list[str]]:
         for number, line in enumerate(self.lines(name)):
@@ -105,7 +126,9 @@ Record = Callable[[dict], None]
 
 def published_md5(url: str) -> str | None:
     """The checksum a publisher gives for ``url``, if it does: NCBI's ``new_taxdump.tar.gz.md5``, the ``MD5SUM.txt``
-    of a GTDB release (NCBI's assembly summaries and archive dumps have none)."""
+    of a GTDB release (NCBI's assembly summaries and archive dumps have none, and need none: nothing is said about them).  A file
+    that should have one and has none (GTDB before release 207, a listing that cannot be fetched) is reported as a warning: it is
+    kept unverified, which its provenance says (``verified`` is empty)."""
     import httpx
 
     if url == NCBI_TAXDUMP:
@@ -114,15 +137,18 @@ def published_md5(url: str) -> str | None:
         listing = url.rsplit("/", 1)[0] + "/MD5SUM.txt"
     else:
         return None
+    name = url.rsplit("/", 1)[1]
     try:
         response = httpx.get(listing, follow_redirects=True, timeout=30)
         response.raise_for_status()
-    except httpx.HTTPError:
+    except httpx.HTTPError as error:
+        log.warning("%s is not verified: its checksum list %s could not be read (%s)", name, listing, error)
         return None
     for line in response.text.splitlines():
-        checksum, _, name = line.partition(" ")
-        if name.strip().removeprefix("./").removeprefix("*") == url.rsplit("/", 1)[1]:
+        checksum, _, listed = line.partition(" ")
+        if listed.strip().removeprefix("./").removeprefix("*") == name:
             return checksum
+    log.warning("%s is not verified: %s does not list it", name, listing)
     return None
 
 
@@ -168,17 +194,24 @@ def _stream_lines(url: str, record: Record) -> Iterator[str]:
     and recorded when the last line is read."""
     import httpx
 
+    from ._download import DownloadError
+
     sha, size, tail = hashlib.sha256(), 0, b""
-    with httpx.stream("GET", url, follow_redirects=True, timeout=httpx.Timeout(None, connect=30)) as response:
-        response.raise_for_status()
-        for chunk in response.iter_bytes():
-            sha.update(chunk)
-            size += len(chunk)
-            *lines, tail = (tail + chunk).split(b"\n")
-            for line in lines:
-                yield line.decode().rstrip("\r")
-    if tail:
-        yield tail.decode()
+    try:
+        with httpx.stream("GET", url, headers={"Accept-Encoding": "identity"}, follow_redirects=True, timeout=httpx.Timeout(None, connect=30)) as response:
+            response.raise_for_status()
+            for chunk in response.iter_raw():  # as served, so that the checksum is the file's
+                sha.update(chunk)
+                size += len(chunk)
+                *lines, tail = (tail + chunk).split(b"\n")
+                for line in lines:
+                    yield line.decode().rstrip("\r")
+        if tail:
+            yield tail.decode()
+    except httpx.HTTPError as error:
+        raise DownloadError(f"could not download {url}: {error}") from error
+    except UnicodeDecodeError as error:
+        raise ValueError(f"{url} is not UTF-8 text: {error}") from error
     record(_entry(url, size, sha.hexdigest()))
 
 
@@ -380,7 +413,7 @@ def _lineages(entries: Iterable[tuple[str, str]], sep: str, links: bool) -> Rows
             leaf[lineage] = parent
         if links:
             rows.append((accession, leaf[lineage]))
-    return Rows(nodes.values(), links=rows)
+    return Rows(nodes.values(), links=rows)  # (a result with only the root is refused by ``source``)
 
 
 def _metadata(bundle: Files, names: Iterable[str], *columns: str) -> Iterator[list[str | None]]:
@@ -398,7 +431,14 @@ def _gtdb(files: Files, representatives: bool = False) -> Rows:
     """The taxonomy files; ``representatives``: only the genomes that are species representatives
     in this release (``gtdb_representative`` of the metadata files, which must be there too)."""
     names = [n for n in files.names() if "metadata" not in n]
-    reps = {a for a, r in _metadata(files, [n for n in files.names() if "metadata" in n], "accession", "gtdb_representative") if r == "t"} if representatives else None
+    metadata = [n for n in files.names() if "metadata" in n]
+    if not names:
+        raise ValueError("gtdb: no taxonomy files (names without 'metadata', such as bac120_taxonomy_r232.tsv.gz)")
+    if representatives and not metadata:
+        raise ValueError("gtdb+representatives needs the metadata files too (names with 'metadata', such as bac120_metadata_r232.tsv.gz): none given")
+    reps = {a for a, r in _metadata(files, metadata, "accession", "gtdb_representative") if r == "t"} if representatives else None
+    if reps is not None and not reps:
+        raise ValueError("gtdb+representatives: none of the genomes is a species representative in the metadata files")
     entries = (f[:2] for n in names for f in files.rows(n) if len(f) > 1 and (reps is None or f[0] in reps))
     return _lineages(entries, ";", links=True)  # type: ignore[arg-type]
 
@@ -413,6 +453,8 @@ def gtdb_links(
     Give them to ``load("ncbi", assemblies=...)`` or ``ncbi.with_links(...)`` and GTDB
     and NCBI translate into each other through the genomes."""
     version = version or next(iter(_GTDB))
+    if not files and version not in _GTDB:
+        raise ValueError(f"gtdb version {version!r}; choose from {', '.join(_GTDB)}")
     with tempfile.TemporaryDirectory() as tmp:
         bundle = Files(_local(files, record) if files else _download_all(_gtdb_urls(version, metadata=True), cache_dir, progress, tmp, record))
         for accession, taxid, organism in _metadata(bundle, bundle.names(), "accession", "ncbi_taxid", "ncbi_organism_name"):
@@ -451,12 +493,17 @@ def _custom(files: Files, columns: Sequence[str] = ("id", "parent", "rank", "nam
     if not {"id", "parent"} <= set(columns):
         raise ValueError("custom taxonomies need the columns 'id' and 'parent'")
     at = {name: columns.index(name) for name in ("id", "parent", "rank", "name") if name in columns}
-    return Rows(
-        Rec(f[at["id"]], f[at["parent"]], f[at["rank"]] if "rank" in at else "no rank", f[at["name"]] if "name" in at else f[at["id"]])
-        for name in files.names()
-        for f in files.rows(name, sep, skip=int(header))
-        if len(f) >= len(columns)
-    )
+
+    def recs() -> Iterator[Rec]:
+        for name in files.names():
+            for number, f in enumerate(files.rows(name, sep), 1):
+                if number <= int(header) or f == [""]:  # the header line, blank lines
+                    continue
+                if len(f) < len(columns):
+                    raise ValueError(f"{name}:{number} has {len(f)} columns, not the {len(columns)} of {','.join(columns)} (wrong separator? {sep!r} was used)")
+                yield Rec(f[at["id"]], f[at["parent"]], f[at["rank"]] if "rank" in at else "no rank", f[at["name"]] if "name" in at else f[at["id"]])
+
+    return Rows(recs())
 
 
 # -- load ---------------------------------------------------------------------
@@ -498,15 +545,40 @@ def parse_spec(spec: str) -> tuple[str, str | None, dict[str, Any]]:
         elif kind == "ncbi" and modifier == "assemblies":
             options["assemblies"] = True
         elif kind == "ncbi" and modifier.startswith("gtdb:"):
+            if not modifier[5:]:
+                raise ValueError("+gtdb: needs a GTDB version, e.g. ncbi+gtdb:232")
             options["gtdb_links"] = modifier[5:]
         else:
             raise ValueError(f"unknown modifier +{modifier} of {kind}")
     return kind, version or None, options
 
 
-def check_specs(specs: Sequence[str]) -> None:
-    """Refuse specs that make the same taxonomy (the same kind and version, the default version resolved): the second would replace the first in a file,
+def check_spec(spec: str, own: Iterable[str] = ()) -> None:
+    """Refuse a spec that cannot be built, before anything is read or downloaded: an unknown kind, modifier or version (also that of ``+gtdb:``),
+    or a kind that has no download (``custom``, ``taxdump``) and no files or URLs of its own.  ``own``: the kinds that have files or URLs given
+    (their version is a label then).  NCBI dates are checked against the archive when the dump is fetched."""
+    kind, version, options = parse_spec(spec)
+    if kind not in SPECS:
+        raise ValueError(f"unknown kind {kind!r}; choose from {', '.join(SPECS)}")
+    found = SPECS[kind]
+    if kind in own:
+        return
+    if found.urls is None:
+        raise ValueError(f"{spec}: {kind} has no download: give its file with --file {kind}=PATH")
+    if found.versions and version and version not in found.versions:
+        raise ValueError(f"{kind} version {version!r}; choose from {', '.join(found.versions)}")
+    if kind == "ncbi" and version not in (None, "current") and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", version):
+        raise ValueError(f"ncbi version {version!r}: a date (YYYY-MM-DD) or current")
+    if (linked := options.get("gtdb_links")) and linked not in _GTDB:
+        raise ValueError(f"gtdb version {linked!r} (of {spec}); choose from {', '.join(_GTDB)}")
+
+
+def check_specs(specs: Sequence[str], own: Iterable[str] = ()) -> None:
+    """Refuse specs that cannot be built (see :func:`check_spec`) and specs that make the same taxonomy (the same kind and version, the default version resolved): the second would replace the first in a file,
     so ``ncbi+assemblies`` and ``ncbi+gtdb:232`` must be one spec, ``ncbi+assemblies+gtdb:232``.  Nothing is read or downloaded."""
+    own = set(own)
+    for spec in specs:
+        check_spec(spec, own)
     seen: dict[tuple[str, str | None], list[str]] = {}
     for spec in specs:
         kind, version, _ = parse_spec(spec)
@@ -520,6 +592,26 @@ def check_specs(specs: Sequence[str]) -> None:
             raise ValueError(f"{kind}{':' + version if version else ''} is given {len(same)} times ({', '.join(same)}): each taxonomy is one spec, and the modifiers combine with +; did you mean {combined}?")
 
 
+def _expect(items: Iterable, what: str) -> Iterator:
+    """``items``, and an error at their end if there were none: a wrong option or file must not give an empty result."""
+    count = 0
+    for item in items:
+        count += 1
+        yield item
+    if not count:
+        raise ValueError(what)
+
+
+def _nonempty_nodes(nodes: Iterable[Rec], kind: str) -> Iterator[Rec]:
+    """``nodes``, and an error at their end if none was read (the synthetic ``root`` of taxonomies with several top nodes does not count)."""
+    count = 0
+    for rec in nodes:
+        count += rec is not ROOT
+        yield rec
+    if not count:
+        raise ValueError(f"no {kind} nodes were read: are the files the right ones (and the separator and columns, for custom)?")
+
+
 def _dump_date(version: str | None, date: str | None) -> str | None:
     """The version of an NCBI dump is its date; a date asked for must be the dump's, a label is a label."""
     if version in (None, "current"):
@@ -527,6 +619,33 @@ def _dump_date(version: str | None, date: str | None) -> str | None:
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", version) and date and date != version:
         raise ValueError(f"the NCBI dump is of {date}, not {version}")
     return version
+
+
+def _where(kind: str, version: str | None, files: Sequence[str | Path] | None, urls: Sequence[str] | None, options: dict, link_files: bool) -> tuple[Spec, str | None, list[str]]:
+    """The spec of ``kind``, the version and the URLs to download (none for local ``files``); everything that can be wrong is refused here, before a download."""
+    if kind not in SPECS:
+        raise ValueError(f"unknown kind {kind!r}; choose from {', '.join(SPECS)}")
+    spec = SPECS[kind]
+    if files and urls:
+        raise ValueError("give files or urls, not both")
+    if files:
+        urls = []
+    elif urls:
+        urls = list(urls)  # your own sources: the version is only a label
+    elif spec.urls is None:
+        raise ValueError(f"{kind} needs files= or urls=")
+    else:
+        version = version or (spec.versions[0] if spec.versions else None)
+        if spec.versions and version not in spec.versions:
+            raise ValueError(f"{kind} version {version!r}; choose from {', '.join(spec.versions)}")
+        urls = spec.urls(version)
+        if options.get("representatives"):
+            urls += _gtdb_urls(version, metadata=True)
+    if options.get("representatives") and urls and not any("metadata" in url.rsplit("/", 1)[-1] for url in urls):
+        raise ValueError("gtdb+representatives needs the metadata files too: add their URLs (names with 'metadata') to the source URLs")
+    if (linked := options.get("gtdb_links")) and not link_files and linked not in _GTDB:
+        raise ValueError(f"gtdb version {linked!r}; choose from {', '.join(_GTDB)}")
+    return spec, version, list(urls)
 
 
 @contextmanager
@@ -549,24 +668,7 @@ def source(
     ``verified``: ``"md5"`` when a download matched the checksum its publisher gives), and under ``"link_sources"``
     the files of each source of links by label.  Streams add theirs when they are read to the end, so
     the dict is complete once the rows have been consumed."""
-    if kind not in SPECS:
-        raise ValueError(f"unknown kind {kind!r}; choose from {', '.join(SPECS)}")
-    spec = SPECS[kind]
-    if files and urls:
-        raise ValueError("give files or urls, not both")
-    if files:
-        urls = []
-    elif urls:
-        urls = list(urls)  # your own sources: the version is only a label
-    elif spec.urls is None:
-        raise ValueError(f"{kind} needs files= or urls=")
-    else:
-        version = version or (spec.versions[0] if spec.versions else None)
-        if spec.versions and version not in spec.versions:
-            raise ValueError(f"{kind} version {version!r}; choose from {', '.join(spec.versions)}")
-        urls = spec.urls(version)
-        if options.get("representatives"):
-            urls += _gtdb_urls(version, metadata=True)
+    spec, version, urls = _where(kind, version, files, urls, options, bool(link_files))
     provenance: dict = {"files": [], "link_sources": {}}
     record = provenance["files"].append
 
@@ -575,9 +677,9 @@ def source(
 
     genomes = []  # the genomes of an NCBI taxonomy come from rows or from these sources
     if assemblies := options.pop("assemblies", None):
-        genomes.append(ncbi_assemblies(cache_dir, sink("ncbi-assemblies")) if assemblies is True else assemblies)
+        genomes.append(_expect(ncbi_assemblies(cache_dir, sink("ncbi-assemblies")), "+assemblies: the assembly summaries have no genomes") if assemblies is True else assemblies)
     if gtdb_version := options.pop("gtdb_links", None):
-        genomes.append(gtdb_links(gtdb_version, link_files, cache_dir, progress, sink(f"gtdb:{gtdb_version}")))
+        genomes.append(_expect(gtdb_links(gtdb_version, link_files, cache_dir, progress, sink(f"gtdb:{gtdb_version}")), f"+gtdb:{gtdb_version}: the metadata files give no genomes with an NCBI taxid"))
     if genomes:
         options["assemblies"] = chain(*genomes)
     with tempfile.TemporaryDirectory() as tmp:
@@ -585,6 +687,9 @@ def source(
         if kind == "ncbi":
             version = _dump_date(version, bundle.date)
         rows = spec.parse(bundle, **options)
+        rows = rows._replace(nodes=_nonempty_nodes(rows.nodes, kind))
+        if options.get("representatives"):
+            rows = rows._replace(links=_expect(rows.links, "gtdb+representatives: no genome of the taxonomy files is a species representative in the metadata files"))
         if overlay:  # validated here, before anything is written; the files are recorded with their role
             from .overlay import apply_all
 

@@ -256,3 +256,100 @@ def test_custom_files_that_continue_each_other() -> None:
     assert tax["GCF_018853795.1"].rank == "assembly" and tax["GCF_018853795.1"].parent.id == "s__Acidithiobacillus thiooxidans"
     assert tax["366602"].rank == "species" and tax["2"].rank == "superkingdom"  # ranks are free text for custom files
     assert tax["1"].parent is None and omnitax.load("custom", files=[MT / "unit_tree.tsv"])["1"].parent is None  # parent "0" names no node
+
+
+# -- wrong input is an error, not a wrong or empty taxonomy ----------------------------
+
+GTDB = [DATA / "gtdb" / n for n in ("bac120_taxonomy_r232.tsv", "ar53_taxonomy_r232.tsv")]
+GTDB_META = [DATA / "gtdb" / n for n in ("bac120_metadata_r232.tsv", "ar53_metadata_r232.tsv")]
+
+
+def test_representatives_need_the_metadata_files() -> None:
+    with pytest.raises(ValueError, match="needs the metadata files"):
+        omnitax.load("gtdb", "232", files=GTDB, representatives=True)
+    with pytest.raises(ValueError, match="needs the metadata files"):  # a URL of your own: refused before anything is downloaded (this one is not reachable)
+        omnitax.loaders.source("gtdb", "232", urls=["http://127.0.0.1:9/bac120_taxonomy_r232.tsv"], representatives=True).__enter__()
+    assert omnitax.load("gtdb", "232", files=[*GTDB, *GTDB_META], representatives=True).stats()["links"] > 0
+
+
+def test_only_metadata_files_are_no_taxonomy() -> None:
+    with pytest.raises(ValueError, match="no taxonomy files"):
+        omnitax.load("gtdb", "232", files=GTDB_META)
+
+
+def test_nothing_representative_is_an_error(tmp_path) -> None:
+    meta = tmp_path / "bac120_metadata_r232.tsv"
+    meta.write_text("accession\tgtdb_representative\nRS_GCF_000005845.2\tf\n")
+    with pytest.raises(ValueError, match="species representative"):
+        omnitax.load("gtdb", "232", files=[*GTDB, meta], representatives=True)
+
+
+def test_custom_rows_that_are_short_are_an_error_with_file_and_line(tmp_path) -> None:
+    table = tmp_path / "t.tsv"
+    table.write_text("r\t\tno rank\troot\nA\tr\tgenus\tAlpha\n\nshort\tr\n")
+    with pytest.raises(ValueError, match=r"t\.tsv:4 has 2 columns, not the 4"):
+        omnitax.load("custom", files=[table])
+    table.write_text("id,parent,rank,name\nr,,no rank,root\nA,r,genus,Alpha\n")  # a wrong separator reads one column
+    with pytest.raises(ValueError, match=r"t\.tsv:1 has 1 columns.*wrong separator"):
+        omnitax.load("custom", files=[table])
+    tax = omnitax.load("custom", files=[table], sep=",", header=True)  # the blank line of the first table was no problem; this one is right
+    assert tax["A"].parent.id == "r" and tax.stats()["nodes"] == 2
+
+
+def test_a_build_that_reads_no_nodes_is_an_error(tmp_path) -> None:
+    empty = tmp_path / "empty.tsv"
+    empty.write_text("")
+    dump = tmp_path / "dump"
+    dump.mkdir()
+    for name in ("nodes.dmp", "names.dmp"):
+        (dump / name).write_text("")
+    for kind, files in (("custom", [empty]), ("ncbi", [dump]), ("gtdb", [empty]), ("silva", [empty]), ("greengenes", [empty])):
+        with pytest.raises(ValueError, match=r"no .* nodes were read"):
+            omnitax.load(kind, files=files)
+    with pytest.raises(ValueError, match=r"no file names\.dmp among the files given"):  # a required file that is not there is named
+        omnitax.load("ncbi", files=[empty])
+
+
+def test_links_that_were_asked_for_and_are_none_are_an_error(tmp_path, monkeypatch) -> None:
+    nolinks = tmp_path / "bac120_metadata_r232.tsv"
+    nolinks.write_text("accession\tncbi_taxid\nRS_GCF_000005845.2\tnone\n")
+    with pytest.raises(ValueError, match=r"\+gtdb:232: .* no genomes"):
+        omnitax.load("ncbi", files=[DATA / "ncbi"], gtdb_links="232", link_files=[nolinks])
+    monkeypatch.setattr(omnitax.loaders, "ncbi_assemblies", lambda *a: iter(()))
+    with pytest.raises(ValueError, match=r"\+assemblies"):
+        omnitax.load("ncbi", files=[DATA / "ncbi"], assemblies=True)
+
+
+def test_specs_and_versions_are_checked_before_anything_is_read() -> None:
+    check = omnitax.loaders.check_specs
+    for bad, match in (("ncbi+gtdb:999", "gtdb version '999'"), ("gtdb:999", "gtdb version '999'"), ("nope", "unknown kind"), ("ncbi:march", "a date"), ("ncbi+gtdb:", "needs a GTDB version"), ("custom:mine", "--file custom=PATH"), ("silva:x", "silva version")):
+        with pytest.raises(ValueError, match=match):
+            check([bad])
+    check(["custom:mine", "ncbi:whatever"], own=["custom", "ncbi"])  # files of your own: the version is a label
+    check(["ncbi:2019-01-01+assemblies+gtdb:232", "gtdb:232+representatives", "silva", "custom:x"], own=["custom"])
+    with pytest.raises(ValueError, match="gtdb version '999'"):  # not after NCBI has been parsed
+        omnitax.loaders.source("ncbi", files=[DATA / "ncbi"], gtdb_links="999").__enter__()
+
+
+def test_files_of_a_directory_and_duplicates(tmp_path) -> None:
+    folder = tmp_path / "dump"
+    folder.mkdir()
+    for f in (DATA / "ncbi").iterdir():
+        (folder / f.name).write_bytes(f.read_bytes())
+    (folder / "old").mkdir()
+    (folder / "old" / "nodes.dmp").write_text("garbage")  # a subdirectory is not entered
+    assert omnitax.load("ncbi", files=[folder])["562"].name == "Escherichia coli"
+    with pytest.raises(ValueError, match="two files are called"):
+        omnitax.load("ncbi", files=[folder, DATA / "ncbi"])
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "x.txt").write_text("a")
+    with pytest.raises(FileNotFoundError, match="nope"):
+        omnitax.load("custom", files=[tmp_path / "nope"])
+
+
+def test_a_file_that_is_not_utf8_is_named(tmp_path) -> None:
+    table = tmp_path / "latin.tsv"
+    table.write_bytes("r\t\tno rank\tcaf\xe9\n".encode("latin-1"))
+    with pytest.raises(ValueError, match=r"latin\.tsv is not UTF-8"):
+        omnitax.load("custom", files=[table])

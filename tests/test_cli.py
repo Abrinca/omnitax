@@ -37,8 +37,9 @@ class TestBuild:
 
     def test_replacing_a_taxonomy_says_what_it_had(self, tmp_path, capsys) -> None:
         out = tmp_path / "t.sqlite"
-        build = ["build", "-o", str(out), f"--file=ncbi={DATA / 'ncbi'}", "--file", f"gtdb-links={DATA / 'gtdb' / 'bac120_metadata_r232.tsv'}", "--no-fuzzy"]
-        assert _main(capsys, *build, "ncbi:current+gtdb:232")[0] == 0
+        build = ["build", "-o", str(out), f"--file=ncbi={DATA / 'ncbi'}", "--no-fuzzy"]
+        links = ["--file", f"gtdb-links={DATA / 'gtdb' / 'bac120_metadata_r232.tsv'}"]
+        assert _main(capsys, *build, *links, "ncbi:current+gtdb:232")[0] == 0
         code, _, err = _main(capsys, *build, "-q", "ncbi:current")  # a second run, without the links
         assert code == 0 and "replacing ncbi:current (it had the links of gtdb:232: " in err
         code, _, err = _main(capsys, *build, "-q", "ncbi:current")
@@ -74,6 +75,37 @@ class TestBuild:
         code, _, err = _main(capsys, "build", "-q", "-o", str(tmp_path / "x.sqlite"), spec)
         assert code == 1 and "omnitax: error:" in err and message in err
         assert not (tmp_path / "x.sqlite").exists()
+
+    def test_files_and_urls_of_no_spec_are_errors_before_anything_is_downloaded(self, tmp_path, capsys) -> None:
+        out = tmp_path / "t.sqlite"
+        for option, value, message in (
+            ("--file", str(DATA / "ncbi"), "give KIND=VALUE"),  # no kind
+            ("--file", "ncbi=", "give KIND=VALUE"),
+            ("--file", f"gtdb={DATA / 'gtdb'}", "no spec of kind 'gtdb'"),  # a kind that is not built
+            ("--file", f"gtdb-links={DATA / 'gtdb'}", "no spec of kind 'gtdb-links'"),  # the links of a spec that has none
+            ("--source-url", "gtdb=http://127.0.0.1:1/x", "no spec of kind 'gtdb'"),
+            ("--source-url", "http://127.0.0.1:1/x", "give KIND=VALUE"),
+        ):
+            code, _, err = _main(capsys, "build", "-q", "-o", str(out), option, value, "ncbi")
+            assert code == 1 and "omnitax: error:" in err and message in err and not out.exists(), (option, value, err)
+
+    def test_a_build_that_yields_nothing_is_an_error_and_writes_nothing(self, tmp_path, capsys) -> None:
+        out = tmp_path / "t.sqlite"
+        table = tmp_path / "t.csv"
+        table.write_text("r,,no rank,root\nA,r,genus,Alpha\n")
+        code, _, err = _main(capsys, "build", "-q", "-o", str(out), f"--file=custom={table}", "custom:t")  # the default separator is a tab
+        assert code == 1 and "t.csv:1 has 1 columns" in err and not out.exists()
+        gtdb = [f"--file=gtdb={DATA / 'gtdb' / n}" for n in ("bac120_taxonomy_r232.tsv", "ar53_taxonomy_r232.tsv")]
+        code, _, err = _main(capsys, "build", "-q", "-o", str(out), *gtdb, "gtdb:232+representatives")  # no metadata files
+        assert code == 1 and "needs the metadata files" in err and not out.exists()
+        code, _, err = _main(capsys, "build", "-q", "-o", str(out), "ncbi+gtdb:999")
+        assert code == 1 and "gtdb version '999'" in err and not out.exists()  # before NCBI is downloaded: this would take minutes, or fail offline
+
+    def test_a_value_error_of_the_library_is_one_line(self, tmp_path, capsys) -> None:
+        table = tmp_path / "t.tsv"
+        table.write_text("id\tparent\trank\tname\nr\t\tno rank\troot\n")
+        code, _, err = _main(capsys, "build", "-q", "-o", str(tmp_path / "t.sqlite"), f"--file=custom={table}", "--custom-header", "--columns", "id,parent,rank", "custom:t", "--overlay", str(tmp_path / "nope"))
+        assert code == 1 and err.count("\n") == 1 and "omnitax: error:" in err
 
 
 class TestQueries:
@@ -144,11 +176,28 @@ class TestQueries:
             for options, flags in (
                 ({"ranks": omnitax.GTDB_RANKS, "exclude": ncbi.uninformative}, ["--ranks", "gtdb", "--exclude", "uninformative"]),
                 ({"ranks": ["genus", "species"], "exclude": ["562", *ncbi.uninformative], "formal": True}, ["--ranks", "genus,species", "--exclude", "562,uninformative", "--formal"]),
-                ({}, []),
+                ({"ranks": (), "exclude": ()}, ["--ranks", "none", "--exclude", "none"]),  # the measured default's ladder and exclusion, turned off
+                ({}, []),  # the conversion's default, which for gtdb to ncbi is the ladder and the exclusion above
             ):
                 _, rows, _ = _main(capsys, "translate", "-t", "gtdb:232", "--to", "ncbi:linked", *flags, clade)
                 expected = gtdb.translate(clade, ncbi, **options)
                 assert rows[1][2:5] == ([expected.id, expected.name, expected.rank] if expected else ["", "", ""]), (clade, flags)
+
+    def test_translate_answers_every_query_and_reports_the_unknown(self, capsys) -> None:
+        code, rows, err = _main(capsys, "translate", "-t", "ncbi:linked", "--to", "gtdb:232", "doesnotexist", "562", "424242", "561")
+        assert code == 1 and [r[0] for r in rows[1:]] == ["562", "561"] and rows[1][2] == "s__Escherichia coli"  # the ones after an unknown one are answered
+        assert "not found: doesnotexist" in err and "not found: 424242" in err
+        assert _main(capsys, "translate", "-t", "ncbi:linked", "--to", "gtdb:232", "562")[0] == 0
+
+    def test_a_key_error_says_what_was_not_found(self, capsys, monkeypatch) -> None:
+        def missing(args):
+            raise KeyError("999")
+
+        monkeypatch.setattr(cli, "cmd_list", missing)
+        code, _, err = _main(capsys, "list")
+        assert code == 1 and err == "omnitax: error: not found: 999\n"
+        code, _, err = _main(capsys, "lookup", "-t", "nope", "562")  # sentences stay as they are
+        assert code == 1 and "no taxonomy 'nope'" in err
 
     def test_translate_weight_and_cap(self, capsys) -> None:
         base = ["translate", "-t", "src:t", "--to", "dst:t", "--threshold", "0.5"]
@@ -159,9 +208,11 @@ class TestQueries:
 
     def test_translate_min_informative(self, capsys) -> None:
         base = ["translate", "-t", "absrc:t", "--to", "abdst:t"]
-        assert _main(capsys, *base, "Sg1")[1][1][2] == "AG" and _main(capsys, *base, "--min-informative", "off", "Sg1")[1][1][2] == "XF"
-        assert _main(capsys, *base, "--min-informative", "0.31", "Sg1")[1][1][2] == "XF"  # 3 of 10 are informative at the genus
-        assert _main(capsys, *base, "--top", "0.9", "Sg1")[0] == 0  # top= has no abstention, and no error
+        assert _main(capsys, *base, "Sg1")[1][1][2] == "XF"  # this pair is not measured: plain voting
+        assert _main(capsys, *base, "--min-informative", "0.2", "--ranks", "gtdb", "Sg1")[1][1][2] == "AG"
+        assert _main(capsys, *base, "--min-informative", "0.31", "--ranks", "gtdb", "Sg1")[1][1][2] == "XF"  # 3 of 10 are informative at the genus
+        assert _main(capsys, *base, "--top", "0.9", "Sg1")[0] == 0 and _main(capsys, *base, "--top", "0.9", "--min-informative", "off", "Sg1")[0] == 0
+        assert _main(capsys, *base, "--top", "0.9", "--min-informative", "0.2", "Sg1")[0] != 0  # top= has no abstention: an error, not ignored
 
     def test_search_matches(self, capsys) -> None:
         assert [r[0] for r in _main(capsys, "search", "coli", "--match", "substring")[1][1:]] == ["562", "83333"]

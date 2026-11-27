@@ -14,14 +14,21 @@ from omnitax._download import DownloadError, download
 
 
 @pytest.fixture()
-def http_server(tarball):
-    data = tarball.read_bytes()
+def http_server(tarball):  # noqa: C901
+    """A server of one file, ``/new_taxdump.tar.gz``, that notes the ``Range`` of every GET.  ``state`` makes it misbehave: ``etag`` (the validator;
+    ``None``: none), ``data`` (the file now), ``fail`` (statuses to answer first), ``cut`` (the first answer ends after that many bytes),
+    ``encoding`` (a ``Content-Encoding`` header on the answers)."""
+    state: dict = {"data": tarball.read_bytes(), "etag": '"v1"', "fail": [], "cut": None, "encoding": None}
     requests: list[str | None] = []
 
     class Handler(BaseHTTPRequestHandler):
         def _head(self, status: int, body: bytes, extra: dict | None = None) -> None:
             self.send_response(status)
             self.send_header("content-length", str(len(body)))
+            if state["etag"]:
+                self.send_header("etag", state["etag"])
+            if state["encoding"]:
+                self.send_header("content-encoding", state["encoding"])
             for key, value in (extra or {}).items():
                 self.send_header(key, value)
             self.end_headers()
@@ -30,25 +37,35 @@ def http_server(tarball):
             if self.path != "/new_taxdump.tar.gz":
                 self.send_error(404)
                 return
-            self._head(200, data)
+            self._head(200, state["data"])
 
         def do_GET(self) -> None:
+            data = state["data"]
             requests.append(self.headers.get("Range"))
             if self.path != "/new_taxdump.tar.gz":
                 self.send_error(404)
                 return
+            if state["fail"]:
+                self.send_error(state["fail"].pop(0))
+                return
             start = 0
-            if (rng := self.headers.get("Range")) and rng.startswith("bytes="):
+            rng = self.headers.get("Range")
+            if rng and rng.startswith("bytes=") and self.headers.get("If-Range", state["etag"]) == state["etag"]:  # a changed file is sent whole
                 start = int(rng[6:].split("-")[0])
             if start >= len(data) > 0 and rng:
                 self.send_error(416)
                 return
+            body = data[start:]
             if start:
-                body = data[start:]
                 self._head(206, body, {"content-range": f"bytes {start}-{len(data) - 1}/{len(data)}"})
             else:
-                body = data
                 self._head(200, body)
+            if (cut := state["cut"]) is not None:  # the connection drops in the middle of the body
+                state["cut"] = None
+                self.wfile.write(body[:cut])
+                self.wfile.flush()
+                self.close_connection = True
+                return
             self.wfile.write(body)
 
         def log_message(self, *args: object) -> None:
@@ -58,7 +75,7 @@ def http_server(tarball):
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_address[1]}/new_taxdump.tar.gz", data, requests
+        yield f"http://127.0.0.1:{server.server_address[1]}/new_taxdump.tar.gz", state["data"], requests, state
     finally:
         server.shutdown()
         server.server_close()
@@ -66,7 +83,7 @@ def http_server(tarball):
 
 
 def test_download(http_server, tmp_path) -> None:
-    url, data, _ = http_server
+    url, data, _, _ = http_server
     seen: list[tuple[str, int, int | None]] = []
     got = download(url, tmp_path / "d.tar.gz", lambda *a: seen.append(a))
     target = got.path
@@ -76,29 +93,105 @@ def test_download(http_server, tmp_path) -> None:
 
 
 def test_a_partial_file_is_resumed(http_server, tmp_path) -> None:
-    url, data, requests = http_server
+    url, data, requests, _ = http_server
     (tmp_path / "d.tar.gz.part").write_bytes(data[:100])
+    (tmp_path / "d.tar.gz.part.validator").write_text('"v1"')  # what the server said of the file the part is of
     download(url, tmp_path / "d.tar.gz")
     assert (tmp_path / "d.tar.gz").read_bytes() == data
-    assert requests == ["bytes=100-"]
+    assert requests == ["bytes=100-"] and sorted(p.name for p in tmp_path.iterdir()) == ["d.tar.gz"]  # nothing is left beside it
 
 
 def test_a_partial_file_that_does_not_fit_starts_over(http_server, tmp_path) -> None:
-    url, data, _ = http_server
+    url, data, _, _ = http_server
     (tmp_path / "d.tar.gz.part").write_bytes(data + b"too long")  # the server answers 206 at a wrong offset or 200
+    (tmp_path / "d.tar.gz.part.validator").write_text('"v1"')
     download(url, tmp_path / "d.tar.gz")
     assert (tmp_path / "d.tar.gz").read_bytes() == data
 
 
+def test_a_partial_file_of_a_file_that_changed_is_not_mixed_in(http_server, tmp_path) -> None:
+    url, data, requests, _ = http_server
+    (tmp_path / "d.tar.gz.part").write_bytes(bytes(100))  # the first 100 bytes of the file when it was another one
+    (tmp_path / "d.tar.gz.part.validator").write_text('"v0"')
+    got = download(url, tmp_path / "d.tar.gz")
+    assert (tmp_path / "d.tar.gz").read_bytes() == data and got.sha256 == hashlib.sha256(data).hexdigest()  # the server sent it whole: If-Range did not match
+    assert requests == ["bytes=100-"]
+
+
+def test_a_partial_file_that_cannot_be_validated_is_dropped(http_server, tmp_path) -> None:
+    url, data, requests, _ = http_server
+    (tmp_path / "d.tar.gz.part").write_bytes(bytes(100))  # no validator beside it: it may be a part of anything
+    download(url, tmp_path / "d.tar.gz")
+    assert (tmp_path / "d.tar.gz").read_bytes() == data and requests == [None]
+
+
+def test_a_server_without_validators_never_resumes(http_server, tmp_path, monkeypatch) -> None:
+    from omnitax import _download
+
+    monkeypatch.setattr(_download, "RETRY_DELAY", 0)
+    url, data, requests, state = http_server
+    state["etag"], state["cut"] = None, 100  # the first answer is cut; the part cannot be told to be of the same file, so the retry starts over
+    download(url, tmp_path / "d.tar.gz")
+    assert (tmp_path / "d.tar.gz").read_bytes() == data and requests == [None, None]
+
+
+def test_a_content_encoding_is_not_undone(http_server, tmp_path) -> None:
+    import gzip
+
+    url, _, _, state = http_server
+    packed = gzip.compress(b"a taxonomy\n" * 100)
+    state["data"], state["encoding"] = packed, "gzip"
+    got = download(url, tmp_path / "d.gz")
+    assert (tmp_path / "d.gz").read_bytes() == packed and got.size == len(packed) and got.sha256 == hashlib.sha256(packed).hexdigest()
+
+
+def test_connection_errors_and_5xx_are_tried_again(http_server, tmp_path, monkeypatch) -> None:
+    from omnitax import _download
+
+    monkeypatch.setattr(_download, "RETRY_DELAY", 0)
+    url, data, requests, state = http_server
+    state["fail"] = [503, 500]
+    download(url, tmp_path / "a.gz")
+    assert (tmp_path / "a.gz").read_bytes() == data and len(requests) == 3
+    requests.clear()
+    state["cut"] = 100  # the connection drops in the middle of the body
+    download(url, tmp_path / "b.gz")
+    assert (tmp_path / "b.gz").read_bytes() == data and len(requests) == 2
+    state["fail"] = [503] * 10
+    with pytest.raises(DownloadError, match="503"):  # not for ever
+        download(url, tmp_path / "c.gz")
+    state["fail"] = [404]
+    requests.clear()
+    with pytest.raises(DownloadError, match="404"):  # and not for what will not change
+        download(url, tmp_path / "d.gz")
+    assert len(requests) == 1
+
+
+def test_stream_lines_reads_a_big_file_without_keeping_it(http_server, tmp_path) -> None:
+    url, _, _, state = http_server
+    text = b"#header\r\nGCF_1\tx\nGCF_2\ty\n\nlast without newline"
+    state["data"] = text
+    record: list[dict] = []
+    lines = list(loaders._stream_lines(url, record.append))
+    assert lines == ["#header", "GCF_1\tx", "GCF_2\ty", "", "last without newline"]
+    assert record == [{"source": url, "size": len(text), "sha256": hashlib.sha256(text).hexdigest(), "verified": None}]  # recorded when the last line is read
+    state["data"] = b"caf\xe9\n"  # not UTF-8
+    with pytest.raises(ValueError, match="not UTF-8"):
+        list(loaders._stream_lines(url, record.append))
+    with pytest.raises(DownloadError, match="could not download"):
+        list(loaders._stream_lines(url.replace("new_taxdump", "missing"), record.append))
+    assert len(record) == 1
+
+
 def test_a_missing_file_fails(http_server, tmp_path) -> None:
-    url, _, _ = http_server
+    url, _, _, _ = http_server
     with pytest.raises(DownloadError, match="could not download"):
         download(url.replace("new_taxdump", "missing"), tmp_path / "b")
     assert not (tmp_path / "b").exists()
 
 
 def test_load_downloads_the_current_taxdump(http_server, tmp_path, monkeypatch) -> None:
-    url, _, requests = http_server
+    url, _, requests, _ = http_server
     monkeypatch.setattr(loaders, "NCBI_TAXDUMP", url)
     tax = omnitax.load("ncbi")
     assert tax["562"].name == "Escherichia coli" and [f["source"] for f in tax.provenance["files"]] == [url]
@@ -110,7 +203,7 @@ def test_load_downloads_the_current_taxdump(http_server, tmp_path, monkeypatch) 
 
 
 def test_urls_replace_the_default_sources(http_server, tmp_path) -> None:
-    url, _, _ = http_server
+    url, _, _, _ = http_server
     tax = omnitax.load("ncbi", "my-mirror", urls=[url])
     assert tax["562"].name == "Escherichia coli" and tax.version == "my-mirror" and [f["source"] for f in tax.provenance["files"]] == [url]
     with pytest.raises(ValueError, match="not both"):

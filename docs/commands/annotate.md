@@ -32,4 +32,6 @@ Values that are empty, or that name no taxon, give empty cells; at the end a lin
 and one `ancestors` call for the lineages, so against a [server](serve.md) it costs a few requests per thousand rows, not
 one per row. The table is not kept in memory. Other columns, rows with fewer cells than the column, and quoting (the `csv` module's) are left as they are.
 
+A column the table does not have (`--column 5` of a table with three), an unknown `--add` column and a file that is not UTF-8 text are errors (exit status 1) before anything is written.
+
 There is also a [Python function](../guides/python-api.md#annotating-a-table).

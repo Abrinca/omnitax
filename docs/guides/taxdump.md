@@ -9,7 +9,7 @@ the dumps that [TaxonKit's `create-taxdump`](https://bioinf.shenwei.me/taxonkit/
 ```bash
 omnitax export-taxdump out/ -t gtdb:232                      # the taxdump of GTDB 232, with the taxids of gtdb-taxdump
 omnitax export-taxdump out/ -t ncbi --source gtdb:232        # NCBI: its own ids; taxid.map from the links of one source
-omnitax export-taxdump out/ -t silva:ssu_138.2                # SILVA's ids are not numbers: made as TaxonKit makes them
+omnitax export-taxdump out/ -t silva:ssu_138.2                # SILVA's ids are numbers and stay; its synthetic root gets an id made as TaxonKit makes them
 ```
 
 ```python
@@ -32,9 +32,11 @@ It writes:
 A taxonomy whose ids are mostly numbers keeps them, and the rest (the `abrinca:mag7` of an [overlay](overlays.md)) get the same recipe's ids: the hash of rank and lower-cased name, the next number when it is
 taken by **any** id of the export (NCBI's included, which are never moved). `ids="keep"` and `"auto"` do this; `ids="hash"` rehashes everything.
 
+The root of a taxdump is `1`. When the ids are kept, a taxonomy with several top nodes gets a root `1` of its own above them, unless it has a node `1` that is a top node itself. A node `1` that has a parent cannot be kept: `ids="auto"` then hashes all ids (and warns), `ids="keep"` is an error.
+
 ### The ids of the taxonomies that have none
 
-For GTDB, SILVA, a custom table or an edited taxonomy with string ids, omnitax uses **exactly TaxonKit's recipe** (`taxonkit/cmd/create-taxdump.go`), so that the ids are those of the published
+For GTDB, a custom table or an edited taxonomy with string ids, omnitax uses **exactly TaxonKit's recipe** (`taxonkit/cmd/create-taxdump.go`), so that the ids are those of the published
 gtdb-taxdump and ictv-taxdump releases:
 
 * the taxid of a taxon is the **xxHash64 of the rank followed by the lower-cased name**, `& 0x7FFFFFFF` (31 bits): `species` + `escherichia coli` is `599451526`;

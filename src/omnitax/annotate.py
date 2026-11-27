@@ -36,6 +36,14 @@ def column_names(header: Sequence[str], add: Sequence[str], prefix: str | None =
     return [f"{prefix}{c}" if prefix is not None else f"omnitax_{c}" if c in header else c for c in add]
 
 
+def check(tax: Taxonomy, by: str = "id", add: Sequence[str] = ("id", "name", "rank"), ambiguous: str = "empty") -> None:
+    """Refuse options that ``annotate`` cannot work with (``annotate`` is a generator: it only does so when the first row is asked for)."""
+    if by not in BY or ambiguous not in ("empty", "first"):
+        raise ValueError(f"by is one of {', '.join(BY)}; ambiguous is empty or first")
+    if bad := [c for c in add if c not in COLUMNS and c not in tax.ranks]:
+        raise ValueError(f"cannot add {', '.join(bad)}: the columns are {', '.join(COLUMNS)} and the ranks of the taxonomy ({', '.join(tax.ranks)})")
+
+
 def annotate(
     tax: Taxonomy,
     rows: Iterable[Sequence[str]],
@@ -56,10 +64,7 @@ def annotate(
     A value that is empty or names nothing gives empty cells; one that names several taxa (homonyms, or an accession of several
     versions or sources) gives empty cells too, or with ``ambiguous="first"`` those of the best.  How many were not found or ambiguous is logged
     (warning) when the rows are used up.  Rows are handled ``batch`` at a time."""
-    if by not in BY or ambiguous not in ("empty", "first"):
-        raise ValueError(f"by is one of {', '.join(BY)}; ambiguous is empty or first")
-    if bad := [c for c in add if c not in COLUMNS and c not in tax.ranks]:
-        raise ValueError(f"cannot add {', '.join(bad)}: the columns are {', '.join(COLUMNS)} and the ranks of the taxonomy ({', '.join(tax.ranks)})")
+    check(tax, by, add, ambiguous)
     tally: Counter[str] = Counter()  # empty, missing, unclear, resolved
     for block in batched(rows, batch):
         keys = list(dict.fromkeys(row[column].strip() for row in block if len(row) > column and row[column].strip()))

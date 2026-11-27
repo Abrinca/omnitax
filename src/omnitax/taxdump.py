@@ -193,9 +193,15 @@ def write_taxdump(
         raise ValueError("ids is auto, keep or hash")
     if ids != "hash":  # one pass: NCBI has three million nodes, so they are not kept
         total = numbers = 0
+        blocked = False  # a node 1 that is no root: the root of a taxdump is 1, so the ids cannot stay
         for rec in taxonomy.store.rows().nodes:
             total, numbers = total + 1, numbers + _is_number(rec.id)
-    keep = ids != "hash" and 2 * numbers > total  # the ids are numbers (NCBI), maybe with a few of an overlay's, which get ids of their own
+            blocked |= rec.id == "1" and rec.parent not in (None, "1")
+    keep = ids != "hash" and 2 * numbers > total and not blocked  # the ids are numbers (NCBI), maybe with a few of an overlay's, which get ids of their own
+    if ids == "auto" and blocked:
+        log.warning("the node 1 is not the root, and 1 is the root of a taxdump: the ids are made as TaxonKit does, not kept")
+    if ids == "keep" and blocked:
+        raise ValueError("ids='keep' cannot be: the node 1 has a parent, and 1 is the root of a taxdump; ids='hash' makes ids as TaxonKit does")
     if ids == "keep" and not keep:
         raise ValueError("the ids are not numbers: ids='hash' makes them, as TaxonKit does")
     genome_nodes = taxonomy.kind == "gtdb" and kind == GENOME if genome_nodes is None else genome_nodes

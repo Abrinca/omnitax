@@ -12,7 +12,7 @@ The format is the one of the `custom` loader: tab-separated files with a header 
 
 `nodes.tsv`
 : `id` and `parent` are required. Optional: `rank`, `name`, `parent_name` and any other column, which becomes an attribute of the node. A blank cell of an existing node leaves it as it is; a new node without
-  `rank` is `no rank`, without `name` it is named by its id. Attribute values that are JSON scalars (`7`, `true`, `2.5`) are numbers or booleans, else text.
+  `rank` is `no rank`, without `name` it is named by its id. Attribute values that are JSON scalars (`7`, `true`, `2.5`) are numbers or booleans, else text (`NaN` and `Infinity` are text). The files are UTF-8, a byte order mark is ignored.
 
 `links.tsv` (optional)
 : `key` and `node` are required. Optional: `kind` (default `genome`; `seq`, or a cross-reference kind), `name` (the organism), `source` (default `overlay`, `overlay/<kind>` for another kind), other columns are attributes
@@ -97,6 +97,9 @@ Everything is checked **before anything is written**; all the problems are repor
 | a new node has no parent | error |
 | a node is removed that has children | error, unless the overlay removes them too or gives them another parent in `nodes.tsv` (nothing moves silently) |
 | the same id (or link, or removal) twice in the overlay | error |
+| an id in `nodes.tsv` and in `remove.tsv` | error |
+| a row of `nodes.tsv` with a blank `id` | error, with the line |
+| a file that is not UTF-8 text | error, naming the file |
 | a link to a removed, deleted or unknown node (a merged one is followed) | error |
 | the links of one source are of two kinds | error |
 | the overlay changes nodes of the taxonomy itself (parent, rank, name, attributes) | allowed, **one warning** for all of them (how many, and three examples); every node at `DEBUG` |
