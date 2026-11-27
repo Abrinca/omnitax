@@ -71,6 +71,16 @@ class ClientError(RuntimeError):
         self.status_code = status_code
 
 
+class BadRequest(ClientError, ValueError):
+    """A ``400``: the server refused the arguments (also a ``ValueError``, as a store at hand refuses them)."""
+
+
+class NotFound(ClientError, KeyError):
+    """A ``404``: no such taxonomy (also a ``KeyError``, as a store at hand says)."""
+
+    __str__ = Exception.__str__  # (a KeyError shows its message in quotes)
+
+
 class Client:
     """A small synchronous JSON client for the server at ``url`` (``http://host:port``, optionally
     with a path prefix; ``https://`` certificates are verified) or on a Unix ``socket``: give
@@ -122,7 +132,7 @@ class Client:
         if response.status_code >= 400:
             response.read()
             response.close()
-            raise ClientError(_error_message(response), response.status_code)
+            raise {400: BadRequest, 404: NotFound}.get(response.status_code, ClientError)(_error_message(response), response.status_code)
         return response
 
     def _connection_message(self, error: httpx.HTTPError) -> str:

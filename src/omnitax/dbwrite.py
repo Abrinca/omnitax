@@ -2,8 +2,10 @@
 
 One file holds any number of taxonomies, each addressed by ``kind:version``.  Every
 table is keyed by the row id of its ``taxonomy``.  Adding a taxonomy that exists
-replaces it, all in one transaction, so a failed write leaves the file as it was (and a replacement is
-followed by a VACUUM, so the file shrinks); a file that does not exist yet is written aside and renamed into place.
+replaces it, all in one transaction, so a failed write leaves the file as it was (a replacement is
+followed by a VACUUM, so the file shrinks: a VACUUM that fails is only logged, the taxonomy is written by then); a file that does
+not exist yet is written aside (to a name of its own), flushed to disk and renamed into place.  Files are in WAL mode, so readers and the one writer
+do not wait for each other.
 """
 
 from __future__ import annotations
@@ -11,6 +13,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import secrets
 import sqlite3
 import time
 from array import array
@@ -22,7 +26,7 @@ from . import __version__
 from .links import checked_links, split_key
 from .names import normalize
 from .schema import INDEXES, LAYOUT, TABLES, TRIGRAM_INDEX, WORD_INDEX
-from .sqlite import LayoutError, list_taxonomies
+from .sqlite import CHUNK, LayoutError, _entries, is_busy
 from .store import GTDB_RANKS, MAX_ALIAS_HOPS, Link, Rows
 
 log = logging.getLogger("omnitax")  # the library adds no handler; the command line does
@@ -53,7 +57,7 @@ def number_tree(pairs: Iterable[tuple[str, str | None]]) -> tuple[list[str], arr
     """Nested intervals for a forest given as ``(id, parent)`` in the order of ``id``: the ids in pre-order
     (children in the order of ``id``), and for each the size of its subtree.  A node's ``left`` is its position
     (1 for the first) and its ``right`` is ``left + size - 1``, so a node is in the subtree of another exactly
-    when its ``left`` is between theirs.  A parent that is no node makes a root; nodes that no root reaches (a cycle) are left out."""
+    when its ``left`` is between theirs.  A parent that is no node makes a root; nodes that no root reaches (they are in a cycle or below one) are left out."""
     ids: list[str] = []
     parents: list[str | None] = []
     for id, parent in pairs:
@@ -89,11 +93,47 @@ _DIGITS = "(s.node != '' AND s.node NOT GLOB '*[^0-9]*' AND length(s.node) <= 18
 _NODE_ORDER = f"NOT {_DIGITS}, CASE WHEN {_DIGITS} THEN CAST(s.node AS INTEGER) END, s.node"
 _STANDARD = ",".join(f"'{r}'" for r in GTDB_RANKS)
 BATCH = 50_000
+BUSY_SECONDS = 60  # how long a write waits for another one (a build of the same file)
+EXAMPLES = 5  # how many ids a message names
+
+
+def scratch_name(path: Path) -> Path:
+    """A name next to ``path`` for a file that is written aside and then renamed: its own, so that two builds of one path do not meet."""
+    return path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.part")
+
+
+def publish(part: Path, path: Path) -> None:
+    """Put ``part`` at ``path`` once its bytes are on the disk (and the directory entry too), if nothing is there: ``FileExistsError`` (``part`` is
+    removed) when another build made ``path`` in the meantime, so that no taxonomy is replaced without a word."""
+    descriptor = os.open(part, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+    try:
+        os.link(part, path)  # fails if the path exists, which a rename would not
+    except FileExistsError:
+        part.unlink(missing_ok=True)
+        raise FileExistsError(f"{path} was made by another build while this one ran: its taxonomies are kept and this one is not written (write it again, into that file)") from None
+    except OSError:  # no hard links on this file system: a rename
+        os.replace(part, path)
+    else:
+        part.unlink()
+    descriptor = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _examples(ids: Iterable[str]) -> str:
+    shown = list(ids)
+    return ", ".join(map(repr, shown[:EXAMPLES])) + (f" and {len(shown) - EXAMPLES:,} more" if len(shown) > EXAMPLES else "")
 
 
 def _run(db: sqlite3.Connection, script: str) -> None:
-    """``executescript`` without its implicit COMMIT (we are inside a transaction)."""
-    for statement in script.split(";"):
+    """``executescript`` without its implicit COMMIT (we are inside a transaction).  Comments (which may hold a ``;``) are dropped."""
+    for statement in re.sub(r"--[^\n]*", "", script).split(";"):
         if statement.strip():
             db.execute(statement)
 
@@ -106,9 +146,38 @@ def trigram_index(db: sqlite3.Connection, tid: int) -> None:
     _run(db, TRIGRAM_INDEX.format(t=tid))
 
 
+def _cycles(rows: list[tuple[str, str | None]], reached: set[str]) -> str:
+    """A few of the cycles that keep nodes from the roots, as ``'a' -> 'b' -> 'a'``."""
+    parent = dict(rows)
+    done: set[str] = set()  # nodes walked already
+    found: list[str] = []
+    for start in (i for i, _ in rows if i not in reached):
+        walk: dict[str, None] = {}
+        node = start
+        while node not in done and node not in walk:  # an unreached node's parent is a node and is unreached too: the walk ends in a cycle
+            walk[node] = None
+            node = parent[node]  # type: ignore[assignment]
+        if node in walk:
+            cycle = [node]
+            while (step := parent[cycle[-1]]) != node:
+                cycle.append(step)  # type: ignore[arg-type]
+            found.append(" -> ".join(map(repr, [*cycle, node])))
+        done.update(walk)
+        if len(found) == EXAMPLES:
+            break
+    return "; ".join(found)
+
+
 def _number_nodes(db: sqlite3.Connection, tid: int) -> None:
-    """The nested intervals of the tree (see :func:`~omnitax.store.number_tree`)."""
-    order, size = number_tree(db.execute("SELECT id, parent FROM node WHERE taxonomy = ? ORDER BY id", (tid,)).fetchall())
+    """The nested intervals of the tree (see :func:`number_tree`).  A tree has no cycles, and a parent that is no node makes a root (logged)."""
+    rows = db.execute("SELECT id, parent FROM node WHERE taxonomy = ? ORDER BY id", (tid,)).fetchall()
+    order, size = number_tree(rows)
+    if len(order) < len(rows):
+        reached = set(order)
+        raise ValueError(f"the tree has a cycle (parents that never reach a root; {len(rows) - len(order):,} nodes are in one or below one), for example {_cycles(rows, reached)}")
+    known = {i for i, _ in rows}
+    if dangling := [(i, p) for i, p in rows if p is not None and p not in known]:
+        log.warning("%s nodes have a parent that is no node and are roots: %s", f"{len(dangling):,}", ", ".join(f"{i!r} (parent {p!r})" for i, p in dangling[:EXAMPLES]))
     for batch in batched(enumerate(order), BATCH):
         db.executemany("UPDATE node SET lft = ?, rgt = ? WHERE taxonomy = ? AND id = ?", [(i + 1, i + size[i], tid, id) for i, id in batch])
 
@@ -127,7 +196,7 @@ def _replace(db: sqlite3.Connection, kind: str, version: str) -> bool:
     for (old,) in found:
         had = db.execute("SELECT label, links FROM link_source WHERE taxonomy = ? ORDER BY id", (old,)).fetchall()
         what = f" (it had the links of {', '.join(f'{label}: {count:,}' for label, count in had)}; only what the new rows have is kept)" if had else ""
-        log.log(logging.WARNING if had else logging.INFO, "replacing %s:%s%s", kind, version, what)
+        log.log(logging.WARNING if had else logging.INFO, "replacing %s:%s%s (the file stays as it was if the write fails)", kind, version, what)
         _drop(db, old)
     return bool(found)
 
@@ -156,19 +225,55 @@ class _Attrs:
         db.executemany("INSERT INTO attrs VALUES (?,?,?)", [(tid, i, text) for text, i in self.documents.items()])
 
 
+def _put(db: sqlite3.Connection, staged: list[tuple[tuple, tuple | None]]) -> None:
+    db.executemany("INSERT INTO node (taxonomy, id, parent, rank, attrs) VALUES (?,?,?,?,?)", [row for row, _ in staged])
+    db.executemany("INSERT INTO name_stage (taxonomy, node, name, class, lc, pref, rank) VALUES (?,?,?,?,?,?,?)", [name for _, name in staged if name])
+
+
+def _repeats(db: sqlite3.Connection, tid: int, staged: list[tuple[tuple, tuple | None]]) -> list[tuple[tuple, tuple | None]]:
+    """What of a batch of ``(node row, name row)`` is still to insert after one of its ids was found in the table.  A node may repeat as the
+    same row (tables made of lineages list their ancestors again and again) and is inserted once; a repeat that differs is an error."""
+    first: dict[str, tuple] = {}
+    keep: list[tuple[tuple, tuple | None]] = []
+    differ: list[str] = []
+    for row, name in staged:
+        key = (*row[2:], name[2] if name else None)  # parent, rank, attributes, name
+        if row[1] not in first:
+            first[row[1]] = key
+            keep.append((row, name))
+        elif first[row[1]] != key:
+            differ.append(row[1])
+    earlier: set[str] = set()  # the ids of the batches before
+    for chunk in batched(first, CHUNK):
+        marks = ",".join("?" * len(chunk))
+        names = dict(db.execute(f"SELECT node, name FROM name_stage WHERE taxonomy = ? AND class = 'name' AND node IN ({marks})", [tid, *chunk]))
+        for ident, parent, rank, attrs in db.execute(f"SELECT id, parent, rank, attrs FROM node WHERE taxonomy = ? AND id IN ({marks})", [tid, *chunk]):
+            earlier.add(ident)
+            if (parent, rank, attrs, names.get(ident)) != first[ident]:
+                differ.append(ident)
+    if differ:
+        raise ValueError(f"node ids that appear twice with another parent, rank, name or attributes: {_examples(sorted(set(differ)))} (a node may repeat only as the same row)")
+    return [(row, name) for row, name in keep if row[1] not in earlier]
+
+
 def _insert_nodes(db: sqlite3.Connection, tid: int, rows: Rows, attrs: _Attrs) -> None:
     """Nodes in, and their own names staged (the nodes get them when the names are in)."""
     for batch in batched(rows.nodes, BATCH):
-        node_rows, name_rows = [], []
+        staged: list[tuple[tuple, tuple | None]] = []
         for rec in batch:
-            ident = attrs.of_node(rec.attrs)
             parent = rec.parent if rec.parent and rec.parent != rec.id else None
-            node_rows.append((tid, rec.id, parent, rec.rank, ident))
+            name_row = None
             if rec.name:  # a node's own name is a row of name even when it has nothing to compare (the row is where the node gets its name)
                 lc = normalize(rec.name)
-                name_rows.append((tid, rec.id, rec.name, "name", lc, name_pref(lc, "name", rec.rank), rec.rank))
-        db.executemany("INSERT OR REPLACE INTO node (taxonomy, id, parent, rank, attrs) VALUES (?,?,?,?,?)", node_rows)
-        db.executemany("INSERT INTO name_stage (taxonomy, node, name, class, lc, pref, rank) VALUES (?,?,?,?,?,?,?)", name_rows)
+                name_row = (tid, rec.id, rec.name, "name", lc, name_pref(lc, "name", rec.rank), rec.rank)
+            staged.append(((tid, rec.id, parent, rec.rank, attrs.of_node(rec.attrs)), name_row))
+        db.execute("SAVEPOINT batch")
+        try:
+            _put(db, staged)
+        except sqlite3.IntegrityError:  # an id that is in the table already
+            db.execute("ROLLBACK TO batch")
+            _put(db, _repeats(db, tid, staged))
+        db.execute("RELEASE batch")
 
 
 def _sort_names(db: sqlite3.Connection, tid: int) -> None:
@@ -235,6 +340,62 @@ def _report_links(db: sqlite3.Connection, tid: int, ids: dict[str, int], provena
                 log.debug("disagreement: %s %s", key, ", ".join(f"{labels[int(s)]}={n}" for s, n in (p.split("=") for p in nodes.split(","))))
 
 
+def _summarize(db: sqlite3.Connection, tid: int, provenance: Mapping[str, object] | None) -> None:
+    """What the taxonomy's row says about the rest: counts, ranks, the range of its names, its provenance."""
+    counts = [db.execute(f"SELECT count(*) FROM {t} WHERE taxonomy = ?", (tid,)).fetchone()[0] for t in ("node", "name", "alias", "link")]
+    ranks = dict(db.execute("SELECT rank, count(*) FROM node WHERE taxonomy = ? GROUP BY rank ORDER BY count(*) DESC", (tid,)).fetchall())
+    first, last = db.execute("SELECT min(id), max(id) FROM name WHERE taxonomy = ?", (tid,)).fetchone()
+    db.execute(
+        "UPDATE taxonomy SET nodes=?, names=?, aliases=?, links=?, ranks=?, name_from=?, name_to=?, provenance=? WHERE id=?",
+        (*counts, json.dumps(ranks), first, last, json.dumps({**{k: v for k, v in (provenance or {}).items() if k != "link_sources"}, "omnitax": __version__}), tid),  # the provenance now: streamed sources add their files as they end
+    )
+
+
+def _prepare(db: sqlite3.Connection, path: Path, new: bool) -> None:
+    """Settings of the connection, and the check that the file is one of ours."""
+    if new:  # nobody reads it yet, and a failure throws it away: no syncs, and a journal in memory (it holds nothing of a file that has no pages yet, and a rollback to a savepoint needs one)
+        db.execute("PRAGMA journal_mode = MEMORY")
+        db.execute("PRAGMA synchronous = OFF")
+    db.execute("PRAGMA cache_size = -400000")
+    found = db.execute("PRAGMA user_version").fetchone()[0]
+    if db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] and found != LAYOUT:
+        raise LayoutError(path, found)
+    if not new:
+        db.execute("PRAGMA journal_mode = WAL")  # (it is one already: a file of ours is)
+    if os.environ.get("OMNITAX_FOREIGN_KEYS"):  # the tests enforce the declared foreign keys; a build has no need to pay for it
+        db.execute("PRAGMA foreign_keys = ON")
+
+
+def _begin(db: sqlite3.Connection, path: Path) -> None:
+    try:
+        db.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError as error:
+        if is_busy(error):
+            raise RuntimeError(f"{path} is being written by another process (waited {BUSY_SECONDS} s): one write at a time") from error
+        raise
+
+
+VACUUM = "VACUUM"
+
+
+def _vacuum(db: sqlite3.Connection) -> None:
+    """Shrink the file after a replacement.  The taxonomy is written by now: a VACUUM that fails (no room, a lock) is only logged."""
+    log.info("vacuum")
+    try:
+        db.execute(VACUUM)
+    except sqlite3.Error as error:
+        log.warning("the taxonomy is written, but the file could not be vacuumed (%s): it keeps the room of the old copy until a later replacement", error)
+
+
+def _checkpoint(db: sqlite3.Connection) -> None:
+    """Move what the write left in the ``-wal`` file into the file (readers that are busy make it partial: the next write goes on from there)."""
+    try:
+        db.execute("PRAGMA busy_timeout = 2000")
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    except sqlite3.Error as error:
+        log.debug("no checkpoint: %s", error)
+
+
 def write_taxonomy(
     path: str | os.PathLike[str],
     rows: Rows,
@@ -254,22 +415,12 @@ def write_taxonomy(
     if path.is_dir():
         raise IsADirectoryError(f"{path} is a directory: give the SQLite file to write")
     new = not path.exists()
-    target = path.with_name(path.name + ".part") if new else path
+    target = scratch_name(path) if new else path
     path.parent.mkdir(parents=True, exist_ok=True)
-    if new:
-        target.unlink(missing_ok=True)  # a leftover of a failed write
-    db = sqlite3.connect(target, isolation_level=None, timeout=60)
+    db = sqlite3.connect(target, isolation_level=None, timeout=BUSY_SECONDS)
     try:
-        if new:  # nobody reads it yet, and a failure throws it away
-            db.execute("PRAGMA journal_mode = OFF")
-            db.execute("PRAGMA synchronous = OFF")
-        db.execute("PRAGMA cache_size = -400000")
-        found = db.execute("PRAGMA user_version").fetchone()[0]
-        if db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] and found != LAYOUT:
-            raise LayoutError(path, found)
-        if os.environ.get("OMNITAX_FOREIGN_KEYS"):  # the tests enforce the declared foreign keys; a build has no need to pay for it
-            db.execute("PRAGMA foreign_keys = ON")
-        db.execute("BEGIN IMMEDIATE")
+        _prepare(db, path, new)
+        _begin(db, path)
         _run(db, TABLES)
         db.execute("CREATE TEMP TABLE IF NOT EXISTS name_stage (seq INTEGER PRIMARY KEY, taxonomy INTEGER, node TEXT, name TEXT, class TEXT, lc TEXT, pref INTEGER, rank TEXT)")
         db.execute(f"PRAGMA user_version = {LAYOUT}")
@@ -305,17 +456,15 @@ def write_taxonomy(
         if fuzzy:
             log.info("trigram index")
             trigram_index(db, tid)
-        counts = [db.execute(f"SELECT count(*) FROM {t} WHERE taxonomy = ?", (tid,)).fetchone()[0] for t in ("node", "name", "alias", "link")]
-        ranks = dict(db.execute("SELECT rank, count(*) FROM node WHERE taxonomy = ? GROUP BY rank ORDER BY count(*) DESC", (tid,)).fetchall())
-        first, last = db.execute("SELECT min(id), max(id) FROM name WHERE taxonomy = ?", (tid,)).fetchone()
-        db.execute(
-            "UPDATE taxonomy SET nodes=?, names=?, aliases=?, links=?, ranks=?, name_from=?, name_to=?, provenance=? WHERE id=?",
-            (*counts, json.dumps(ranks), first, last, json.dumps({**{k: v for k, v in (provenance or {}).items() if k != "link_sources"}, "omnitax": __version__}), tid),  # the provenance now: streamed sources add their files as they end
-        )
+        _summarize(db, tid, provenance)
         db.execute("COMMIT")
-        if replaced:  # the old copy's pages would stay in the file for ever
-            log.info("vacuum")
-            db.execute("VACUUM")
+        if new:
+            db.execute("PRAGMA journal_mode = WAL")  # the mode the file stays in (it is in the file's header); readers need no more than that
+        else:
+            if replaced:  # the old copy's pages would stay in the file for ever
+                _vacuum(db)
+            _checkpoint(db)
+        (entry,) = _entries(db, kind, version)  # read here: a read-only connection would leave a -wal and a -shm file beside a file that nobody has open
     except BaseException:
         if db.in_transaction:
             db.execute("ROLLBACK")
@@ -325,7 +474,6 @@ def write_taxonomy(
         raise
     db.close()
     if new:
-        os.replace(target, path)
-    entry = next(e for e in list_taxonomies(path) if e["id"] == tid)
+        publish(target, path)
     log.info("wrote %s to %s: %s nodes, %s names, %s links", entry["label"], path, f"{entry['nodes']:,}", f"{entry['names']:,}", f"{entry['links']:,}")
     return entry

@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -71,14 +72,14 @@ class TestLayoutError:
     @pytest.fixture
     def other(self, tmp_path) -> Path:
         path = tmp_path / "other.sqlite"
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db:
             db.execute("CREATE TABLE x (a)")
         return path
 
     @pytest.fixture
     def old(self, tmp_path) -> Path:
         path = tmp_path / "old.sqlite"
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db:
             db.execute("CREATE TABLE taxonomy (id)")
             db.execute("PRAGMA user_version = 3")
         return path

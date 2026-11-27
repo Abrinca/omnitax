@@ -11,7 +11,7 @@ run all algorithms themselves; the server only answers lookups, so it stays smal
 
 | Option | Meaning |
 |---|---|
-| `FILE` | the taxonomy file [`$OMNITAX_DB`]. Taxonomies added or replaced in it (by `build` or `Taxonomy.save`) are served from the next request on, without a restart |
+| `FILE` | the taxonomy file [`$OMNITAX_DB`]. Taxonomies added or replaced in it (by `build` or `Taxonomy.save`), and a file renamed over it, are served from the next request on, without a restart; a taxonomy that is no longer in it is a `404` |
 | `--socket PATH` | Unix socket to listen on; the default when `--tcp` is not given: `$XDG_RUNTIME_DIR/omnitax.sock` |
 | `--tcp HOST:PORT` | also (or, without `--socket`, only) listen on TCP; `[::1]:9000` and `:9000` work |
 | `--no-export` | refuse the `rows` endpoints that stream a whole taxonomy (which `subset`, `prune`, `stats` and `save` of a remote taxonomy use) |
@@ -25,6 +25,14 @@ shutdown. A socket that another server is listening on is never replaced; a stal
 omnitax serve taxonomies.sqlite
 omnitax serve taxonomies.sqlite --tcp 127.0.0.1:8765
 ```
+
+## While the file is written
+
+The file is in WAL mode, so `build` or `Taxonomy.save` may write into it while the server runs: readers go on (a request that began before the
+commit answers from the file as it was) and the writer is not held up by a client that reads an export slowly. A file that cannot be read at all at that
+moment (missing, not of this layout, locked) is a `503` with `Retry-After`, never a hang or a `500`; `/health` does not read the file and always answers.
+Keep the file on a local disk (not NFS), and see [the database](../reference/database.md#concurrency-and-the-side-files) for the `-wal` and `-shm` files beside it.
+Serving from a read-only volume works (the file is then opened `immutable`).
 
 ## Mounting into your own app
 
@@ -45,7 +53,12 @@ command line). `create_app(path)` builds the standalone app of this command.
 
 omnitax has **no authentication and no rate limit**: anyone who can reach the socket or port can read
 every taxonomy and use as much CPU as they like. On a Unix socket or a trusted network that is
-fine. For a public server, listen on `127.0.0.1` (or a Unix socket) and put a reverse proxy in front
+fine. What is **not bounded** by the server, so that a proxy (or `--no-export`) has to: `links_under` of a root (every link of the taxonomy, streamed),
+`subtree` and `rank/{rank}` of the big ones (every node of the taxonomy), `rows/*`; a search with a short text and a large `within` (a letter in the
+whole of NCBI reads the best names of that letter, in order, until it has its `limit`), and a fuzzy search, which weighs up to 1000 vocabulary words for each of
+the first 8 words of its text (200 characters) and re-ranks 600 names: the most work one request can ask of the search (0.6 s measured on NCBI for a text of 175 characters and 18 words, on one core; a short query takes 0.1 s). Per request the server bounds a body
+(1 MiB), a batch (1000 entries), the hits of a search (100) and its text (200 characters); it bounds neither the number of requests nor how many run at once
+(the threads of the server, one connection each, up to eight kept ready). For a public server, listen on `127.0.0.1` (or a Unix socket) and put a reverse proxy in front
 that does what a proxy does well: TLS, authentication, rate limiting. The client retries the `429`
 and `503` a proxy sends (`--retries N` on the query commands, `omnitax.connect(retries=N)`), after `Retry-After`. If the proxy wants credentials, clients send them with `--header 'Authorization: Bearer ...'` or `omnitax.connect(headers={...})`.
 

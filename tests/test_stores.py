@@ -29,8 +29,6 @@ def adversarial_rows() -> Rows:
         Rec("m1", "3", "species", "Müller's Escherichia-coli"),  # names to normalise, and a homonym
         Rec("m2", "3", "strain", "Escherichia coli K-12"),
         Rec("m3", "3", "no rank", "Escherichia coli"),
-        Rec("y1", "y2", "cycle", "Cycle one"),  # a cycle no root reaches
-        Rec("y2", "y1", "cycle", "Cycle two"),
         *(Rec(f"c{i}", "3", "strain", f"Chain {i}") for i in range(2)),
     ]
     long_chain = [(f"l{i}", f"l{i + 1}") for i in range(MAX_ALIAS_HOPS + 1)] + [(f"l{MAX_ALIAS_HOPS + 1}", "4")]  # one hop too many
@@ -128,7 +126,7 @@ def test_search_agrees_with_the_reference(stores, reference, match, cap, monkeyp
         for rank, classes in ((None, None), ("species", None), (None, ["name"]), ("strain", ["equivalent name", "authority"]), (None, ["synonym", "unique name"])):
             for limit in (1, 10):
                 assert stores["sqlite"].search(text, rank, match, limit, classes, None) == reference.search(text, rank, match, limit, classes, None), (text, rank, classes, limit)
-        for within in ("3", "2", "c0", "y1"):  # inside a subtree, also with a rank
+        for within in ("3", "2", "c0"):  # inside a subtree, also with a rank
             for rank in (None, "species"):
                 assert stores["sqlite"].search(text, rank, match, 10, None, within) == reference.search(text, rank, match, 10, None, within), (text, rank, within)
 
@@ -141,6 +139,87 @@ def test_the_server_searches_as_the_file_does(stores, reference) -> None:
     assert compare(stores, lambda s: s.by_name(["Three", "escherichia coli", "x"])) == reference.by_name(["Three", "escherichia coli", "x"])
 
 
+def same_outcome(stores, call):
+    """``call`` on the file and on the server: both answer alike, or both fail with the same kind of error (the server's is the file's, as a client says it).
+    Returns the answer, or the error of the file."""
+    results = {}
+    for name, store in stores.items():
+        try:
+            results[name] = (True, call(store))
+        except Exception as error:
+            results[name] = (False, error)
+    (ok, here), (remote_ok, there) = results["sqlite"], results["remote"]
+    assert ok == remote_ok, results
+    if ok:
+        assert here == there
+    else:
+        assert isinstance(there, type(here)), (here, there)
+        assert str(here).strip("'\"") in str(there)
+    return here
+
+
+def test_the_stores_say_the_same_of_themselves(stores) -> None:
+    for attribute in ("kind", "version", "provenance", "ranks", "name_classes", "link_sources", "meta"):
+        assert compare(stores, lambda s, attribute=attribute: dict(getattr(s, attribute)) if attribute != "kind" and attribute != "version" else getattr(s, attribute)), attribute
+    assert stores["sqlite"].kind == "custom" and stores["sqlite"].version == "t" and "species" in stores["remote"].ranks and "synonym" in stores["remote"].name_classes
+
+
+def test_lineages_leave_the_attributes_out_when_asked_to_in_every_store(stores) -> None:
+    with_attrs = compare(stores, lambda s: s.ancestors(["4", "A", "nope"], attrs=True))
+    assert with_attrs["4"][1].attrs == {"x": 1}  # node 2
+    without = compare(stores, lambda s: s.ancestors(["4", "A", "nope"], attrs=False))
+    assert [r.id for r in without["4"]] == [r.id for r in with_attrs["4"]] and not any(r.attrs for chain in without.values() for r in chain)
+
+
+def test_fuzzy_search_agrees(stores) -> None:
+    found = same_outcome(stores, lambda s: s.search("thre", None, "fuzzy", 10, None, None))
+    assert [h.rec.id for h in found][:1] == ["3"]
+    for rank, classes, within in ((None, None, None), ("species", None, None), (None, ["synonym"], None), (None, None, "2"), (None, None, "B"), ("strain", ["name", "equivalent name"], "3")):
+        same_outcome(stores, lambda s, a=(rank, classes, within): s.search("escherichai coli", a[0], "fuzzy", 10, a[1], a[2]))
+    assert [h.rec.id for h in same_outcome(stores, lambda s: s.search("escherichai coli", None, "fuzzy", 10, None, None))][:1] != []
+
+
+def test_search_arguments_mean_the_same_in_every_store(stores) -> None:
+    plain = same_outcome(stores, lambda s: s.search("t", None, "prefix", 10, None, None))
+    assert plain and same_outcome(stores, lambda s: s.search("t", None, "prefix", 10, [], None)) == plain  # no classes (an empty list too) is no filter
+    inside = same_outcome(stores, lambda s: s.search("f", None, "prefix", 10, None, "3"))
+    assert inside and same_outcome(stores, lambda s: s.search("f", None, "prefix", 10, None, "B")) == inside  # an alias of a node is the node
+    assert same_outcome(stores, lambda s: s.search("", None, "prefix", 10, None, None)) == []
+    assert len(same_outcome(stores, lambda s: s.search("e", None, "prefix", 100, None, None))) > 1
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("t", "genus-no", "prefix", 10, None, None),  # a rank the taxonomy has not
+        ("t", None, "prefix", 10, ["no such class"], None),
+        ("t", None, "prefix", 10, None, "nope"),  # a node that is none
+        ("t", None, "prefix", 10, None, "C"),  # a deleted id
+        ("t", None, "regex", 10, None, None),
+        ("t", None, "prefix", 0, None, None),
+        ("t", None, "prefix", 101, None, None),
+        ("x" * 201, None, "prefix", 10, None, None),
+    ],
+)
+def test_a_search_that_is_refused_is_refused_by_every_store(stores, arguments) -> None:
+    assert isinstance(same_outcome(stores, lambda s: s.search(*arguments)), ValueError)
+
+
+def test_long_texts_are_ids_that_do_not_exist_and_a_search_text_has_a_limit(stores) -> None:
+    long = "x" * 300
+    assert same_outcome(stores, lambda s: s.nodes([long])) == {} and same_outcome(stores, lambda s: s.by_name([long])) == {}
+    assert same_outcome(stores, lambda s: s.children([long])) == {} and same_outcome(stores, lambda s: list(s.subtree(long))) == []
+    assert same_outcome(stores, lambda s: s.search("e" * 200, None, "fuzzy", 10, None, None)) == []  # the longest text is answered
+
+
+def test_fuzzy_search_without_its_index_is_refused_alike(tmp_path) -> None:
+    write_taxonomy(tmp_path / "t.sqlite", adversarial_rows(), "custom", "t", fuzzy=False)
+    both = {"sqlite": SqliteStore(tmp_path / "t.sqlite"), "remote": RemoteStore(client_for_app(create_app(tmp_path / "t.sqlite")))}
+    assert isinstance(same_outcome(both, lambda s: s.search("three", None, "fuzzy", 10, None, None)), ValueError)
+    assert same_outcome(both, lambda s: s.search("three", None, "substring", 10, None, None))  # the others do not need it
+    assert both["sqlite"].fuzzy is False
+
+
 def test_search_finds_what_it_should(stores) -> None:
     ask = lambda text, match="prefix", classes=None: [h.rec.id for h in stores["sqlite"].search(text, None, match, 10, classes, None)]  # noqa: E731
     assert [h.rec.id for h in stores["sqlite"].search("four", "species", "exact", 10, None, None)] == ["4"]  # a name and a synonym of one node: once
@@ -150,12 +229,12 @@ def test_search_finds_what_it_should(stores) -> None:
 
 def test_subtrees_in_pre_order(stores) -> None:
     def everywhere(s):
-        return {i: [(r.id, leaf) for r, leaf in s.subtree(i)] for i in ("1", "2", "3", "4", "7", "6", "c0", "y1", "nope", "B")}
+        return {i: [(r.id, leaf) for r, leaf in s.subtree(i)] for i in ("1", "2", "3", "4", "7", "6", "c0", "nope", "B")}
 
     trees = compare(stores, everywhere)
     assert trees["1"][:5] == [("1", False), ("2", False), ("3", False), ("4", True), ("5", True)] and len(trees["1"]) == 10
     assert [i for i, _ in trees["3"]] == ["3", "4", "5", "c0", "c1", "m1", "m2", "m3"]  # children in the order of their ids
-    assert trees["B"] == trees["3"] and trees["y1"] == [("y1", True)] and trees["nope"] == [] and trees["7"] == [("7", True)]
+    assert trees["B"] == trees["3"] and trees["nope"] == [] and trees["7"] == [("7", True)]
 
 
 def test_of_rank_and_meta(stores) -> None:

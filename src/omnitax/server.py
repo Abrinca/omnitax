@@ -24,22 +24,25 @@ import functools
 import json
 import logging
 import os
+import sqlite3
+import threading
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from itertools import batched
 from pathlib import Path
 from typing import Any
 
 import anyio.to_thread
 from starlette.applications import Starlette
+from starlette.concurrency import iterate_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from . import __version__
-from .sqlite import SqliteStore, list_taxonomies, pick
-from .store import API_VERSION, MATCHES, MAX_QUERY, to_wire
+from .sqlite import FileChanged, LayoutError, SqliteStore, TaxonomyGone, is_busy, list_taxonomies, pick
+from .store import API_VERSION, to_wire
 
 log = logging.getLogger("uvicorn.error")
 
@@ -47,8 +50,8 @@ log = logging.getLogger("uvicorn.error")
 MAX_BODY = 1 << 20
 #: Most ids, keys or names per request; the client splits bigger batches.
 MAX_BATCH = 1000
-#: Most hits of a search.
-MAX_SEARCH = 100
+#: Seconds a client is told to wait after a ``503``.
+RETRY_AFTER = 5
 
 
 class RequestError(Exception):
@@ -59,18 +62,36 @@ class RequestError(Exception):
         self.status = status
 
     def response(self) -> JSONResponse:
-        return JSONResponse({"error": str(self)}, status_code=self.status)
+        return JSONResponse({"error": str(self)}, status_code=self.status, headers={"Retry-After": str(RETRY_AFTER)} if self.status == 503 else None)
+
+
+def _refusal(error: Exception) -> RequestError | None:
+    """The response to an error of the stores, or ``None`` for one that is a bug (a ``500``): an argument a store refuses is a ``400``,
+    a file that cannot be read now a ``503`` (locked by something else, missing, replaced during the call, or not of this layout), a taxonomy that is gone a ``404``."""
+    if isinstance(error, RequestError):
+        return error
+    if isinstance(error, TaxonomyGone):
+        return RequestError(str(error), 404)  # (it was there when the request was routed)
+    if isinstance(error, FileChanged | FileNotFoundError | LayoutError) or is_busy(error):
+        return RequestError(f"the taxonomy file cannot be read now: {error}", 503)
+    if isinstance(error, sqlite3.Error):  # what SQLite says of the file (a disk error, a corrupt file): said as it is
+        return RequestError(f"the taxonomy file cannot be read now: {error}", 503)
+    if isinstance(error, ValueError):
+        return RequestError(str(error))
+    return None
 
 
 def answers_errors(handler: Callable[..., Any]) -> Callable[..., Any]:
-    """Turn a :class:`RequestError` raised by ``handler`` into its response."""
+    """Turn what ``handler`` raises into its response (see :func:`_refusal`; anything else is the server's ``500``)."""
 
     @functools.wraps(handler)
     async def wrapper(request: Request) -> Any:
         try:
             return await handler(request)
-        except RequestError as error:
-            return error.response()
+        except Exception as error:
+            if (refusal := _refusal(error)) is None:
+                raise
+            return refusal.response()
 
     return wrapper
 
@@ -95,8 +116,8 @@ async def _body(request: Request) -> dict[str, Any]:
 def _text(value: Any, what: str, empty: bool = False) -> str:
     if isinstance(value, int) and not isinstance(value, bool):
         value = str(value)
-    if not isinstance(value, str) or len(value) > MAX_QUERY or not (value or empty):
-        raise RequestError(f"{what} must be a short string")
+    if not isinstance(value, str) or not (value or empty):
+        raise RequestError(f"{what} must be a string")
     return value
 
 
@@ -113,25 +134,33 @@ def _strings(body: dict[str, Any], key: str) -> list[str]:
 
 
 class Catalog:
-    """The taxonomies of a file, opened on demand (and found again when the file changes)."""
+    """The taxonomies of a file, opened on demand.  A store follows its file by itself (a taxonomy replaced or added, a file renamed over it);
+    the catalog forgets the stores of taxonomies that are gone.  ``list`` and ``store`` read the file: call them off the event loop."""
 
     def __init__(self, path: str | os.PathLike[str], export: bool = True) -> None:
         self.path, self.export = Path(path), export
-        self._stores: dict[tuple[int, str], SqliteStore] = {}
+        self._stores: dict[str, SqliteStore] = {}
+        self._lock = threading.Lock()
         self.list()  # fails now when the file is missing or not an omnitax file
 
     def list(self) -> list[dict[str, Any]]:
         return list_taxonomies(self.path)
 
     def store(self, label: str) -> SqliteStore:
+        entries = self.list()
         try:
-            entry = pick(self.list(), label)
+            found = pick(entries, label)["label"]
         except KeyError as error:
             raise RequestError(error.args[0], 404) from None
-        key = (entry["id"], entry["built"])  # a replaced file may reuse row ids
-        if key not in self._stores:
-            self._stores[key] = SqliteStore(self.path, entry["label"])
-        return self._stores[key]
+        with self._lock:
+            for gone in [name for name in self._stores if name not in {e["label"] for e in entries}]:
+                self._stores.pop(gone).close()
+            if found not in self._stores:
+                try:
+                    self._stores[found] = SqliteStore(self.path, found)
+                except KeyError as error:  # gone between the listing and now
+                    raise RequestError(error.args[0], 404) from None
+            return self._stores[found]
 
 
 def _nodes(store: SqliteStore, body: dict[str, Any]) -> Any:
@@ -164,22 +193,14 @@ def _names(store: SqliteStore, body: dict[str, Any]) -> Any:
 
 
 def _search(store: SqliteStore, body: dict[str, Any]) -> Any:
-    text, rank, match, limit = body.get("text"), body.get("rank"), body.get("match", "prefix"), body.get("limit", 10)
-    if not isinstance(text, str) or not isinstance(rank, str | None):
-        raise RequestError("'text' and 'rank' must be strings")
-    if match not in MATCHES or not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
-        raise RequestError(f"'match' is one of {', '.join(MATCHES)} and 'limit' a positive integer")
-    classes = body.get("classes")
-    if classes is not None:
-        classes = _strings(body, "classes")
-    if (rank is not None and rank not in store.ranks) or any(c not in store.name_classes for c in classes or ()):
-        raise RequestError(f"unknown rank or name class (there are ranks {', '.join(store.ranks)} and name classes {', '.join(store.name_classes)})")
-    within = body.get("within")
-    if within is not None:
-        if not (found := store.nodes([_text(within, "'within'")])):
-            raise RequestError(f"no node {within!r} to search within")
-        within = next(iter(found.values())).id
-    hits = store.search(_text(text, "'text'", empty=True), rank, match, min(limit, MAX_SEARCH), classes, within)
+    """What a request may be (JSON types) is checked here; the rules of a search are the store's (it answers ``ValueError``: a ``400``)."""
+    text, rank, match, limit, within = body.get("text"), body.get("rank"), body.get("match", "prefix"), body.get("limit", 10), body.get("within")
+    if not isinstance(text, str) or not isinstance(rank, str | None) or not isinstance(match, str):
+        raise RequestError("'text', 'rank' and 'match' must be strings")
+    if not isinstance(limit, int) or isinstance(limit, bool):
+        raise RequestError("'limit' must be an integer")
+    classes = None if body.get("classes") in (None, []) else _strings(body, "classes")  # an empty list is no filter, as in a store
+    hits = store.search(text, rank, match, limit, classes, None if within is None else _text(within, "'within'"))
     return {"hits": [[*to_wire(hit.rec), hit.name, hit.name_class] for hit in hits]}
 
 
@@ -191,28 +212,42 @@ def _links(store: SqliteStore, body: dict[str, Any]) -> Any:
     return {"links": store.links(_text(body.get("kind"), "'kind'"), _strings(body, "bases"), _flag(body, "attrs"))}
 
 
-def _ndjson(items: Iterable[Any], wire: Callable[[Any], Any]) -> StreamingResponse:
-    """Newline-delimited JSON, one value per line."""
+def _lines(items: Iterable[Any], wire: Callable[[Any], Any]) -> Iterator[bytes]:
+    """Newline-delimited JSON, one value per line, a thousand lines to a chunk (the response hops to a thread for each one)."""
+    for batch in batched(items, 1000):
+        yield b"".join(json.dumps(wire(item), separators=(",", ":")).encode() + b"\n" for item in batch)
 
-    def lines() -> Iterator[bytes]:
-        for batch in batched(items, 1000):  # a chunk at a time: the response hops to a thread for each one
-            yield b"".join(json.dumps(wire(item), separators=(",", ":")).encode() + b"\n" for item in batch)
 
-    return StreamingResponse(lines(), media_type="application/x-ndjson")
+async def _stream(make: Callable[[], Iterable[Any]], wire: Callable[[Any], Any]) -> StreamingResponse:
+    """A streamed response of the items ``make`` gives.  The first chunk is made before the status is sent, so a file that cannot be read is a ``503``
+    and not a stream that stops; the rest is made as the client takes it, each chunk on whichever thread is free (the stream's connection is its own)."""
+
+    def start() -> tuple[Iterator[bytes], bytes | None]:
+        lines = _lines(make(), wire)
+        return lines, next(lines, None)
+
+    lines, first = await anyio.to_thread.run_sync(start)
+
+    async def body() -> AsyncIterator[bytes]:
+        try:
+            if first is not None:
+                yield first
+            async for chunk in iterate_in_threadpool(lines):
+                yield chunk
+        finally:
+            lines.close()  # (the connection goes back when the client leaves early, too)
+
+    return StreamingResponse(body(), media_type="application/x-ndjson")
 
 
 def taxonomy_routes(catalog: Catalog) -> list[Route]:
-    """The routes serving the taxonomies of ``catalog``."""
+    """The routes serving the taxonomies of ``catalog``.  Whatever reads the file runs in a thread, never on the event loop (``/health`` answers while the file is locked)."""
 
     def post(name: str, call: Callable[[SqliteStore, dict[str, Any]], Any]) -> Route:
         @answers_errors
         async def handler(request: Request) -> JSONResponse:
-            body = await _body(request)
-            store = catalog.store(request.path_params["taxonomy"])
-            try:
-                return JSONResponse(await anyio.to_thread.run_sync(call, store, body))
-            except ValueError as error:  # e.g. fuzzy search on a taxonomy saved without its index
-                raise RequestError(str(error)) from None
+            body, label = await _body(request), request.path_params["taxonomy"]
+            return JSONResponse(await anyio.to_thread.run_sync(lambda: call(catalog.store(label), body)))
 
         return Route(f"/{{taxonomy}}/{name}", handler, methods=["POST"])
 
@@ -223,39 +258,41 @@ def taxonomy_routes(catalog: Catalog) -> list[Route]:
 
     @answers_errors
     async def meta(request: Request) -> JSONResponse:
-        store = catalog.store(request.path_params["taxonomy"])
-        return JSONResponse(await anyio.to_thread.run_sync(lambda: store.meta))
+        label = request.path_params["taxonomy"]
+        return JSONResponse(await anyio.to_thread.run_sync(lambda: catalog.store(label).meta))
 
     @answers_errors
     async def rows(request: Request) -> StreamingResponse:
         """``rows/{nodes,names,aliases,links}`` of a taxonomy, streamed."""
-        store, part = _exported(request), request.path_params["part"]
+        part, label = request.path_params["part"], _exported(request)
         if part not in ("nodes", "names", "aliases", "links"):
             raise RequestError("the parts are nodes, names, aliases and links", 404)
-        return _ndjson(getattr(store.rows(), part), to_wire if part == "nodes" else list)
+        return await _stream(lambda: getattr(catalog.store(label).rows(), part), to_wire if part == "nodes" else list)
 
     @answers_errors
     async def subtree(request: Request) -> StreamingResponse:
         """``subtree?id=``: a node and everything below it, in pre-order, each with whether it is a leaf, streamed."""
-        id = _text(request.query_params.get("id"), "'id'")
-        return _ndjson(_exported(request).subtree(id), lambda item: [*to_wire(item[0]), item[1]])
+        id, label = _text(request.query_params.get("id"), "'id'"), _exported(request)
+        return await _stream(lambda: catalog.store(label).subtree(id), lambda item: [*to_wire(item[0]), item[1]])
 
     @answers_errors
     async def links_under(request: Request) -> StreamingResponse:
         """``links_under?id=``: ``[key, node id, source]`` of the links at and below a node, of every kind, streamed at any size (``translate`` needs
         them, so ``--no-export`` does not refuse it)."""
-        id = _text(request.query_params.get("id"), "'id'")
-        return _ndjson(catalog.store(request.path_params["taxonomy"]).links_under(id), list)
+        id, label = _text(request.query_params.get("id"), "'id'"), request.path_params["taxonomy"]
+        return await _stream(lambda: catalog.store(label).links_under(id), list)
 
     @answers_errors
     async def of_rank(request: Request) -> StreamingResponse:
         """``rank/{rank}``: the nodes of a rank, streamed."""
-        return _ndjson(_exported(request).of_rank(request.path_params["rank"]), to_wire)
+        rank, label = request.path_params["rank"], _exported(request)
+        return await _stream(lambda: catalog.store(label).of_rank(rank), to_wire)
 
-    def _exported(request: Request) -> SqliteStore:
+    def _exported(request: Request) -> str:
+        """The label of the taxonomy asked for, if this server exports whole taxonomies."""
         if not catalog.export:
             raise RequestError("this server does not export whole taxonomies", 403)
-        return catalog.store(request.path_params["taxonomy"])
+        return request.path_params["taxonomy"]
 
     return [
         Route("/taxonomies", listing, methods=["GET"]),

@@ -87,9 +87,16 @@ class TestEndpoints:
             ("nodes", {"ids": []}, 400),
             ("nodes", {"ids": [["x"]]}, 400),
             ("nodes", {"ids": [str(i) for i in range(1001)]}, 400),
-            ("nodes", {"ids": ["x" * 201]}, 400),
+            ("search", {"text": "x" * 201}, 400),
             ("search", {"text": 5}, 400),
             ("search", {"text": "a", "limit": 0}, 400),
+            ("search", {"text": "a", "limit": 101}, 400),
+            ("search", {"text": "a", "limit": "10"}, 400),
+            ("search", {"text": "a", "rank": "no such rank"}, 400),
+            ("search", {"text": "a", "classes": ["no such class"]}, 400),
+            ("search", {"text": "a", "within": "no such node"}, 400),
+            ("search", {"text": "a", "classes": "synonym"}, 400),
+            ("search", {"text": "a", "match": 5}, 400),
             ("search", {"text": "a", "match": "regex"}, 400),
             ("links", {"kind": "genome", "bases": "x"}, 400),
             ("links", {"bases": ["x"]}, 400),
@@ -105,8 +112,13 @@ class TestEndpoints:
         assert client.post("/ncbi/nodes", content=b"[1]").status_code == 400
         assert client.post("/ncbi/nodes", content=b" " * (1 << 21)).status_code == 413
 
-    def test_limit_is_capped(self, client) -> None:
-        assert len(client.post("/ncbi:current/search", json={"text": "e", "limit": 10_000}).json()["hits"]) <= 100
+    def test_a_hundred_hits_are_the_most_and_an_empty_list_of_classes_is_none(self, client) -> None:
+        assert 1 < len(client.post("/ncbi:current/search", json={"text": "e", "limit": 100}).json()["hits"]) <= 100
+        asked = {"text": "e", "classes": []}
+        assert client.post("/ncbi:current/search", json=asked).json() == client.post("/ncbi:current/search", json={"text": "e"}).json()
+
+    def test_a_long_id_is_an_id_that_is_not_there(self, client) -> None:
+        assert client.post("/ncbi:current/nodes", json={"ids": ["x" * 500]}).json() == {"nodes": {}}
 
     def test_unknown_path_and_wrong_method_are_json_errors(self, client) -> None:
         assert client.get("/nope").status_code == 404 and "error" in client.get("/nope").json()
@@ -211,8 +223,129 @@ class TestRemoteStore:
         from omnitax.client import ClientError
 
         store = RemoteStore(client_for_app(create_app(ncbi_file)), "ncbi:current")
-        with pytest.raises(ClientError, match="404"):
+        with pytest.raises(ClientError, match="404") as gone:
             store.client.post("ncbi:current/nope", {})
+        assert isinstance(gone.value, KeyError) and str(gone.value).startswith("server error (404)")  # as a store at hand says it, and without a KeyError's quotes
+        with pytest.raises(ClientError, match="400") as bad:
+            store.client.post(f"{store._path}/nodes", {})
+        assert isinstance(bad.value, ValueError) and bad.value.status_code == 400
+        with pytest.raises(ValueError, match="limit is a number from 1 to 100"):
+            store.search("e", None, "prefix", 101, None, None)
         with pytest.raises(KeyError, match="no taxonomy 'silva'"):
             RemoteStore(store.client, "silva")
         assert store.kind == "ncbi" and store.version == "current"
+
+
+class TestTheFile:
+    """What the server does when its file is locked, gone, replaced or not what it was."""
+
+    @pytest.fixture
+    def served(self, tmp_path):
+        path = tmp_path / "t.sqlite"
+        omnitax.load("custom", "t", files=["tests/data/custom.tsv"]).save(path)
+        return path
+
+    def test_the_file_is_a_wal_file_so_a_stream_that_is_half_read_does_not_stop_a_write(self, served) -> None:
+        with TestClient(create_app(served)) as client, client.stream("GET", "/custom:t/rows/nodes") as stream:
+            next(stream.iter_lines())  # one line read, the response is open
+            omnitax.load("custom", "u", files=["tests/data/custom.tsv"]).save(served)  # writes at once (a rollback journal would wait for the reader)
+            assert {e["label"] for e in client.get("/taxonomies").json()["taxonomies"]} == {"custom:t", "custom:u"}
+
+    def test_health_answers_and_nodes_say_503_while_the_file_is_locked(self, served, monkeypatch) -> None:
+        import sqlite3
+        import threading
+
+        import omnitax.sqlite as sqlite_module
+
+        entered, real_open = threading.Event(), sqlite_module._open
+
+        def open_and_say(path):
+            entered.set()  # a request has reached the file (and waits for the lock in a moment)
+            return real_open(path)
+
+        monkeypatch.setattr(sqlite_module, "BUSY_SECONDS", 1.5)
+        with TestClient(create_app(served)) as client:
+            lock = sqlite3.connect(served, isolation_level=None)
+            lock.execute("PRAGMA journal_mode = DELETE")  # (a file of another mode: the lock of an EXCLUSIVE transaction stops readers)
+            lock.execute("BEGIN EXCLUSIVE")
+            try:
+                monkeypatch.setattr(sqlite_module, "_open", open_and_say)
+                answers: list = []
+                thread = threading.Thread(target=lambda: answers.append(client.post("/custom:t/nodes", json={"ids": ["A"]})))
+                thread.start()
+                assert entered.wait(30)
+                for _ in range(20):  # the event loop is free while the request waits (a blocked one would answer after the wait, as a 503 would)
+                    assert client.get("/health").json()["status"] == "ok" and thread.is_alive()
+                thread.join()
+                assert answers[0].status_code == 503 and "locked" in answers[0].json()["error"] and answers[0].headers["retry-after"] == "5"
+                monkeypatch.setattr(sqlite_module, "BUSY_SECONDS", 0.2)
+                assert client.get("/custom:t/rows/nodes").status_code == 503  # a stream says so before its status is sent
+            finally:
+                lock.execute("ROLLBACK")
+                lock.close()
+            assert client.post("/custom:t/nodes", json={"ids": ["A"]}).status_code == 200  # and then it is fine
+
+    def test_a_file_that_is_gone_or_foreign_is_a_503_and_a_file_that_comes_back_is_served(self, served) -> None:
+        with TestClient(create_app(served)) as client:
+            aside = served.with_name("aside")
+            served.rename(aside)
+            for request in (lambda: client.post("/custom:t/nodes", json={"ids": ["A"]}), lambda: client.get("/taxonomies"), lambda: client.get("/custom:t/rows/nodes"), lambda: client.get("/custom:t/meta")):
+                response = request()
+                assert response.status_code == 503 and "not found" in response.json()["error"]
+            assert client.get("/health").status_code == 200
+            served.write_bytes(b"not a database" * 100)
+            response = client.post("/custom:t/nodes", json={"ids": ["A"]})
+            assert response.status_code == 503 and "not an omnitax file" in response.json()["error"]
+            aside.rename(served)
+            assert client.post("/custom:t/nodes", json={"ids": ["A"]}).status_code == 200
+
+    def test_a_file_renamed_over_is_followed_and_a_taxonomy_that_is_gone_is_a_404(self, served, tmp_path) -> None:
+        with TestClient(create_app(served)) as client:
+            assert "A" in client.post("/custom:t/nodes", json={"ids": ["A"]}).json()["nodes"]
+            other = tmp_path / "other.sqlite"
+            omnitax.load("custom", "t", files=["tests/data/custom.tsv"]).apply(nodes=[{"id": "fresh", "parent": "A"}]).save(other)  # the same label, other content
+            other.replace(served)
+            assert "fresh" in client.post("/custom:t/nodes", json={"ids": ["fresh"]}).json()["nodes"]
+            assert client.get("/custom:t/subtree?id=A").text.count('["fresh"') == 1
+            omnitax.load("custom", "v", files=["tests/data/custom.tsv"]).save(other)
+            other.replace(served)  # a file that has no custom:t
+            assert client.post("/custom:t/nodes", json={"ids": ["A"]}).status_code == 404
+            assert client.post("/custom:v/nodes", json={"ids": ["A"]}).status_code == 200
+
+    def test_the_catalog_forgets_the_stores_of_taxonomies_that_are_gone(self, served, tmp_path) -> None:
+        catalog = Catalog(served)
+        catalog.store("custom:t")
+        assert list(catalog._stores) == ["custom:t"]
+        other = tmp_path / "other.sqlite"
+        omnitax.load("custom", "v", files=["tests/data/custom.tsv"]).save(other)
+        other.replace(served)
+        catalog.store("custom:v")
+        assert list(catalog._stores) == ["custom:v"]
+
+
+def test_what_the_stores_raise_is_a_status() -> None:
+    import sqlite3
+
+    from omnitax.server import _refusal
+    from omnitax.sqlite import FileChanged, LayoutError, TaxonomyGone
+
+    assert _refusal(TaxonomyGone("no taxonomy")).status == 404 and _refusal(ValueError("bad")).status == 400
+    assert all(_refusal(error).status == 503 for error in (FileChanged("x"), FileNotFoundError("x"), LayoutError("x", None)))
+    busy = sqlite3.OperationalError("database is locked")
+    busy.sqlite_errorcode = 5  # type: ignore[attr-defined]
+    unreadable = _refusal(sqlite3.OperationalError("/x/t.sqlite: unable to open database file"))
+    assert unreadable.status == 503 and "unable to open database file" in str(unreadable)  # what SQLite said, as it said it
+    assert _refusal(busy).status == 503 and _refusal(KeyError("bug")) is None
+
+
+def test_a_taxonomy_that_goes_between_the_listing_and_the_store_is_a_404(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "t.sqlite"
+    omnitax.load("custom", "t", files=["tests/data/custom.tsv"]).save(path)
+
+    def gone(*args, **kwargs):
+        raise KeyError("no taxonomy 'custom:t' in the file")  # as a store of a file that lost it in the meantime says
+
+    monkeypatch.setattr(server, "SqliteStore", gone)
+    with TestClient(create_app(path)) as client:
+        response = client.post("/custom:t/nodes", json={"ids": ["A"]})
+        assert response.status_code == 404 and "no taxonomy" in response.json()["error"]

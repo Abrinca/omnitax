@@ -1,7 +1,11 @@
 """``SqliteStore``: a taxonomy of a file written by :mod:`omnitax.dbwrite`.
 
-Thread safe: every thread has its own read-only connection (reopened when the file is
-replaced).  The fuzzy search is the word and trigram index of the first omnitax,
+Files are in WAL mode, so a reader never waits for the writer of a build and the writer never waits for a reader (that is what
+lets ``omnitax serve`` go on while a taxonomy is replaced).  A store opens its file read-only, in connections it keeps in a small pool (a call
+borrows one, a stream keeps one until it ends: any thread may use any of them).  What a store knows of its taxonomy (its row id, the ids of its name classes
+and link sources, the range of its names, its caches) is a *view* of the file; a call first checks that the file is still the one the view was
+made of (not renamed over, the taxonomy not replaced) and makes a new view if not, or says that the taxonomy is gone: a store never answers from
+another taxonomy.  The fuzzy search is the word and trigram index of the first omnitax,
 one per taxonomy: each query word is corrected against the vocabulary of all names,
 then the names with those words are ranked by similarity to the whole query.
 """
@@ -13,8 +17,11 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import threading
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+import weakref
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from functools import cached_property
 from itertools import batched
 from pathlib import Path
@@ -23,24 +30,30 @@ from typing import Any
 
 from .names import abbreviated, normalize, query_text
 from .schema import LAYOUT
-from .store import EMPTY, MAX_ALIAS_HOPS, MAX_DEPTH, Hit, Link, LinkSource, Rec, Rows
+from .store import EMPTY, MATCHES, MAX_ALIAS_HOPS, MAX_DEPTH, MAX_QUERY, Hit, Link, LinkSource, Rec, Rows
 
 CHUNK = 500  # ids per IN (...)
-CACHED_NODES = 100_000  # records a store keeps for the next lineage that passes through them (the file is read-only; a replaced one makes a new store)
+CACHED_NODES = 100_000  # records a view keeps for the next lineage that passes through them (a replaced file makes a new view)
 CAP_STARTS = 3000  # names that start with a text up to which they are all sorted (more: read in order of rank)
 SMALL = 20_000  # nodes of a rank, or names of some classes, up to which searches within them read all of them
 END = "\U0010ffff"  # sorts after every character
+MAX_SEARCH = 100  # most hits of a search
+BUSY_SECONDS = 20  # how long a connection waits for a lock before it gives up (``sqlite3.OperationalError``, "database is locked")
+IDLE_CONNECTIONS = 8  # connections a view keeps for the next call
 _SELECT = "SELECT n.id, n.parent, n.rank, o.name, n.attrs, m.name, m.class"
 _OWN = "LEFT JOIN name o ON o.id = n.name"  # the node's own name
 _HIT = f"{_SELECT} FROM name m JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node {_OWN}"
 
 FUZZY_CANDIDATES = 600  # names re-ranked per query
 FUZZY_WORDS = 1000  # vocabulary words weighed per query word
+FUZZY_QUERY_WORDS = 8  # words of a query that are corrected (the others must match as they are): a 200-character text must not cost 100 corrections
 FUZZY_WORD_CUTOFF = 0.7  # lowest similarity of a corrected word
 FUZZY_CUTOFF = 0.7  # lowest similarity of a hit
 FUZZY_SHORT = 6  # words up to this length also try every single-character edit
 SUBSTRING_WORDS = 2000  # vocabulary words a substring search may expand a word to
 _LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789"
+_ERROR, _BUSY, _LOCKED, _READONLY, _NOTADB = 1, 5, 6, 8, 26  # SQLite's primary result codes
+
 
 class LayoutError(ValueError):
     """A file that is not an omnitax file of this version: ``path``, the ``layout`` found (``None``: not an omnitax file at all)
@@ -52,61 +65,92 @@ class LayoutError(ValueError):
         self.path, self.layout, self.expected = Path(path), layout, expected
 
 
-_local = threading.local()
+class TaxonomyGone(KeyError):
+    """The file has no taxonomy of the store's label (any more)."""
+
+    __str__ = Exception.__str__  # (a KeyError shows its message in quotes)
 
 
-def connect(path: str | os.PathLike[str]) -> sqlite3.Connection:
-    """This thread's read-only connection to ``path``."""
-    path = Path(path)
+class FileChanged(RuntimeError):
+    """The file was replaced while a call was reading it (a retry reads the new one)."""
+
+
+def is_busy(error: BaseException) -> bool:
+    """Whether ``error`` is SQLite saying the file is locked by another connection."""
+    return isinstance(error, sqlite3.OperationalError) and (getattr(error, "sqlite_errorcode", 0) & 0xFF) in (_BUSY, _LOCKED)
+
+
+def _identity(path: Path) -> tuple[int, int]:
+    """Which file ``path`` is now (a file renamed over it has another).  Not its modification time: a write into the file (of any taxonomy) is no other file."""
     try:
-        identity = path.stat().st_ino
+        info = path.stat()
     except OSError as error:
         raise FileNotFoundError(f"taxonomy file {path} not found") from error
-    if not path.is_file():
+    if not stat.S_ISREG(info.st_mode):
         raise IsADirectoryError(f"{path} is not a file: a taxonomy file made by `omnitax build` is expected")
-    connections = _local.__dict__.setdefault("connections", {})
-    if (entry := connections.get(path)) and entry[0] == identity:
-        return entry[1]
-    if entry:
-        entry[1].close()
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=60, check_same_thread=False)
-    db.execute("PRAGMA query_only = ON")
-    try:
-        version = db.execute("PRAGMA user_version").fetchone()[0]
-        db.execute("SELECT 1 FROM taxonomy LIMIT 1")
-    except sqlite3.Error:
-        version = None
-    if version != LAYOUT:
-        db.close()
-        raise LayoutError(path, version)
-    connections[path] = (identity, db)
-    return db
+    return info.st_dev, info.st_ino
 
 
-def disconnect(path: str | os.PathLike[str]) -> None:
-    """Close this thread's connection to ``path``, if it has one."""
-    if entry := _local.__dict__.setdefault("connections", {}).pop(Path(path), None):
-        entry[1].close()
+def _open(path: Path) -> sqlite3.Connection:
+    """A read-only connection to ``path``.  A file in WAL mode on a medium that cannot be written (not even its ``-shm`` file) is
+    opened ``immutable``: it must then be complete, a ``-wal`` file next to it is not read."""
+    uri = path.resolve().as_uri() + "?mode=ro"
+    for options in ("", "&immutable=1"):
+        db = sqlite3.connect(uri + options, uri=True, timeout=BUSY_SECONDS, check_same_thread=False, isolation_level=None)
+        try:
+            db.execute("PRAGMA query_only = ON")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            db.execute("SELECT 1 FROM taxonomy LIMIT 1")
+        except sqlite3.Error as error:
+            code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+            if is_busy(error) or code == _READONLY:
+                db.close()
+                if code == _READONLY and not options:
+                    continue  # (WAL on a medium that cannot be written: once more, immutable)
+                raise
+            if code == _NOTADB or (code == _ERROR and "no such table" in str(error)):
+                version = None  # not an omnitax file
+            else:
+                failure = type(error)(f"{path}: {error}")  # what it is, with the file
+                failure.sqlite_errorcode = getattr(error, "sqlite_errorcode", 0)  # type: ignore[attr-defined]
+                raise failure from error
+        if version != LAYOUT:
+            db.close()
+            raise LayoutError(path, version)
+        return db
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 _COLUMNS = ("id", "kind", "version", "provenance", "built", "fuzzy", "nodes", "names", "aliases", "links", "ranks", "name_from", "name_to")
 
 
-def list_taxonomies(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
-    """The taxonomies of a file: id, label, kind, version, provenance (the omnitax that built it and the files its tree came
-    from), built, fuzzy, nodes, names, aliases, links, ranks (``{rank: nodes}``), name_classes (``{class: names}``)
-    and link_sources (``{label: {"kind", "links", "provenance"}}``, in the order they were built)."""
-    db = connect(path)
+def _entries(db: sqlite3.Connection, kind: str | None = None, version: str | None = None) -> list[dict[str, Any]]:
+    """The entries of :func:`list_taxonomies` of a connection (``kind`` and ``version``: just that taxonomy)."""
+    where, params = ("WHERE kind = ? AND version = ?", (kind, version)) if kind is not None else ("", ())
+    mine = f"taxonomy IN (SELECT id FROM taxonomy {where})"
     sources: dict[int, dict] = {}
-    for tid, label, kind, links, provenance in db.execute("SELECT taxonomy, label, kind, links, provenance FROM link_source ORDER BY id"):
-        sources.setdefault(tid, {})[label] = {"kind": kind, "links": links, "provenance": json.loads(provenance)}
+    for tid, label, source_kind, links, provenance in db.execute(f"SELECT taxonomy, label, kind, links, provenance FROM link_source WHERE {mine} ORDER BY id", params):
+        sources.setdefault(tid, {})[label] = {"kind": source_kind, "links": links, "provenance": json.loads(provenance)}
     classes: dict[int, dict] = {}
-    for tid, name, count in db.execute("SELECT taxonomy, name, count FROM name_class ORDER BY count DESC, id"):
+    for tid, name, count in db.execute(f"SELECT taxonomy, name, count FROM name_class WHERE {mine} ORDER BY count DESC, id", params):
         classes.setdefault(tid, {})[name] = count
     return [
         {**dict(zip(_COLUMNS, r, strict=True)), "label": f"{r[1]}:{r[2]}" if r[2] else r[1], "provenance": json.loads(r[3]), "fuzzy": bool(r[5]), "ranks": json.loads(r[10]), "link_sources": sources.get(r[0], {}), "name_classes": classes.get(r[0], {})}
-        for r in db.execute(f"SELECT {', '.join(_COLUMNS)} FROM taxonomy ORDER BY kind, id").fetchall()
+        for r in db.execute(f"SELECT {', '.join(_COLUMNS)} FROM taxonomy {where} ORDER BY kind, id", params).fetchall()
     ]
+
+
+def list_taxonomies(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
+    """The taxonomies of a file: id, label, kind, version, provenance (the omnitax that built it and the files its tree
+    came from), built, fuzzy, nodes, names, aliases, links, ranks (``{rank: nodes}``), name_classes (``{class: names}``)
+    and link_sources (``{label: {"kind", "links", "provenance"}}``, in the order they were built)."""
+    path = Path(path)
+    _identity(path)  # a missing file or a directory is said so
+    db = _open(path)
+    try:
+        return _entries(db)
+    finally:
+        db.close()
 
 
 def _version_key(version: str) -> tuple:
@@ -133,53 +177,92 @@ def _word_hits(tid: int) -> str:
     return _HIT.replace("name m", f"ft{tid} f CROSS JOIN name m ON m.id = f.rowid", 1).replace("JOIN node", "CROSS JOIN node")
 
 
-class SqliteStore:
-    def __init__(self, path: str | os.PathLike[str], taxonomy: str | None = None) -> None:
-        self.path = Path(path)
-        entry = pick(list_taxonomies(self.path), taxonomy, f"in {self.path}")
-        self.id, self.kind, self.version, self.provenance, self.fuzzy = (entry[k] for k in ("id", "kind", "version", "provenance", "fuzzy"))
-        self.link_sources = {label: LinkSource(g["kind"], g["links"], g["provenance"]) for label, g in entry["link_sources"].items()}
-        self.ranks: dict[str, int] = entry["ranks"]
-        self.name_classes: dict[str, int] = entry["name_classes"]
-        db = self._db
-        self._source_label = {i: label for i, label in db.execute("SELECT id, label FROM link_source WHERE taxonomy = ?", (self.id,))}
-        self._source_ids = {label: i for i, label in self._source_label.items()}
-        self._class_id = {name: i for i, name in db.execute("SELECT id, name FROM name_class WHERE taxonomy = ?", (self.id,))}
-        self._class_name = {i: name for name, i in self._class_id.items()}
-        self._recs: dict[str, Rec] = {}
-        self._name_ids = (entry["name_from"], entry["name_to"])  # the names of this taxonomy are these ids, in order of rank
+_views: weakref.WeakSet[_View] = weakref.WeakSet()
 
-    @property
-    def _db(self) -> sqlite3.Connection:
-        return connect(self.path)
+
+def _close_all(connections: list[sqlite3.Connection]) -> None:
+    while connections:
+        connections.pop().close()
+
+
+def disconnect(path: str | os.PathLike[str]) -> None:
+    """Close the idle connections that stores keep to ``path`` (calls and streams that are running keep theirs until they end)."""
+    for view in list(_views):
+        if view.path == Path(path):
+            view.close()
+
+
+class _View:
+    """One taxonomy of one file as it was when the view was made: the ids that the file gave it, and the connections and caches that go with
+    them.  Everything that reads is a method of it; :class:`SqliteStore` makes a new one when the file or the taxonomy in it changes (and
+    :meth:`retire` s the old: its calls and streams that are running finish on the file they started on)."""
+
+    def __init__(self, path: Path, kind: str, version: str) -> None:
+        self.path, self.kind, self.version, self.identity, self.retired = path, kind, version, _identity(path), False
+        self._idle: list[sqlite3.Connection] = []
+        self._lock = threading.Lock()
+        _views.add(self)
+        weakref.finalize(self, _close_all, self._idle)  # a store that is dropped without close() closes its connections too, so that none is found unclosed
+        with self.conn(check=False) as db:
+            found = _entries(db, kind, version)
+            if not found:
+                raise TaxonomyGone(f"no taxonomy {f'{kind}:{version}' if version else kind!r} in {path}")
+            entry = found[0]
+            self.id: int = entry["id"]
+            self.provenance, self.fuzzy, self.ranks, self.name_classes = (entry[k] for k in ("provenance", "fuzzy", "ranks", "name_classes"))
+            self.link_sources = {label: LinkSource(g["kind"], g["links"], g["provenance"]) for label, g in entry["link_sources"].items()}
+            self._source_label = {i: label for i, label in db.execute("SELECT id, label FROM link_source WHERE taxonomy = ?", (self.id,))}
+            self._source_ids = {label: i for i, label in self._source_label.items()}
+            self._class_id = {name: i for i, name in db.execute("SELECT id, name FROM name_class WHERE taxonomy = ?", (self.id,))}
+            self._class_name = {i: name for name, i in self._class_id.items()}
+        self._name_ids = (entry["name_from"], entry["name_to"])  # the names of this taxonomy are these ids, in order of rank
+        self._recs: dict[str, Rec] = {}
+
+    @contextmanager
+    def conn(self, check: bool = True) -> Iterator[sqlite3.Connection]:
+        """A connection to the file of this view for as long as the ``with`` lasts, in one read transaction (a snapshot of the file: a write that
+        commits meanwhile is not seen).  ``FileChanged`` if the file is another by now, or the taxonomy is not the one the view was made of
+        (its row id is checked in the snapshot, so what is read is what the view says it is)."""
+        with self._lock:
+            db = self._idle.pop() if self._idle else None
+        if db is None:
+            db = _open(self.path)
+            if _identity(self.path) != self.identity:
+                db.close()
+                raise FileChanged(f"{self.path} was replaced while it was read")
+        try:
+            db.execute("BEGIN")
+            if check:
+                row = db.execute("SELECT id FROM taxonomy WHERE kind = ? AND version = ?", (self.kind, self.version)).fetchone()
+                if row is None or row[0] != self.id:
+                    raise FileChanged(f"{self.path}: the taxonomy was replaced while it was read")
+            yield db
+        finally:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+            with self._lock:
+                keep = not self.retired and len(self._idle) < IDLE_CONNECTIONS
+                if keep:
+                    self._idle.append(db)
+            if not keep:
+                db.close()
 
     def close(self) -> None:
-        """Close the calling thread's connection (other threads keep theirs)."""
-        disconnect(self.path)
+        with self._lock:
+            _close_all(self._idle)
 
-    def copy_to(self, path: str | os.PathLike[str], fuzzy: bool = False) -> None:
-        """The file of a taxonomy that is alone in it, copied to a new ``path`` page by page (``VACUUM INTO``), aside and then renamed.  ``fuzzy``
-        adds the trigram index to the copy when the taxonomy has none: it is made of the word index's vocabulary, which every file has."""
-        from .dbwrite import trigram_index
-        target = Path(path)
-        part = target.with_name(target.name + ".part")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        part.unlink(missing_ok=True)
-        db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)
-        try:
-            db.execute("VACUUM INTO ?", (str(part),))
-        finally:
-            db.close()
-        if fuzzy and not self.fuzzy:
-            db = sqlite3.connect(part, isolation_level=None)
+    def retire(self) -> None:
+        self.retired = True
+        self.close()
+
+    def stream(self, sql: str, params: Sequence[Any] = ()) -> Iterator[tuple]:
+        """The rows of ``sql``, on a connection that the stream keeps until it ends or is closed (whichever thread asks for the next row)."""
+        with self.conn() as db:
+            cursor = db.execute(sql, params)
             try:
-                db.execute("BEGIN")
-                trigram_index(db, self.id)
-                db.execute("UPDATE taxonomy SET fuzzy = 1 WHERE id = ?", (self.id,))
-                db.execute("COMMIT")
+                yield from cursor
             finally:
-                db.close()
-        os.replace(part, target)
+                cursor.close()
 
     @cached_property
     def _attrs(self) -> dict[int, Any]:
@@ -188,7 +271,8 @@ class SqliteStore:
 
         class Sets(dict):
             def __missing__(sets, key: int) -> Any:
-                row = self._db.execute("SELECT json FROM attrs WHERE taxonomy = ? AND id = ?", (self.id, key)).fetchone()
+                with self.conn() as db:
+                    row = db.execute("SELECT json FROM attrs WHERE taxonomy = ? AND id = ?", (self.id, key)).fetchone()
                 sets[key] = value = MappingProxyType(json.loads(row[0]))
                 return value
 
@@ -196,134 +280,159 @@ class SqliteStore:
 
     @cached_property
     def meta(self) -> Mapping[str, object]:
-        return json.loads(self._db.execute("SELECT meta FROM taxonomy WHERE id = ?", (self.id,)).fetchone()[0])
+        with self.conn() as db:
+            return json.loads(db.execute("SELECT meta FROM taxonomy WHERE id = ?", (self.id,)).fetchone()[0])
 
     def _rec(self, row: Sequence[Any]) -> Rec:
         return Rec(row[0], row[1], row[2], row[3] or "", self._attrs[row[4]] if row[4] else EMPTY)
 
-    def _in(self, sql: str, keys: Iterable[Any]) -> Iterator[tuple]:
+    def _in(self, db: sqlite3.Connection, sql: str, keys: Iterable[Any]) -> Iterator[tuple]:
         """The rows of ``sql`` (``... WHERE taxonomy = ? AND col IN ({marks})``) for ``keys``, a chunk at a time."""
         for chunk in batched(keys, CHUNK):
-            yield from self._db.execute(sql.format(marks=",".join("?" * len(chunk))), [self.id, *chunk])
+            yield from db.execute(sql.format(marks=",".join("?" * len(chunk))), [self.id, *chunk])
 
     _NODE = "SELECT n.id, n.parent, n.rank, o.name, n.attrs FROM node n LEFT JOIN name o ON o.id = n.name"
 
-    def _fetch(self, ids: Iterable[str]) -> dict[str, Rec]:
+    def _fetch(self, db: sqlite3.Connection, ids: Iterable[str]) -> dict[str, Rec]:
         """The records of ``ids`` (current ids): those fetched before come from the cache, which keeps the upper levels that every lineage passes through."""
         wanted = set(ids)
-        found = {i: self._recs[i] for i in wanted if i in self._recs}
+        cache = self._recs  # (another thread may replace it by an empty one: this one stays valid)
+        found = {i: rec for i in wanted if (rec := cache.get(i)) is not None}
         if wanted - found.keys():
-            fetched = {row[0]: self._rec(row) for row in self._in(f"{self._NODE} WHERE n.taxonomy = ? AND n.id IN ({{marks}})", wanted - found.keys())}
-            if len(self._recs) > CACHED_NODES:
-                self._recs.clear()
-            self._recs.update(fetched)
+            fetched = {row[0]: self._rec(row) for row in self._in(db, f"{self._NODE} WHERE n.taxonomy = ? AND n.id IN ({{marks}})", wanted - found.keys())}
+            if len(cache) > CACHED_NODES:
+                self._recs = cache = {}
+            cache.update(fetched)
             found |= fetched
         return found
 
-    def nodes(self, ids: Sequence[str]) -> dict[str, Rec]:
+    def nodes(self, db: sqlite3.Connection, ids: Sequence[str]) -> dict[str, Rec]:
         found: dict[str, Rec] = {}
         pending = {i: i for i in ids}  # asked -> id to look for (aliases are followed)
         for _ in range(MAX_ALIAS_HOPS + 1):
-            recs = self._fetch(set(pending.values()))
+            recs = self._fetch(db, set(pending.values()))
             found.update((asked, recs[current]) for asked, current in pending.items() if current in recs)
             pending = {asked: current for asked, current in pending.items() if current not in recs}
-            moved = dict(self._in("SELECT old, new FROM alias WHERE taxonomy = ? AND new IS NOT NULL AND old IN ({marks})", set(pending.values())))
+            moved = dict(self._in(db, "SELECT old, new FROM alias WHERE taxonomy = ? AND new IS NOT NULL AND old IN ({marks})", set(pending.values())))
             pending = {asked: moved[current] for asked, current in pending.items() if current in moved}
             if not pending:
                 break
         return found
 
-    def ancestors(self, ids: Sequence[str], attrs: bool = True) -> dict[str, list[Rec]]:
-        start = self.nodes(ids)
+    def ancestors(self, db: sqlite3.Connection, ids: Sequence[str], attrs: bool = True) -> dict[str, list[Rec]]:
+        start = self.nodes(db, ids)
         known = {rec.id: rec for rec in start.values()}
         frontier = {r.parent for r in known.values() if r.parent} - known.keys()
         while frontier:  # one query per level of the tree, for all ids at once
-            recs = self._fetch(frontier)
+            recs = self._fetch(db, frontier)
             known.update(recs)
             frontier = {r.parent for r in recs.values() if r.parent} - known.keys()
+        if not attrs:  # as a remote store answers: the caller said it will not read them
+            known = {i: rec._replace(attrs=EMPTY) for i, rec in known.items()}
         out = {}
         for asked, rec in start.items():
-            chain = [rec]
-            while chain[-1].parent in known:
+            chain = [known[rec.id]]
+            while chain[-1].parent in known:  # (a tree has no cycles: this ends; the limit guards against a file that is not one)
                 chain.append(known[chain[-1].parent])
                 if len(chain) > MAX_DEPTH:
                     raise ValueError(f"{asked}: the lineage never ends (a cycle?)")
             out[asked] = chain[::-1]
         return out
 
-    def children(self, ids: Sequence[str]) -> dict[str, list[Rec]]:
-        start = self.nodes(ids)
+    def children(self, db: sqlite3.Connection, ids: Sequence[str]) -> dict[str, list[Rec]]:
+        start = self.nodes(db, ids)
         kids: dict[str, list[Rec]] = {}
         sql = "SELECT n.parent, n.id, n.parent, n.rank, o.name, n.attrs FROM node n INDEXED BY node_by_parent LEFT JOIN name o ON o.id = n.name WHERE n.taxonomy = ? AND n.parent IN ({marks})"
-        for row in self._in(sql, sorted({rec.id for rec in start.values()})):
+        for row in self._in(db, sql, sorted({rec.id for rec in start.values()})):
             kids.setdefault(row[0], []).append(self._rec(row[1:]))
         return {asked: kids[rec.id] for asked, rec in start.items() if rec.id in kids}
 
-    def names(self, ids: Sequence[str]) -> dict[str, list[tuple[str, str]]]:
-        start = self.nodes(ids)
+    def names(self, db: sqlite3.Connection, ids: Sequence[str]) -> dict[str, list[tuple[str, str]]]:
+        start = self.nodes(db, ids)
         names: dict[str, list[tuple[str, str]]] = {}
-        for node, name, cls in self._in("SELECT node, name, class FROM name WHERE taxonomy = ? AND node IN ({marks}) ORDER BY id", sorted({rec.id for rec in start.values()})):
+        for node, name, cls in self._in(db, "SELECT node, name, class FROM name WHERE taxonomy = ? AND node IN ({marks}) ORDER BY id", sorted({rec.id for rec in start.values()})):
             names.setdefault(node, []).append((name, self._class_name[cls]))
         return {asked: names.get(rec.id, []) for asked, rec in start.items()}
 
     _LINK_ATTRS = "(SELECT json FROM attrs a WHERE a.taxonomy = link.taxonomy AND a.id = link.attrs)"
 
-    def links(self, kind: str, bases: Sequence[str], attrs: bool = True) -> dict[str, list[Link]]:
+    def links(self, db: sqlite3.Connection, kind: str, bases: Sequence[str], attrs: bool = True) -> dict[str, list[Link]]:
         ids = [self._source_ids[label] for label, s in self.link_sources.items() if s.kind == kind]
         found: dict[str, list[Link]] = {}
         sql = f"SELECT base, key, source, node, name, {self._LINK_ATTRS if attrs else 'NULL'} FROM link INDEXED BY link_by_base WHERE taxonomy = ? AND base IN ({{marks}}) AND source IN ({','.join(map(str, ids))}) ORDER BY key, source"
-        for base, key, source, node, name, document in self._in(sql, bases) if ids else ():
+        for base, key, source, node, name, document in self._in(db, sql, bases) if ids else ():
             found.setdefault(base, []).append(Link(key, node, name, self._source_label[source], kind, json.loads(document) if document else None))
         return found
 
-    def by_name(self, texts: Sequence[str]) -> dict[str, list[Hit]]:
+    def by_name(self, db: sqlite3.Connection, texts: Sequence[str]) -> dict[str, list[Hit]]:
         by_lc: dict[str, list[str]] = {}
         for text in texts:
             if lc := normalize(text):
                 by_lc.setdefault(lc, []).append(text)
         sql = _HIT.replace("m.class", "m.class, m.lc", 1).replace("name m", "name m INDEXED BY name_by_lc", 1) + " WHERE m.taxonomy = ? AND m.lc IN ({marks}) ORDER BY m.id"
         found: dict[str, dict[str, Hit]] = {}
-        for row in self._in(sql, by_lc):
+        for row in self._in(db, sql, by_lc):
             found.setdefault(row[7], {}).setdefault(row[0], Hit(self._rec(row), row[5], self._class_name[row[6]]))
         return {text: list(found[lc].values()) for lc, asked in by_lc.items() if lc in found for text in asked}
 
+    # -- streams: each keeps a connection of its own until it ends ------------
+
     def of_rank(self, rank: str) -> Iterator[Rec]:
-        for row in self._db.execute(f"{self._NODE} WHERE n.taxonomy = ? AND n.rank = ?", (self.id, rank)):
+        for row in self.stream(f"{self._NODE} WHERE n.taxonomy = ? AND n.rank = ?", (self.id, rank)):
             yield self._rec(row)
 
-    def _span(self, id: str) -> tuple[int, int] | None:
+    def _span(self, db: sqlite3.Connection, id: str) -> tuple[int, int] | None:
         """``(lft, rgt)`` of a node (a current id): its subtree is the nodes with ``lft`` between them."""
-        row = self._db.execute("SELECT lft, rgt FROM node WHERE taxonomy = ? AND id = ?", (self.id, id)).fetchone()
-        return row if row and row[0] is not None else None
+        return db.execute("SELECT lft, rgt FROM node WHERE taxonomy = ? AND id = ?", (self.id, id)).fetchone()
 
     def subtree(self, id: str) -> Iterator[tuple[Rec, bool]]:
-        if not (start := self.nodes([id])):
-            return
-        if span := self._span(start[id].id):
-            sql = "SELECT n.id, n.parent, n.rank, o.name, n.attrs, n.rgt = n.lft FROM node n INDEXED BY node_by_lft LEFT JOIN name o ON o.id = n.name WHERE n.taxonomy = ? AND n.lft BETWEEN ? AND ? ORDER BY n.lft"
-            for row in self._db.execute(sql, (self.id, *span)):
-                yield self._rec(row), bool(row[5])
-        else:  # a node in a cycle has no subtree
-            yield start[id], True
+        with self.conn() as db:
+            if not (start := self.nodes(db, [id])) or not (span := self._span(db, start[id].id)):
+                return
+        sql = "SELECT n.id, n.parent, n.rank, o.name, n.attrs, n.rgt = n.lft FROM node n INDEXED BY node_by_lft LEFT JOIN name o ON o.id = n.name WHERE n.taxonomy = ? AND n.lft BETWEEN ? AND ? ORDER BY n.lft"
+        for row in self.stream(sql, (self.id, *span)):
+            yield self._rec(row), bool(row[5])
 
     def links_under(self, id: str) -> Iterator[tuple[str, str, str]]:
-        if not (start := self.nodes([id])) or not (span := self._span(start[id].id)):
-            return
+        with self.conn() as db:
+            if not (start := self.nodes(db, [id])) or not (span := self._span(db, start[id].id)):
+                return
         sql = (
             "SELECT g.key, g.node, g.source FROM node n INDEXED BY node_by_lft CROSS JOIN link g INDEXED BY link_by_node ON g.taxonomy = n.taxonomy AND g.node = n.id "
             "WHERE n.taxonomy = ? AND n.lft BETWEEN ? AND ?"
         )
-        for accession, node, source in self._db.execute(sql, (self.id, *span)):
+        for accession, node, source in self.stream(sql, (self.id, *span)):
             yield accession, node, self._source_label[source]
+
+    def rows(self) -> Rows:
+        def query(sql: str) -> Iterator[Any]:
+            return self.stream(sql, (self.id,))
+
+        return Rows(
+            (self._rec(r) for r in query("SELECT n.id, n.parent, n.rank, o.name, n.attrs FROM node n LEFT JOIN name o ON o.id = n.name WHERE n.taxonomy = ?")),
+            ((node, name, self._class_name[cls]) for node, name, cls in query(f"SELECT node, name, class FROM name WHERE taxonomy = ? AND class != {self._class_id.get('name', -1)} ORDER BY id")),
+            query("SELECT old, new FROM alias WHERE taxonomy = ?"),
+            (Link(k, n, o, self._source_label[s], self.link_sources[self._source_label[s]].kind, json.loads(d) if d else None) for k, n, o, s, d in query(f"SELECT key, node, name, source, {self._LINK_ATTRS} FROM link WHERE taxonomy = ? ORDER BY seq")),
+            self.meta,
+        )
 
     # -- search -------------------------------------------------------------
 
-    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | None) -> list[Hit]:
+    def _checked(self, db: sqlite3.Connection, rank: str | None, classes: Sequence[str] | None, within: str | None) -> tuple[int, int] | None:
+        """The ``(lft, rgt)`` of ``within`` (an alias is followed; ``None`` for no ``within``), after checking that the rank, the classes and ``within`` exist."""
+        for what, given, known in (("rank", [rank] if rank is not None else [], self.ranks), ("name class", classes or [], self.name_classes)):
+            if bad := [g for g in given if g not in known]:
+                raise ValueError(f"no {what} {', '.join(map(repr, bad))} (there are: {', '.join(known)})")
+        if within is None:
+            return None
+        if not (current := self.nodes(db, [within])):
+            raise ValueError(f"no node {within!r} to search within")
+        return self._span(db, current[within].id)
+
+    def search(self, db: sqlite3.Connection, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | None) -> list[Hit]:
+        span = self._checked(db, rank, classes, within)
         query = query_text(text)
         found: dict[str, Hit] = {}
-        span = self._span(within) if within else None
-        if within and not span:  # unknown, or in a cycle: only itself, which is not worth a subtree
-            return []
         by_rank = ("AND m.rank = ?", [rank]) if rank else ("", [])
         if span:
             by_rank = (f"{by_rank[0]} AND n.lft BETWEEN ? AND ?", [*by_rank[1], *span])  # (the rank and the subtree restrict the nodes, whatever the classes)
@@ -333,7 +442,7 @@ class SqliteStore:
 
         def take(sql: str | None, *params: Any) -> None:
             """The rows of ``sql`` (:data:`_HIT` columns, in the order of rank), a node by its best name."""
-            for row in self._db.execute(sql, params) if sql and len(found) < limit else ():
+            for row in db.execute(sql, params) if sql and len(found) < limit else ():
                 found.setdefault(row[0], Hit(self._rec(row), row[5], self._class_name[row[6]]))
                 if len(found) >= limit:
                     return
@@ -346,15 +455,15 @@ class SqliteStore:
         take(f"{_HIT.replace('name m', 'name m INDEXED BY name_by_lc', 1)} WHERE m.taxonomy = ? AND m.lc = ? {exact[0]} ORDER BY m.id", self.id, query, *exact[1])
         if match != "exact" and len(found) < limit:
             if not query.endswith(" "):  # the text as whole words first: "homo sapiens" before "homola"
-                take(*self._starts(query + " ", scope, rank))
-            take(*self._starts(query, scope, rank))
+                take(*self._starts(db, query + " ", scope, rank))
+            take(*self._starts(db, query, scope, rank))
             take(*self._through_words(query, "instr(m.lc, ?) > 0", [" " + query], scope))
             if initial := abbreviated(query):  # "e. coli": the second word starts "coli", the first with "e"
                 take(*self._through_words(initial[1], "substr(m.lc, 1, 1) = ? AND instr(m.lc, ?) = instr(m.lc, ' ')", [initial[0], " " + initial[1]], scope))
         if match == "substring" and len(found) < limit:
-            take(*self._substring(query, scope, limit))
+            take(*self._substring(db, query, scope, limit))
         if match == "fuzzy" and len(found) < limit:
-            for hit in self._fuzzy(query, scope, limit):
+            for hit in self._fuzzy(db, query, scope, limit):
                 found.setdefault(hit.rec.id, hit)
         return list(found.values())[:limit]
 
@@ -402,14 +511,14 @@ class SqliteStore:
                 terms.pop()
         return f"{_word_hits(t)} WHERE ft{t} MATCH ? AND m.taxonomy = ? AND {condition} {scope[0]} ORDER BY f.rowid", " AND ".join(terms), t, *params, *scope[1]
 
-    def _starts(self, query: str, scope: tuple[str, list], rank: str | None) -> tuple:
+    def _starts(self, db: sqlite3.Connection, query: str, scope: tuple[str, list], rank: str | None) -> tuple:
         """The names that start with ``query`` in the order of rank.  A few (fewer than ``CAP_STARTS``) are sorted.
         For more, nothing is sorted, the names are read in order of rank and checked until the ``limit``
         is reached: through the word index when a word has three letters or more (``escherichia c`` reads
         the names with the word ``escherichia``), else through all names (``e``: the better names of a letter
         are common among the best names), or those of the ``rank`` asked for (``name_by_rank``)."""
         span = "m.lc >= ? AND m.lc <= ?"
-        (count,) = self._db.execute(f"SELECT count(*) FROM (SELECT 1 FROM name m INDEXED BY name_by_lc WHERE m.taxonomy = ? AND {span} LIMIT {CAP_STARTS})", (self.id, query, query + END)).fetchone()
+        (count,) = db.execute(f"SELECT count(*) FROM (SELECT 1 FROM name m INDEXED BY name_by_lc WHERE m.taxonomy = ? AND {span} LIMIT {CAP_STARTS})", (self.id, query, query + END)).fetchone()
         if count < CAP_STARTS:
             return f"{_HIT.replace('name m', 'name m INDEXED BY name_by_lc', 1)} WHERE m.taxonomy = ? AND {span} {scope[0]} ORDER BY m.id", self.id, query, query + END, *scope[1]
         if max(map(len, re.findall(r"[^\W_]+", query)), default=0) >= 3:
@@ -417,7 +526,7 @@ class SqliteStore:
         order, bounds = ("INDEXED BY name_by_rank", ()) if rank else ("NOT INDEXED", self._name_ids)
         return f"{_HIT.replace('name m', f'name m {order}', 1).replace('JOIN node', 'CROSS JOIN node')} WHERE m.taxonomy = ? AND {span} {scope[0]} {'' if rank else 'AND m.id BETWEEN ? AND ?'} ORDER BY m.id", self.id, query, query + END, *scope[1], *bounds
 
-    def _substring(self, query: str, scope: tuple[str, list], limit: int) -> tuple:
+    def _substring(self, db: sqlite3.Connection, query: str, scope: tuple[str, list], limit: int) -> tuple:
         """Names that contain ``query``, through the trigram index of the vocabulary (the words that contain
         its longest word) and the word index (the names with those words), checked on the whole text.
         Without a word of three letters or more, or without the index, there is nothing to narrow
@@ -426,16 +535,16 @@ class SqliteStore:
         words = [w for w in re.findall(r"[^\W_]+", query) if len(w) >= 3]
         if not words or not self.fuzzy:
             return (None,)
-        found = [w for (w,) in self._db.execute(f"SELECT w FROM fw{t} WHERE id IN (SELECT rowid FROM fg{t} WHERE fg{t} MATCH ? LIMIT {SUBSTRING_WORDS})", (_phrases([max(words, key=len)]),))]
+        found = [w for (w,) in db.execute(f"SELECT w FROM fw{t} WHERE id IN (SELECT rowid FROM fg{t} WHERE fg{t} MATCH ? LIMIT {SUBSTRING_WORDS})", (_phrases([max(words, key=len)]),))]
         if not found:
             return (None,)
         return f"{_word_hits(t)} WHERE ft{t} MATCH ? AND m.taxonomy = ? AND instr(m.lc, ?) > 0 {scope[0]} ORDER BY f.rowid", _phrases(found), t, query, *scope[1]
 
-    def _similar_words(self, word: str) -> list[str]:
+    def _similar_words(self, db: sqlite3.Connection, word: str) -> list[str]:
         """The vocabulary words closest to ``word`` (itself first when it exists).  Candidates are
         the words sharing many trigrams, and those containing its left or right half whole
         (a single typo spoils at most one half); they are re-ranked by similarity."""
-        db, n = self._db, len(word)
+        n = len(word)
         exact = db.execute(f"SELECT w FROM fw{self.id} WHERE w = ?", (word,)).fetchone()
         grams = sorted({word[i : i + 3] for i in range(n - 2)})
         halves = {word[: (n + 1) // 2 + 1], word[max(0, n // 2 - 1) :]}
@@ -458,11 +567,11 @@ class SqliteStore:
         close = [w for score, w in scored if score >= FUZZY_WORD_CUTOFF]
         return ([word] if exact else []) + close[: 4 if exact else 5]  # a typo's correction needs room next to the exact word
 
-    def _fuzzy(self, text: str, scope: tuple[str, list], limit: int) -> list[Hit]:
+    def _fuzzy(self, db: sqlite3.Connection, text: str, scope: tuple[str, list], limit: int) -> list[Hit]:
         if not self.fuzzy:
             raise ValueError("this taxonomy has no fuzzy-search index; save it with fuzzy=True")
         words = re.findall(r"[^\W_]+", text)
-        groups = [(self._similar_words(w) if len(w) >= 3 else []) or [w] for w in words]
+        groups = [(self._similar_words(db, w) if len(w) >= 3 and i < FUZZY_QUERY_WORDS else []) or [w] for i, w in enumerate(words)]
         if not groups:
             return []
         t, rows = self.id, []
@@ -473,7 +582,7 @@ class SqliteStore:
                 f"FROM (SELECT rowid FROM ft{t} WHERE ft{t} MATCH ?) f JOIN name m ON m.id = f.rowid "
                 f"JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node {_OWN} WHERE 1 {scope[0]} ORDER BY abs(length(m.lc) - ?) LIMIT ?"
             )
-            rows = self._db.execute(sql, [expression, *scope[1], len(text), FUZZY_CANDIDATES]).fetchall()
+            rows = db.execute(sql, [expression, *scope[1], len(text), FUZZY_CANDIDATES]).fetchall()
             if rows or len(groups) == 1:
                 break
         ordered = " ".join(sorted(words))
@@ -488,19 +597,177 @@ class SqliteStore:
                 scored[row[0]] = (score, Hit(self._rec(row), row[5], self._class_name[row[6]]))
         return [hit for _, hit in sorted(scored.values(), key=lambda s: -s[0])][:limit]
 
-    # -- export -------------------------------------------------------------
+
+class SqliteStore:
+    """A taxonomy of a file.  Thread safe.  What it says of itself (``ranks``, ``name_classes``, ``fuzzy``, ``provenance``, ``link_sources``, ``meta``) is
+    what the file says now; ``kind`` and ``version`` are its name, which a file cannot change (a taxonomy that is gone is a ``KeyError``).
+    A call fails with ``sqlite3.OperationalError`` ("database is locked") when another connection keeps the file locked for :data:`BUSY_SECONDS`,
+    which a WAL file does not do to a reader, and with ``FileNotFoundError`` when the file is gone."""
+
+    def __init__(self, path: str | os.PathLike[str], taxonomy: str | None = None) -> None:
+        self.path = Path(path)
+        entry = pick(list_taxonomies(self.path), taxonomy, f"in {self.path}")
+        self.kind, self.version = entry["kind"], entry["version"]
+        self._lock = threading.Lock()
+        self._v: _View | None = None
+        self._view()
+
+    def _view(self) -> _View:
+        """The view of the file as it is now: the current one while the file is the same file, else a new one (``KeyError`` when the taxonomy is gone).
+        That the taxonomy is in the same place is checked by every read (see :meth:`_View.conn`)."""
+        view = self._v
+        if view is not None and _identity(self.path) == view.identity:
+            return view
+        with self._lock:
+            if self._v is not view:  # another thread made the new one
+                return self._v  # type: ignore[return-value]
+            new = _View(self.path, self.kind, self.version)
+            self._v = new
+        if view is not None:
+            view.retire()
+        return new
+
+    def _drop(self, view: _View | None) -> None:
+        """Forget a view that a read found to be of another file or taxonomy: the next call makes a new one."""
+        with self._lock:
+            if view is not None and self._v is view:
+                self._v = None
+        if view is not None:
+            view.retire()
+
+    def _call(self, method: str, *args: Any) -> Any:
+        for attempt in (0, 1):
+            view = None
+            try:
+                view = self._view()
+                with view.conn() as db:
+                    return getattr(view, method)(db, *args)
+            except FileChanged:
+                self._drop(view)
+                if attempt:
+                    raise
+
+    @property
+    def id(self) -> int:
+        return self._view().id
+
+    @property
+    def provenance(self) -> Mapping[str, object]:
+        return self._view().provenance
+
+    @property
+    def fuzzy(self) -> bool:
+        return self._view().fuzzy
+
+    @property
+    def link_sources(self) -> dict[str, LinkSource]:
+        return self._view().link_sources
+
+    @property
+    def ranks(self) -> dict[str, int]:
+        return self._view().ranks
+
+    @property
+    def name_classes(self) -> dict[str, int]:
+        return self._view().name_classes
+
+    @property
+    def meta(self) -> Mapping[str, object]:
+        return self._view().meta
+
+    def close(self) -> None:
+        """Close the connections that are idle (a stream that is running keeps its own; a later call opens new ones)."""
+        if self._v is not None:
+            self._v.close()
+
+    def copy_to(self, path: str | os.PathLike[str], fuzzy: bool = False) -> None:
+        """The file of a taxonomy that is alone in it, copied to a new ``path`` page by page (``VACUUM INTO``), aside and then renamed.  ``fuzzy``
+        adds the trigram index to the copy when the taxonomy has none: it is made of the word index's vocabulary, which every file has."""
+        from .dbwrite import publish, scratch_name, trigram_index
+
+        view = self._view()
+        target = Path(path)
+        part = scratch_name(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            db = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=BUSY_SECONDS)
+            try:
+                db.execute("VACUUM INTO ?", (str(part),))
+            finally:
+                db.close()
+            db = sqlite3.connect(part, isolation_level=None)
+            try:
+                if fuzzy and not view.fuzzy:
+                    db.execute("BEGIN")
+                    trigram_index(db, view.id)
+                    db.execute("UPDATE taxonomy SET fuzzy = 1 WHERE id = ?", (view.id,))
+                    db.execute("COMMIT")
+                db.execute("PRAGMA journal_mode = WAL")  # as every file of omnitax
+            finally:
+                db.close()
+            publish(part, target)
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
+
+    def nodes(self, ids: Sequence[str]) -> dict[str, Rec]:
+        return self._call("nodes", ids)
+
+    def ancestors(self, ids: Sequence[str], attrs: bool = True) -> dict[str, list[Rec]]:
+        return self._call("ancestors", ids, attrs)
+
+    def children(self, ids: Sequence[str]) -> dict[str, list[Rec]]:
+        return self._call("children", ids)
+
+    def names(self, ids: Sequence[str]) -> dict[str, list[tuple[str, str]]]:
+        return self._call("names", ids)
+
+    def links(self, kind: str, bases: Sequence[str], attrs: bool = True) -> dict[str, list[Link]]:
+        return self._call("links", kind, bases, attrs)
+
+    def by_name(self, texts: Sequence[str]) -> dict[str, list[Hit]]:
+        return self._call("by_name", texts)
+
+    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | None) -> list[Hit]:
+        """See :meth:`omnitax.store.Store.search`.  The rules of a search are here, for every store (a server calls this): ``ValueError`` for a ``match``
+        that is none of :data:`~omnitax.store.MATCHES`, a ``limit`` that is not a number from 1 to :data:`MAX_SEARCH`, a ``text`` over
+        :data:`~omnitax.store.MAX_QUERY` characters, a rank or name class the taxonomy does not have, a ``within`` that is no node (an alias is
+        followed), and fuzzy search without its index.  No ``classes`` (also an empty list) means all."""
+        if match not in MATCHES:
+            raise ValueError(f"match is one of {', '.join(MATCHES)}")
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_SEARCH:
+            raise ValueError(f"limit is a number from 1 to {MAX_SEARCH}")
+        if len(text) > MAX_QUERY:
+            raise ValueError(f"search text is at most {MAX_QUERY} characters")
+        return self._call("search", text, rank, match, limit, list(classes) if classes else None, within)
+
+    def _stream(self, make: Callable[[_View], Iterable[Any]]) -> Iterator[Any]:
+        """The items ``make`` gives from the current view, as a stream.  It keeps the store alive (a temporary file of a store lives as long as it does),
+        and when the file turns out to be another one before the first item, it starts again on the new one."""
+        for attempt in (0, 1):
+            started, view = False, None
+            try:
+                view = self._view()
+                for item in make(view):
+                    started = True
+                    yield item
+                return
+            except FileChanged:
+                self._drop(view)
+                if started or attempt:
+                    raise
+
+    def of_rank(self, rank: str) -> Iterator[Rec]:
+        return self._stream(lambda view: view.of_rank(rank))
+
+    def subtree(self, id: str) -> Iterator[tuple[Rec, bool]]:
+        return self._stream(lambda view: view.subtree(id))
+
+    def links_under(self, id: str) -> Iterator[tuple[str, str, str]]:
+        return self._stream(lambda view: view.links_under(id))
 
     def rows(self) -> Rows:
-        def query(sql: str) -> Iterator[Any]:
-            yield from self._db.execute(sql, (self.id,))
-
-        return Rows(
-            (self._rec(r) for r in query("SELECT n.id, n.parent, n.rank, o.name, n.attrs FROM node n LEFT JOIN name o ON o.id = n.name WHERE n.taxonomy = ?")),
-            ((node, name, self._class_name[cls]) for node, name, cls in query(f"SELECT node, name, class FROM name WHERE taxonomy = ? AND class != {self._class_id.get('name', -1)} ORDER BY id")),
-            query("SELECT old, new FROM alias WHERE taxonomy = ?"),
-            (Link(k, n, o, self._source_label[s], self.link_sources[self._source_label[s]].kind, json.loads(d) if d else None) for k, n, o, s, d in query(f"SELECT key, node, name, source, {self._LINK_ATTRS} FROM link WHERE taxonomy = ? ORDER BY seq")),
-            self.meta,
-        )
+        return Rows(*(self._stream(lambda view, i=i: view.rows()[i]) for i in range(4)), self.meta)  # type: ignore[arg-type]
 
 
 def _phrases(words: Iterable[str]) -> str:

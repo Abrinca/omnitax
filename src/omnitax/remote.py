@@ -1,6 +1,7 @@
 """``RemoteStore``: a taxonomy served by ``omnitax serve``, over :class:`omnitax.client.Client`.
 
-One request per batch (batches over the server's limit are split), never one per node.
+One request per batch (batches over the server's limit are split), never one per node.  A request the server refuses
+(a ``400``) is a ``ValueError`` (:class:`~omnitax.client.BadRequest`), as it is from a :class:`~omnitax.sqlite.SqliteStore`.
 """
 
 from __future__ import annotations
@@ -60,7 +61,7 @@ class RemoteStore:
         return {i: [tuple(n) for n in ns] for a in self._post("names", "ids", ids) for i, ns in a["names"].items()}  # type: ignore[misc]
 
     def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | None) -> list[Hit]:
-        body = {"text": text, "rank": rank, "match": match, "limit": limit, "classes": classes and list(classes), "within": within}
+        body = {"text": text, "rank": rank, "match": match, "limit": limit, "classes": list(classes) if classes else None, "within": within}
         answer = self.client.post(f"{self._path}/search", body)
         return [Hit(from_wire(w), w[5], w[6]) for w in answer["hits"]]
 

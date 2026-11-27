@@ -2,26 +2,32 @@
 
 from __future__ import annotations
 
+import re
 import zlib
 
 _DEFER = "DEFERRABLE INITIALLY DEFERRED"  # foreign keys are checked at the commit: the tables refer to each other (a node to its name, a name to its node)
 
 TABLES = f"""
 CREATE TABLE IF NOT EXISTS taxonomy (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, version TEXT NOT NULL,
-    provenance TEXT NOT NULL DEFAULT '{{}}',                    -- JSON: the omnitax that wrote it and the files its tree came from
+    id INTEGER PRIMARY KEY AUTOINCREMENT,                       -- ids are never reused: a taxonomy that is written again has a new one
+    kind TEXT NOT NULL, version TEXT NOT NULL,                  -- UNIQUE (kind, version)
+    provenance TEXT NOT NULL DEFAULT '{{}}',                    -- JSON {{"omnitax": version, "files": [{{"source", "size", "sha256", "verified"}}]}}: the files the TREE came from
     built TEXT NOT NULL, fuzzy INTEGER NOT NULL,
-    nodes INTEGER, names INTEGER, aliases INTEGER, links INTEGER, meta TEXT NOT NULL DEFAULT '{{}}',
+    nodes INTEGER, names INTEGER, aliases INTEGER, links INTEGER,
+    meta TEXT NOT NULL DEFAULT '{{}}',                          -- JSON tables about the taxonomy (NCBI: divisions, genetic codes, `uninformative`: the ids whose members do not vote)
     ranks TEXT NOT NULL DEFAULT '{{}}',                         -- a cache: JSON {{rank: nodes}}, what the node table says
-    name_from INTEGER, name_to INTEGER, UNIQUE (kind, version));
-CREATE TABLE IF NOT EXISTS attrs (
+    name_from INTEGER, name_to INTEGER,                         -- the ids of the taxonomy's names (they are in rank order)
+    UNIQUE (kind, version));
+CREATE TABLE IF NOT EXISTS attrs (                               -- one row per distinct attribute set
     taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, id INTEGER NOT NULL, json TEXT NOT NULL,
     PRIMARY KEY (taxonomy, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS node (
-    taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, id TEXT NOT NULL, parent TEXT, rank TEXT NOT NULL,
-    name INTEGER REFERENCES name (id) {_DEFER},                    -- the node's own name, a row of name (NULL: none)
-    attrs INTEGER,
-    lft INTEGER, rgt INTEGER,                                   -- nested intervals: the subtree of a node is the nodes with lft between its lft and rgt
+    taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, id TEXT NOT NULL,
+    parent TEXT,                                                -- NULL for a root (also a node whose parent is no node)
+    rank TEXT NOT NULL,
+    name INTEGER REFERENCES name (id) {_DEFER},                 -- the node's own name: its row of name (the name is stored once; NULL: no name)
+    attrs INTEGER,                                              -- attrs.id, NULL when there are none
+    lft INTEGER, rgt INTEGER,                                   -- nested intervals: the subtree of a node is the nodes whose lft is between its lft and rgt
     PRIMARY KEY (taxonomy, id),
     FOREIGN KEY (taxonomy, parent) REFERENCES node (taxonomy, id) {_DEFER},
     FOREIGN KEY (taxonomy, attrs) REFERENCES attrs (taxonomy, id) {_DEFER}) WITHOUT ROWID;
@@ -34,13 +40,14 @@ CREATE TABLE IF NOT EXISTS name (                               -- the ids of a 
     lc TEXT NOT NULL,                                           -- the name as normalize() makes it
     rank TEXT NOT NULL,                                         -- the rank of the node: denormalised, for filtering names by rank
     FOREIGN KEY (taxonomy, node) REFERENCES node (taxonomy, id) {_DEFER});
-CREATE TABLE IF NOT EXISTS alias (
+CREATE TABLE IF NOT EXISTS alias (                              -- merged ids to their replacement, deleted ids to NULL
     taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, old TEXT NOT NULL, new TEXT,
     PRIMARY KEY (taxonomy, old)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS link_source (                        -- where links come from: ncbi-assemblies, gtdb:232, taxonomy
     id INTEGER PRIMARY KEY, taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, label TEXT NOT NULL,
     kind TEXT NOT NULL,                                         -- what its keys are (genome, seq, ncbi, ...): one for all the links of a source
-    links INTEGER NOT NULL DEFAULT 0, provenance TEXT NOT NULL DEFAULT '{{}}',  -- JSON: the files the links came from
+    links INTEGER NOT NULL DEFAULT 0,                           -- how many links it has
+    provenance TEXT NOT NULL DEFAULT '{{}}',                    -- JSON {{"files": [...]}}: the files the LINKS came from (assembly summaries, GTDB's metadata)
     UNIQUE (taxonomy, label));
 CREATE TABLE IF NOT EXISTS link (                               -- a key attached to a node
     taxonomy INTEGER NOT NULL REFERENCES taxonomy (id) {_DEFER}, key TEXT NOT NULL,
@@ -90,6 +97,13 @@ DROP TABLE fv{t}
 """  # ``fw`` (the vocabulary of ``ft``) and ``fg`` (its trigrams), for fuzzy and substring search
 
 SCHEMA = TABLES + "".join(INDEXES.values())
+
+
+def fingerprint(ddl: str) -> int:
+    """A number for DDL text that does not change with its comments and whitespace: only a change of what the DDL says does."""
+    return zlib.crc32(re.sub(r"\s+", "", re.sub(r"--[^\n]*", "", ddl)).encode()) & 0x7FFFFFFF
+
+
 #: ``PRAGMA user_version`` of the layout: derived from the DDL above, so any change of the layout makes the files of the old one be refused
-#: at open (``LayoutError``) instead of failing in the middle of a query.
-LAYOUT = zlib.crc32((SCHEMA + WORD_INDEX + TRIGRAM_INDEX).encode()) & 0x7FFFFFFF
+#: at open (``LayoutError``) instead of failing in the middle of a query.  Comments and whitespace of the DDL are not part of it.
+LAYOUT = fingerprint(SCHEMA + WORD_INDEX + TRIGRAM_INDEX)
