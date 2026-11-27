@@ -4,7 +4,7 @@ Compares omnitax's majority rule (``threshold=t``) with multitax's ``top=p`` heu
 See benchmarks/README.md.  Run:
 
     PYTHONPATH=<src dir of omnitax> python benchmarks/consensus.py \
-        --taxdump new_taxdump.tar.gz --gtdb-dir scratch/gtdb232
+        --taxdump new_taxdump.tar.gz --gtdb-dir scratch/cache
 
 The algorithms are re-implemented here on precomputed per-clade weight counters (so that
 holding out a genome or species is a subtraction); ``--verify`` cross-checks them against
@@ -34,9 +34,16 @@ from omnitax.loaders import gtdb_links, load
 THRESHOLDS = (0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99, 1.0)  # 0.95, 0.99 beyond the requested grid: fill the gap before strict LCA
 TOPS = (0.8, 0.9, 0.95, 0.99)
 RULES = [("thr", t) for t in THRESHOLDS] + [("top", p) for p in TOPS]
-LEVELS = GTDB_RANKS  # GTDB clade levels, domain .. species
+LEVELS = GTDB_RANKS  # the ladder of ranks that answers and truths are lifted to, domain .. species (``set_ladder`` changes it)
 RIDX = {r: i for i, r in enumerate(GTDB_RANKS)}
 SMALL_SPECIES = 3  # species with at most this many genomes are used completely in leave-one-genome-out
+
+
+def set_ladder(ranks) -> None:
+    """Use another ladder of ranks (coarse to fine, ending at species, e.g. with a kingdom) for every function here; call it before ``prepare``."""
+    global LEVELS, RIDX
+    LEVELS = tuple(ranks)
+    RIDX = {r: i for i, r in enumerate(LEVELS)}
 
 
 def rule_name(rule) -> str:
@@ -521,9 +528,9 @@ def summary(c: Stats) -> dict:
         mean_rank_correct=sum(i * w for i, w in enumerate(c.okhist)) / ok if ok else 0,
         rank_dist=c.dist / ok if ok else 0,
         yield_=sum(i * w for i, w in enumerate(c.okhist)) / n if n else 0,
-        correct_genus_plus=(c.okhist[5] + c.okhist[6]) / n if n else 0,
-        species=c.ph[6] / n if n else 0,
-        genus_plus=(c.ph[5] + c.ph[6]) / n if n else 0,
+        correct_genus_plus=sum(c.okhist[LEVELS.index("genus") :]) / n if n else 0,
+        species=c.ph[-1] / n if n else 0,
+        genus_plus=sum(c.ph[LEVELS.index("genus") :]) / n if n else 0,
         hist=[w / pred if pred else 0 for w in c.ph],
         rank_precision=[r / j if j else 0 for r, j in zip(c.right, c.judged)],
         rank_recall=[r / e if e else 0 for r, e in zip(c.right, c.elig)],

@@ -312,7 +312,7 @@ the number of genomes behind it):
   the signature defaults are `None` (= from the table; `min_informative=False`, `ranks=()` and `exclude=()` are off).  Only measured conversions are entered, each
   with the benchmark that measured it: today `("gtdb", "ncbi")` = threshold 0.9, `min_informative` 0.2, `ranks=GTDB_RANKS`, uninformative nodes excluded (the whole entry is the measured configuration),
   measured on GTDB 232 → NCBI 2026-11 (bacteria and archaea, leave-one-species-out and
-  leave-one-genome-out; [benchmarks/](https://github.com/Abrinca/omnitax/tree/main/benchmarks)).  NCBI → GTDB and GTDB release → release were not measured and use the fallback.
+  leave-one-genome-out; [benchmarks/](https://github.com/Abrinca/omnitax/tree/main/benchmarks)).  NCBI → GTDB was measured (`benchmarks/ncbi_to_gtdb.py`) and nothing beat the fallback on the held-out halves, so it is not entered; GTDB release → release was not measured and uses the fallback.
   `Taxonomy.defaults_for(other)` shows what applies.  Translation needs keys that both taxonomies share (today genome accessions: NCBI assemblies, GTDB),
   so SILVA, Greengenes and OTT cannot be translated yet.
 * `exclude`: subtrees whose members do not vote (for NCBI: *unclassified
@@ -357,9 +357,8 @@ Method and tables: the [translation page](../guides/translation.md).
   and everything that needs ranks takes `ranks=`; the abstention lift uses the `ranks` it is given, not `GTDB_RANKS`.  multitax's translation is `weight="genome", cap=True` with `top=`.
 
 `consensus` has neither (its weights are the caller's, and it has no source node).  In the benchmark leaf
-weighting is a small gain (0.3 to 1.6 points of precision over genome weights); the cap was measured earlier,
-before the truth was lifted to its formal ancestor: at 0.9 it bought 2.3 points of precision for 0.12 of yield, and is not in the current
-grid (benchmark README).  The default is `leaf`, no cap.
+weighting is a small gain (0.3 to 1.6 points of precision over genome weights).  The cap is in the grid as separate rows: at the GTDB → NCBI default it adds
+0.4 to 0.8 points of strict precision for no yield, and it is not on by default.  The default is `leaf`, no cap.
 
 **Details.** `consensus` and `translate` take `details=True` and then return a `Placement(taxon, support,
 total, votes, abstained)` (one mechanism: both compose three steps, `votes_of` (who votes, with their lineages),

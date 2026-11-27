@@ -35,6 +35,68 @@
    "total": 18.0,
    "abstained": 2.0,
    "unplaced": 0.0
+  },
+  "ncbi to gtdb": {
+   "Escherichia coli": {
+    "genomes": 48713.0,
+    "leaf weight": 2403.0,
+    "species": "Escherichia coli 72.3 %; ECMA0423 sp047199055 24.8 %; G047199095 sp047199095 1.4 %",
+    "genus": "Escherichia 72.8 %; ECMA0423 24.8 %"
+   },
+   "Staphylococcus aureus": {
+    "genomes": 19447.0,
+    "leaf weight": 4151.0,
+    "species": "Staphylococcus aureus 100.0 %; Mammaliicoccus sciuri_A 0.0 %; Staphylococcus haemolyticus 0.0 %",
+    "genus": "Staphylococcus 100.0 %; Mammaliicoccus 0.0 %"
+   },
+   "Mycobacterium tuberculosis": {
+    "genomes": 7692.0,
+    "leaf weight": 1803.0,
+    "species": "Mycobacterium tuberculosis 100.0 %; Mycobacterium simiae 0.0 %; Mycobacterium avium 0.0 %",
+    "genus": "Mycobacterium 100.0 %; Bifidobacterium 0.0 %"
+   },
+   "Pseudomonas aeruginosa": {
+    "genomes": 12397.0,
+    "leaf weight": 269.0,
+    "species": "Pseudomonas aeruginosa 100.0 %; Pseudomonas paraeruginosa 0.0 %; Aquipseudomonas juntendi 0.0 %",
+    "genus": "Pseudomonas 100.0 %; Aquipseudomonas 0.0 %"
+   },
+   "Bacillus subtilis": {
+    "genomes": 1212.0,
+    "leaf weight": 43.0,
+    "species": "Bacillus subtilis 95.2 %; Bacillus inaquosorum 2.4 %; Bacillus atrophaeus 2.3 %",
+    "genus": "Bacillus 100.0 %; Stenotrophomonas 0.0 %"
+   },
+   "Salmonella enterica": {
+    "genomes": 19470.0,
+    "leaf weight": 1600.0,
+    "species": "Salmonella enterica 94.9 %; Salmonella arizonae 2.2 %; Salmonella diarizonae 1.7 %",
+    "genus": "Salmonella 100.0 %; Escherichia 0.0 %"
+   },
+   "Klebsiella pneumoniae": {
+    "genomes": 28153.0,
+    "leaf weight": 371.0,
+    "species": "Klebsiella pneumoniae 99.5 %; Klebsiella quasipneumoniae 0.3 %; Klebsiella ornithinolytica 0.3 %",
+    "genus": "Klebsiella 100.0 %; CAIOHZ01 0.0 %"
+   },
+   "Streptococcus pneumoniae": {
+    "genomes": 9658.0,
+    "leaf weight": 299.0,
+    "species": "Streptococcus pneumoniae 100.0 %; Bacillus_A cereus 0.0 %; Streptococcus pneumoniae_F 0.0 %",
+    "genus": "Streptococcus 100.0 %; Bacillus_A 0.0 %"
+   },
+   "Helicobacter pylori": {
+    "genomes": 2764.0,
+    "leaf weight": 422.0,
+    "species": "Helicobacter pylori_BU 42.2 %; Helicobacter pylori_C 19.5 %; Helicobacter pylori 12.6 %",
+    "genus": "Helicobacter 100.0 %; CAIJNA01 0.0 %"
+   },
+   "Vibrio cholerae": {
+    "genomes": 2212.0,
+    "leaf weight": 202.0,
+    "species": "Vibrio cholerae 100.0 %; Vibrio cholerae_D 0.0 %; Arthrobacter_D sp009728235 0.0 %",
+    "genus": "Vibrio 100.0 %; Arthrobacter_D 0.0 %"
+   }
   }
  },
  "inputs": {

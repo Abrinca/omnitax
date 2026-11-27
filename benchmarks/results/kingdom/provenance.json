@@ -1,0 +1,59 @@
+{
+ "omnitax": "0.1.0",
+ "taxonomies": {
+  "ncbi": {
+   "taxonomy": "Taxonomy(ncbi:2026-11-26)",
+   "files": [
+    {
+     "file": "new_taxdump.tar.gz",
+     "source": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/new_taxdump/new_taxdump.tar.gz",
+     "size": 163709418,
+     "modified": "2026-11-26",
+     "sha256": "0c6b78569e043544d0cc73efc5a54f0480c84013d710c8a40dd873ecb0a10dd9"
+    }
+   ]
+  },
+  "gtdb": {
+   "taxonomy": "Taxonomy(gtdb:232)",
+   "files": [
+    {
+     "file": "ar53_taxonomy_r232.tsv.gz",
+     "source": "https://data.gtdb.ecogenomic.org/releases/release232/232.0/ar53_taxonomy_r232.tsv.gz",
+     "size": 311583,
+     "modified": "2026-11-26",
+     "sha256": "53c71cf120662c527ade15fa3994550f0012fdc0f37b2f32b0ca0eaa17424f84"
+    },
+    {
+     "file": "bac120_taxonomy_r232.tsv.gz",
+     "source": "https://data.gtdb.ecogenomic.org/releases/release232/232.0/bac120_taxonomy_r232.tsv.gz",
+     "size": 9886191,
+     "modified": "2026-11-26",
+     "sha256": "d565d92730db443cd394a4b685ea682fe3691a3a1da3713804bbef2025d2cc71"
+    }
+   ]
+  }
+ },
+ "other_files": {
+  "gtdb metadata (the genome links)": [
+   {
+    "file": "ar53_metadata_r232.tsv.gz",
+    "source": "https://data.gtdb.ecogenomic.org/releases/release232/232.0/ar53_metadata_r232.tsv.gz",
+    "size": 7015869,
+    "modified": "2026-11-26",
+    "sha256": "d6ddc0f95d269a6e31af8329e0c3c2af0d90d5dad48f5b3e9d820f340951d8c3"
+   },
+   {
+    "file": "bac120_metadata_r232.tsv.gz",
+    "source": "https://data.gtdb.ecogenomic.org/releases/release232/232.0/bac120_metadata_r232.tsv.gz",
+    "size": 289043801,
+    "modified": "2026-11-26",
+    "sha256": "1650d3164666e5839c20ee15d82511909a5bbd5269035a7b564b9048dd777893"
+   }
+  ]
+ },
+ "genome links": 901341,
+ "genomes": {
+  "eligible": 895425,
+  "uninformative": 5916
+ }
+}

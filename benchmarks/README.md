@@ -9,17 +9,18 @@ most common nodes until they cover `p` of the weight, then take their LCA).
 ### Run
 
 ```sh
-# GTDB r232 {ar53,bac120}_{taxonomy,metadata}_r232.tsv.gz in one directory, and NCBI's new_taxdump.tar.gz
+# GTDB r232 {ar53,bac120}_{taxonomy,metadata}_r232.tsv.gz in one directory (here scratch/cache), and NCBI's new_taxdump.tar.gz
+mkdir -p scratch/bench/tmp; export OMNITAX_TMPDIR=$PWD/scratch/bench/tmp
 uv run --with matplotlib python benchmarks/consensus.py \
-    --taxdump scratch/cache/new_taxdump.tar.gz --gtdb-dir scratch/gtdb232 \
-    --cache scratch/gtdb232/prepared.pkl --verify 300
+    --taxdump scratch/cache/new_taxdump.tar.gz --gtdb-dir scratch/cache \
+    --cache scratch/bench/prepared.pkl --verify 300
 ```
 
 `--cache` stores the prepared tables (lifted lineages, genome records, and the provenance of the inputs) so reruns skip the ~100 s parse;
 `--verify N` cross-checks N random queries (all rules, both `formal`) against `Taxonomy.consensus`.
 Output: `results/consensus.md` (all tables), `results/consensus.csv` (raw counts), `results/consensus_precision_resolution.png`, and
 `results/provenance.json` (the input files with URL, size, date and sha256, and the genome counts).  Imports from omnitax are at the top of the script.
-The run recorded in `results/consensus.md` (with `--verify 300`, which loads NCBI into a temporary SQLite file of about 1.2 GB in `$OMNITAX_TMPDIR`) took 287 s and peaked at 5.6 GB.
+The run recorded in `results/consensus.md` (with `--verify 300`, which loads NCBI into a temporary SQLite file of about 1.2 GB in `$OMNITAX_TMPDIR`) took 251 s and peaked at 5.6 GB.
 
 ### Method
 
@@ -120,7 +121,7 @@ genus, ...), in leave-one-species-out the genus *minus the hidden species* (then
   species to their nearest formal (standard-rank) ancestor, lets the votes on the proper ancestors of a node abstain there, and
   requires the weight that did not abstain to be at least the guard of all the weight.
 
-Every configuration is the measured one in the other respects: the ladder is `GTDB_RANKS` (every vote is lifted to a standard rank) and NCBI's uninformative nodes are excluded.  These two are defaults of `translate` for GTDB → NCBI, so the library's bare call is the same as the configuration *default* below.  (`cap` is not in this grid; it was never measured on the current scoring and there is no number for it.)
+Every configuration is the measured one in the other respects: the ladder is `GTDB_RANKS` (every vote is lifted to a standard rank) and NCBI's uninformative nodes are excluded.  These two are defaults of `translate` for GTDB → NCBI, so the library's bare call is the same as the configuration *default* below.  (`cap` is in the tables as separate rows, `... cap`: 96 configurations, 48 of them with `cap=True`.  `cap` lifts an answer finer than the GTDB clade that was asked to that rank; the walk asks the clades species, genus, family, ..., so the cap is relative to the clade of the step.)
 
 ```sh
 uv run --with numpy python benchmarks/translate_weights.py --taxdump scratch/cache/new_taxdump.tar.gz \
@@ -131,16 +132,16 @@ Output: `results/translate_weights.md` (every configuration, four scenarios, per
 arrays (the weight at or below each node, and at its proper ancestors), hiding a genome or a species adjusts them, and all thresholds and
 guards of a query are judged in one vectorised step.  `--verify N` makes two checks against `Taxonomy.translate`, both with 0 mismatches (the lines are at the end of `results/translate_weights.md`):
 
-* **Whole clades**: N = 200 random clades, both weights, thresholds 0.5 and 0.9, abstention off and guards 0 and 0.2, plus the bare `translate(clade, ncbi, weight=, threshold=)` against guard 0.2 (the default must be the measured configuration): 3 200 comparisons.
-* **Leave-out queries**, which exercise `delta_genome`, `delta_species`, the adjustment of the arrays and the walk, none of which the whole-clade check touches: 100 random genomes and 100 random species are hidden *in the library itself* (the links of the hidden genome or species are left out of `ncbi.with_links(...)`, on a small copy of NCBI with the nodes of their families), and the walk (species or genus, then family) is asked of `gtdb.translate` for five configurations: 1 000 comparisons.  The queries are drawn among genomes of families of up to 3 000 genomes whose default answer comes from the family or finer (the small copy reaches no higher); this is a restriction of the check, not of the benchmark.
+* **Whole clades**: N = 200 random clades, both weights, thresholds 0.5 and 0.9, abstention off and guards 0 and 0.2, plus the bare `translate(clade, ncbi, weight=, threshold=)` against guard 0.2 (the default must be the measured configuration), each with and without `cap`: 5 600 comparisons.
+* **Leave-out queries**, which exercise `delta_genome`, `delta_species`, the adjustment of the arrays and the walk, none of which the whole-clade check touches: 100 random genomes and 100 random species are hidden *in the library itself* (the links of the hidden genome or species are left out of `ncbi.with_links(...)`, on a small copy of NCBI with the nodes of their families), and the walk (species or genus, then family) is asked of `gtdb.translate` for seven configurations (two of them with `cap`): 1 400 comparisons.  The queries are drawn among genomes of families of up to 3 000 genomes whose default answer comes from the family or finer (the small copy reaches no higher); this is a restriction of the check, not of the benchmark.
 
-The run recorded here took 555 s and peaked at 4.4 GB with `--verify 200` (`load` builds temporary files, about 80 s for NCBI).
+The run recorded here took 657 s and peaked at 4.4 GB with `--verify 200` (`load` builds temporary files, about 80 s for NCBI).
 
 **Held out.**  Every query also counts in the half (A or B) of the GTDB phyla that its own phylum is in (largest phylum to the smaller half in turn: half A has 93 phyla, 93 211 species and 447 713 genomes, with Pseudomonadota and Actinomycetota; half B 99 phyla, 104 696 species, 447 712 genomes, with Bacillota and Bacteroidota).  `results/translate_weights_heldout.md` has the tables by half and shows which configuration two criteria pick on one half (highest yield among those with precision 95 %, or strict precision 80 %, leaving a species out) and what it does on the other.  Result: the gain of abstention over plain voting at the same threshold holds on both halves at every rank from phylum to genus (genus recall leaving a species out, leaf weights 0.9: 37.1 → 61.7 % on half A, 26.4 → 49.9 % on half B).  The picks are not the default: the precision criterion picks leaf weights at 0.9 with no guard on half A and genome weights at 0.9 with no guard on half B, the strict criterion threshold 0.8 with guard 0.5 on both.  So *abstention with a threshold of 0.8 to 0.9* is supported out of sample, the guard 0.2 is not a measured optimum, and every number in the tables below is in-sample.
 
 ### Results
 
-Leave-one-species-out (n = 197 907), a selection (all 48 configurations in `results/translate_weights.md`):
+Leave-one-species-out (n = 197 907), a selection (all 96 configurations, 48 without and 48 with `cap`, in `results/translate_weights.md`):
 
 | config | precision % | strict % | deeper % | none % | mean rank | species % | genus+ % | yield | correct genus+ % |
 |---|---|---|---|---|---|---|---|---|---|
@@ -239,9 +240,25 @@ The per-rank trade-off (leaving a species out, leaf weights, guard 0.2):
 
 (precision / recall, %).  Naming favours the first row, placing a novel genome the second: it gives up 1.4 points of genus precision for 9 points of genus recall.
 
-### The ladder has no kingdom
+### A ladder with a kingdom
 
-`GTDB_RANKS` (domain ... species) has no kingdom, so the measured configuration cannot answer at kingdom; where clades agree on a kingdom but not on a phylum it falls to the domain.  The leave-out benchmark was not run with a kingdom in the ladder (it would change the rank indices, so every table).  The GlobDB walk below has a row for it.
+`translate_weights.py --ladder kingdom --out results/kingdom` runs the whole benchmark with the ladder domain, kingdom, phylum, ..., species: the truths are lifted to it, the answers may be a kingdom (NCBI's *Bacillati*, *Pseudomonadati*), and `ranks=` of the library is the same ladder; the walk over GTDB's clades and everything else is as above.  It gave 0 mismatches against `Taxonomy.translate` (2 800 whole-clade and 699 leave-out comparisons, `--verify 100`).  The results are in `results/kingdom/`.  Precision / recall per rank leaving a species out:
+
+| config | domain | kingdom | phylum | class | order | family | genus | species |
+|---|---|---|---|---|---|---|---|---|
+| leaf t=0.9 off | 99.9 / 99.9 | 98.9 / 90.1 | 97.9 / 84.7 | 97.1 / 65.1 | 96.2 / 50.8 | 95.8 / 42.2 | 95.0 / 32.7 | 30.1 / 1.5 |
+| leaf t=0.9 f=0.2 | 99.9 / 99.9 | 98.9 / 92.6 | 97.9 / 86.5 | 98.1 / 82.2 | 97.8 / 76.5 | 97.5 / 68.6 | 97.0 / 56.8 | 45.4 / 2.3 |
+| leaf t=0.8 f=0.2 | 99.9 / 99.9 | 98.7 / 94.0 | 97.4 / 89.3 | 97.6 / 86.0 | 97.2 / 82.0 | 96.7 / 75.3 | 95.6 / 65.8 | 45.6 / 2.5 |
+
+and leaving a genome out:
+
+| config | domain | kingdom | phylum | class | order | family | genus | species |
+|---|---|---|---|---|---|---|---|---|
+| leaf t=0.9 off | 99.9 / 99.9 | 98.7 / 92.5 | 97.2 / 87.9 | 95.3 / 73.7 | 93.1 / 63.6 | 91.1 / 57.8 | 89.4 / 53.4 | 79.0 / 37.5 |
+| leaf t=0.9 f=0.2 | 99.9 / 99.9 | 98.9 / 94.2 | 97.5 / 89.3 | 97.7 / 85.3 | 97.3 / 80.7 | 96.5 / 74.8 | 96.0 / 68.9 | 91.4 / 45.1 |
+| leaf t=0.8 f=0.2 | 99.9 / 99.9 | 98.7 / 95.0 | 97.3 / 91.0 | 97.4 / 87.6 | 97.0 / 83.9 | 96.1 / 78.7 | 95.4 / 73.4 | 91.3 / 46.0 |
+
+Every rank from phylum down is the same as with GTDB's seven ranks (the rows of the first tables above); the new column is the kingdom, and it takes answers from the domain.  At the default (`leaf t=0.9 f=0.2`; shares of answers by rank are the `pred_*` columns of the two `.csv` files) leaving a species out, 12.75 % of the queries were answered at the domain and now 7.28 % are, with 5.47 % at the kingdom (leaving a genome out: 9.60 % at the domain, now 5.77 % and 3.83 %).  The kingdom of an answer is right for 98.9 % of the answers that reach it (leaving a species out; recall 92.6 %, against the domain's 99.9 %).  The price is small and in the right direction for a finer answer: overall strict precision goes from 80.01 to 79.65 % leaving a species out (78.74 to 78.49 % leaving a genome out), precision from 95.78 to 95.66 % (94.20 to 94.11 %).  *Yield* and *mean rank* are not comparable with the seven-rank tables (every rank below the domain moves one place).  The default ladder stays `GTDB_RANKS`: the kingdom is a rank GTDB does not have, the gain is that about 4 to 5 queries in 100 are answered at the kingdom instead of the domain, and the ladder is one argument away (`ranks=("domain", "kingdom", "phylum", "class", "order", "family", "genus", "species")`).
 
 ### GlobDB: the nearest NCBI taxon of 146 310 genomes without an NCBI record
 
@@ -279,10 +296,49 @@ for the old rule (44 027 species, 40 537 of them informal; informal species cann
 * `o__Aenigmatarchaeales`: 42 species; of 28.5 informative leaf-weights 24.5 (86 %) are in *Candidatus* Aenigmatarchaeota, 3 in Nanobdellota and 1 in Microcaldota; 13.5 are placeholders at the domain, which abstain, so 0.9 refuses the phylum and 0.8 accepts it.
 * `g__Thiolapillus`: 20 species-weights, 15 for *Sedimenticola*, 2 for *Thiolapillus*, 1 for *Chromatiaceae*, 2 placeholders above the order.
 
+### The guard, decided
+
+The criterion was fixed before looking (see "How the guard of GTDB → NCBI is decided" below): at threshold 0.9 with leaf weights, leaving a species out, keep the guards with a strict precision of at least 80 % and take the highest yield; replace 0.2 only if both halves and the full set pick the same value.  `results/translate_weights_heldout.md` has the tables for off, 0, 0.05, 0.1, 0.2, 0.3 and 0.5 on each half and on the full set.  The picks:
+
+| picked on | guard |
+|---|---|
+| A | 0.3 |
+| B | 0.2 |
+| all | 0.2 |
+
+Same value on both halves and the full set: **no**; the guard of the default stays unchanged.
+
+
+Half A misses the floor with 0.2 by 0.28 points (strict 79.72 %), so it picks 0.3; half B and the full set pick 0.2.  The picks are not the same, so **the guard stays at 0.2**, and it is *not supported by the held-out check*: a choice between 0.2 and 0.3 hangs on 0.28 points of strict precision, and the other criterion of the held-out report (precision of 95 %, no strict floor) picks the guard 0, abstention without a guard.  What the check supports is abstention itself, with a guard between 0.2 and 0.5 if strict precision matters.  It is kept at 0.2 as the value the earlier tables and tests used; nothing here says it is better than 0.3.
+
 ### Cap
 
-`cap=True` never answers finer than the source clade.  It has **no measurement** in the current benchmark (an earlier one used a different scoring and is not published, so its numbers were removed).  It is not
-the default because it hides information.  The release table below shows it on seven nodes.
+`cap=True` never answers finer than the clade that was asked.  Measured as separate rows of the grid (`... cap`), on the same queries (`results/translate_weights_heldout.md`, last section; all rows in `results/translate_weights.md`):
+
+| scenario | config | precision % | strict % | deeper % | mean rank | species % | yield | correct genus+ % |
+|---|---|---|---|---|---|---|---|---|
+| leaving a species out | genome t=0.5 off | 85.25 | 50.45 | 34.80 | 4.35 | 36.6 | 3.59 | 48.9 |
+| leaving a species out | genome t=0.5 off cap | 90.71 | 77.86 | 12.85 | 3.25 | 0.0 | 2.94 | 28.4 |
+| leaving a species out | leaf t=0.9 off | 95.93 | 87.06 | 8.87 | 2.48 | 9.3 | 2.29 | 18.3 |
+| leaving a species out | leaf t=0.9 off cap | 97.28 | 93.81 | 3.47 | 2.16 | 0.0 | 2.08 | 12.4 |
+| leaving a species out | leaf t=0.9 f=0.2 | 95.78 | 80.01 | 15.77 | 3.00 | 1.6 | 2.85 | 25.4 |
+| leaving a species out | leaf t=0.9 f=0.2 cap | 96.11 | 80.80 | 15.32 | 2.98 | 0.0 | 2.85 | 25.5 |
+| leaving a species out | leaf t=0.8 f=0.2 | 94.20 | 76.10 | 18.10 | 3.25 | 1.7 | 3.04 | 30.1 |
+| leaving a species out | leaf t=0.8 f=0.2 cap | 94.56 | 76.98 | 17.58 | 3.22 | 0.0 | 3.04 | 30.1 |
+| leaving a species out | genome t=0.9 f=0.2 | 95.38 | 79.80 | 15.57 | 3.00 | 2.0 | 2.83 | 24.4 |
+| leaving a species out | genome t=0.9 f=0.2 cap | 95.82 | 80.94 | 14.88 | 2.97 | 0.0 | 2.84 | 24.5 |
+| leaving a genome out | genome t=0.5 off | 84.78 | 41.88 | 42.90 | 4.76 | 55.7 | 3.93 | 57.2 |
+| leaving a genome out | genome t=0.5 off cap | 87.80 | 58.16 | 29.65 | 4.08 | 34.0 | 3.51 | 44.1 |
+| leaving a genome out | leaf t=0.9 off | 91.36 | 65.56 | 25.80 | 3.56 | 37.0 | 3.07 | 37.9 |
+| leaving a genome out | leaf t=0.9 off cap | 92.20 | 70.02 | 22.18 | 3.35 | 30.9 | 2.94 | 33.9 |
+| leaving a genome out | leaf t=0.9 f=0.2 | 94.20 | 78.74 | 15.46 | 3.26 | 9.6 | 3.05 | 30.5 |
+| leaving a genome out | leaf t=0.9 f=0.2 cap | 94.38 | 79.18 | 15.20 | 3.25 | 8.6 | 3.05 | 30.5 |
+| leaving a genome out | leaf t=0.8 f=0.2 | 93.27 | 76.46 | 16.82 | 3.41 | 9.8 | 3.16 | 33.0 |
+| leaving a genome out | leaf t=0.8 f=0.2 cap | 93.47 | 76.95 | 16.52 | 3.39 | 8.8 | 3.16 | 32.9 |
+| leaving a genome out | genome t=0.9 f=0.2 | 94.01 | 78.61 | 15.40 | 3.26 | 9.8 | 3.04 | 29.8 |
+| leaving a genome out | genome t=0.9 f=0.2 cap | 94.22 | 79.20 | 15.01 | 3.24 | 8.6 | 3.04 | 29.8 |
+
+At the default (`leaf t=0.9 f=0.2`) it raises strict precision by 0.8 points leaving a species out and by 0.4 leaving a genome out and costs no yield; without abstention it raises strict precision much more (87.06 → 93.81 %, leaving a species out, at 0.9) because it removes the species answers, which are wrong by construction when the species is hidden (answers at the species rank fall from 9.3 % to 0).  It is not the default: the gain at the default is small and `cap` hides information (nothing finer than the node asked), which is the user's choice.  The release table below shows it on seven nodes.
 
 ### GTDB 214.1 → 232 for a few nodes (threshold 0.9, real releases)
 
@@ -294,3 +350,130 @@ From `results/clades.md` (`clades.py --releases`); the defaults of an unmeasured
 | g__Escherichia | Enterobacteriaceae (family) | Escherichia (genus) | Enterobacteriaceae (family) | Escherichia (genus) |
 
 *Streptomyces*, *Lactobacillus*, *Bacillus*, *Clostridium* (genus) and *Lachnospiraceae* (family) give themselves under all four.  Why *Escherichia* by genome weights lands on the family was not measured.  The cap only changes *Pseudomonas*, whose genome-weighted answer was a species.
+
+## `ncbi_to_gtdb.py`: NCBI → GTDB
+
+The other direction. Unlike GTDB → NCBI it was unmeasured when 0.1.0 came out, and it behaves differently: one NCBI species is often spread over several
+GTDB species (GTDB splits and renames), so a high threshold answers at the genus or the family. This section is the design, written down before the results.
+
+### Design
+
+* **Data and keys** are those above: NCBI 2026-11-26, GTDB r232, the 901 341 genomes that GTDB's metadata links to an NCBI taxid.  A genome is a key; it sits at an NCBI node (its taxid, the *unit* of leaf weights) and at a GTDB species (its *vote*).
+  Votes are all genomes under the query node, *including* those under NCBI's uninformative subtrees (the library has no way to leave source-side votes out: `exclude=` is about the target, and GTDB has no uninformative nodes).
+* **Queries** are NCBI nodes of the seven standard ranks (domain … species).  A query is a node that holds genomes with a GTDB link.  Nodes of other ranks (strain, subspecies, no rank) are not asked; a genome at one is asked at its nearest standard ancestor, as in the other benchmark.
+* **Leave-one-genome-out** (the analogue of the first scenario): hide one genome and ask for its NCBI node (the species, or the nearest standard rank above it) with that genome's link left out, so the answer rests on its relatives; then, like a nearest-taxon walk, if the node gives no answer, its standard-rank ancestors in turn (genus, family, …).  Queries: all genomes of NCBI nodes with three or fewer eligible genomes, plus a species-balanced sample of 20 000 of the others, two per node (seed 1).  *Eligible* genomes are those not under NCBI's uninformative nodes: the others are never asked, only voters.
+* **Leave-one-species-out**: hide a formal NCBI species (standard rank species, `specified_species` not false) with all its genomes, and ask for its genus (then family, …) without them.  Each genome of the hidden species is a truth, a species weighs 1.  This is the case of a species that GTDB has no genome of.
+* **Truth**: the GTDB lineage of the hidden genome (its GTDB species and the six ranks above it), which every GTDB genome has in full.  So *correct* is "the answer is an ancestor-or-self of the truth" and everything else is *wrong*: there is no "consistent deeper" outcome (the other benchmark needed one because NCBI truths can stop at a placeholder), and an answer that is wrong by naming the wrong species of a spread species counts as wrong.  GTDB's placeholder names (`s__ECMA0423 sp047199055`) are species like any other, and a suffixed split (`g__Bacillus_A`) is a different node from `g__Bacillus`.  **Strict** scores count node identity.  A **lenient** score is also given: a node counts as right if its name equals the truth's at that rank after dropping GTDB's `_A`, `_B` suffixes (so `g__Bacillus` for `g__Bacillus_A` is right); it says how much of the error is the suffix splits, and is never used to choose.
+* **Metrics** as before, per rank: recall = right at the rank / all truths (every truth has every rank), precision = right at the rank / answers that reach it; overall strict and lenient precision (correct / answered), none, mean rank, *yield* (mean rank index when correct, 0 when wrong or none).
+* **NCBI-side inputs.** Informal species ("Escherichia sp. 4", `specified_species` false) *are* asked: a genome whose nearest standard node is one has it as its query node; they are reported as their own stratum (`informal species`), not mixed into the rank rows.  Nodes under NCBI's uninformative subtrees ("environmental samples", "unclassified X") are *not* asked: their genomes vote when a higher node is asked but are never a query or a truth; what the library does when such a node is the source is not measured.
+* **Grid** (32 configurations): weight `leaf` or `genome`; threshold 0.5, 0.7, 0.8, 0.9; `ranks=GTDB_RANKS` or none; `cap` or not.
+  * *Abstention* (`min_informative`) is left out: it acts on votes that end at a proper ancestor of a candidate, and every vote here is a GTDB species, so nothing ever abstains and the guard (a share of all weight that is never below 1) never bites.  `--verify` checks that on real queries (`min_informative=0.2` against `False`: 0 differences).
+  * `exclude=` is left out for the same reason (GTDB has no uninformative nodes).
+  * The ladder can differ from none only where the answer would be the GTDB root (a clade of both domains); `cap` lifts an answer finer than the query node to the query's rank.
+* **Held out** from the start: the GTDB phyla of the truths are split into the same two halves A and B as above; a configuration is picked on one half and judged on the other, both ways.
+* **Verification**: the arrays are cross-checked against `Taxonomy.translate` for whole nodes (nothing hidden) and for leave-out queries (the links of the hidden genome or species left out of `ncbi.with_links(...)`), as in `translate_weights.py`.
+
+### How the default is decided (fixed before the held-out halves were looked at)
+
+* **Criterion** (naming, precision first, then yield): in leave-one-genome-out on the picking half, among the 32 configurations whose strict precision is at least 95 %, the highest *yield*; ties go to the higher threshold. If none reaches 95 %, the one with the highest strict precision.
+* **A default is entered in `DEFAULTS[("ncbi", "gtdb")]` only if** (1) both halves pick the same configuration, (2) on each held-out half its strict precision is at least 95 % and its yield is at least 0.1 above the fallback's (threshold 0.9, leaf weights, no ladder, no cap, plain voting), and (3) the same holds on the full set.  Otherwise the fallback stays, and the answer-rank distribution of species queries under it is documented.
+* The *answer-rank distribution* of species-rank queries (every NCBI species with genomes asked with nothing hidden, as `ncbi.translate("562", gtdb)` does) is reported for the fallback and for the best configuration of the criterion.
+
+### How the guard of GTDB → NCBI is decided (also fixed in advance)
+
+* **Criterion**: the guard is chosen among `off` (plain voting), 0, 0.05, 0.1, 0.2, 0.3 and 0.5, at threshold 0.9 and leaf weights (the documented purpose: naming).  In leave-one-species-out on the picking half, keep the guards with a **strict precision of at least 80 %** (the strict number is the one that abstention could lose) and take the one with the highest *yield*.
+* **A guard replaces 0.2 only if** the same value is picked on both halves and on the full set.  If not, 0.2 stays and is documented as not supported by the held-out check.
+
+### Results
+
+All numbers are in `results/ncbi_to_gtdb.md`, `results/ncbi_to_gtdb_heldout.md` (and the `.csv` files); the inputs are in `results/ncbi_to_gtdb_provenance.json`.  `--verify 200` gave 0 mismatches against the library:
+4 800 comparisons of whole NCBI nodes (200 nodes of the order or finer, both weights, thresholds 0.5 and 0.9, with and without ladder and cap, abstention 0.2 against off, and the bare call against the pair's defaults) and 1 000 comparisons of leave-out queries
+(100 genomes and 100 species hidden in the library itself, five configurations); with abstention 0.2 the answers differ from plain voting in 0 of the whole-node comparisons, as argued above.  Every table below is **strict** unless it says lenient.
+
+**Leave-one-genome-out** (n = 114 200 queries; 75 323 of them ask an informal species, 38 877 a formal species):
+
+| config | strict precision % | lenient precision % | none % | mean rank | species % | genus+ % | yield |
+|---|---|---|---|---|---|---|---|
+| genome t=0.5 | 79.30 | 82.16 | 0.00 | 5.03 | 36.7 | 80.7 | 3.94 |
+| leaf t=0.5 | 82.94 | 85.90 | 0.00 | 5.00 | 32.6 | 81.1 | 4.14 |
+| leaf t=0.7 | 89.30 | 91.06 | 0.00 | 4.80 | 28.9 | 73.6 | 4.25 |
+| leaf t=0.8 | 91.54 | 93.07 | 0.00 | 4.71 | 27.3 | 70.0 | 4.27 |
+| genome t=0.9 | 93.50 | 94.63 | 0.00 | 4.53 | 25.6 | 62.4 | 4.19 |
+| leaf t=0.9 | 93.72 | 94.90 | 0.00 | 4.57 | 25.7 | 62.4 | 4.23 |
+| leaf t=0.9 cap | 94.65 | 95.85 | 0.00 | 4.49 | 22.7 | 62.2 | 4.20 |
+| leaf t=0.8 cap | 93.08 | 94.62 | 0.00 | 4.61 | 23.4 | 69.5 | 4.25 |
+| leaf t=0.5 cap | 87.43 | 90.52 | 0.00 | 4.83 | 25.8 | 79.7 | 4.19 |
+
+**Leave-one-species-out** (n = 24 423 formal species):
+
+| config | strict precision % | lenient precision % | none % | mean rank | species % | genus+ % | yield |
+|---|---|---|---|---|---|---|---|
+| genome t=0.5 | 74.86 | 78.49 | 0.00 | 5.00 | 15.8 | 87.1 | 3.61 |
+| leaf t=0.5 | 81.31 | 84.83 | 0.00 | 4.93 | 9.1 | 87.3 | 3.94 |
+| leaf t=0.7 | 87.57 | 89.80 | 0.00 | 4.78 | 6.6 | 78.7 | 4.11 |
+| leaf t=0.8 | 90.64 | 92.26 | 0.00 | 4.68 | 4.9 | 72.6 | 4.18 |
+| genome t=0.9 | 93.20 | 93.90 | 0.00 | 4.44 | 4.4 | 60.8 | 4.07 |
+| leaf t=0.9 | 93.69 | 94.25 | 0.00 | 4.51 | 4.2 | 61.5 | 4.16 |
+| leaf t=0.9 cap | 97.17 | 97.88 | 0.00 | 4.46 | 0.0 | 61.0 | 4.33 |
+| leaf t=0.8 cap | 94.85 | 96.64 | 0.00 | 4.62 | 0.0 | 71.9 | 4.38 |
+| leaf t=0.5 cap | 89.56 | 93.59 | 0.00 | 4.82 | 0.0 | 85.6 | 4.31 |
+
+Strict precision and recall per rank, leave-one-genome-out:
+
+| config | domain | phylum | class | order | family | genus | species |
+|---|---|---|---|---|---|---|---|
+| leaf t=0.5 | 100.0 / 100.0 | 99.1 / 98.2 | 98.4 / 96.9 | 97.1 / 93.2 | 95.4 / 88.2 | 90.2 / 73.2 | 77.9 / 25.4 |
+| leaf t=0.9 | 100.0 / 99.9 | 99.4 / 97.3 | 99.2 / 95.1 | 99.0 / 89.9 | 98.7 / 82.6 | 96.2 / 60.0 | 84.6 / 21.7 |
+| leaf t=0.9 cap | 100.0 / 99.9 | 99.4 / 97.3 | 99.3 / 92.8 | 99.0 / 88.5 | 98.8 / 81.9 | 96.4 / 59.9 | 86.1 / 19.5 |
+
+By the rank of the query node (leave-one-genome-out; `informal species` are queries at an NCBI species with `specified_species` false):
+
+| config | query node | n | strict precision % | lenient precision % | none % | mean rank | species % | genus+ % | yield |
+|---|---|---|---|---|---|---|---|---|---|
+| leaf t=0.9 | informal species | 75323 | 94.38 | 94.82 | 0.00 | 4.17 | 9.7 | 50.7 | 3.89 |
+| leaf t=0.9 | species | 38877 | 92.46 | 95.08 | 0.00 | 5.33 | 56.8 | 85.0 | 4.89 |
+| leaf t=0.5 | informal species | 75323 | 81.27 | 83.42 | 0.00 | 4.70 | 16.1 | 74.3 | 3.80 |
+| leaf t=0.5 | species | 38877 | 86.17 | 90.71 | 0.00 | 5.57 | 64.7 | 94.3 | 4.79 |
+| leaf t=0.9 cap | informal species | 75323 | 95.06 | 95.49 | 0.00 | 4.06 | 5.9 | 50.5 | 3.82 |
+| leaf t=0.9 cap | species | 38877 | 93.86 | 96.56 | 0.00 | 5.31 | 55.1 | 84.7 | 4.95 |
+
+**What the tables say.**
+
+* **A high threshold is right here, the opposite of what the species rank suggests.**  Lowering the threshold to 0.5 answers more NCBI species at the species rank (32.6 % of genome queries against 25.7 %) but loses 10.8 points of strict precision (82.94 against 93.72 %) *and* yield (4.14 against 4.23): the extra species answers are often the wrong species.  Leaf weights beat genome weights (leaving a genome out +0.2 points at 0.9, +3.6 at 0.5).
+* **The ladder changes nothing** (93.71 against 93.72 %): GTDB's nodes all have a rank, so `ranks=GTDB_RANKS` only matters where the answer would be the root, in 0.2 to 0.4 % of the family, order and class nodes.  **Abstention changes nothing** (it never fires).
+* **`cap` helps modestly where it can act.**  Leaving a genome out it raises strict precision from 93.72 to 94.65 % and costs 0.03 yield (answers at the species rank fall from 25.7 to 22.7 %: they come from the walk's genus clade, where a species answer is finer than the node asked).  Leaving a species out it raises it from 93.69 to 97.17 %, but that is by construction: the hidden species cannot be an answer, so every species answer was wrong and the cap removes them.
+* **Lenient against strict**: the GTDB suffix splits explain 1 to 3 points of error (formal species queries: strict 92.46, lenient 95.08 %), the rest is real.  *Helicobacter pylori* is the clearest case: its genomes sit in `s__Helicobacter pylori`, `_BU`, `_C` and more.
+* **Formal species queries are harder than informal ones** (strict 92.46 against 94.38 % at 0.9): an informal species is a bin with a few relatives, a formal species can be spread over GTDB species.  The *E. coli* case of `results/clades.md` is the extreme: 72.3 % of its leaf weight is in `s__Escherichia coli`, 24.8 % in `s__ECMA0423 sp047199055` (a second genus), so 0.9 answers the family Enterobacteriaceae and 0.5 answers *Escherichia coli*, which is wrong for a quarter of its genomes.
+
+**Held out** (half A: Pseudomonadota, Actinomycetota; half B: Bacillota, Bacteroidota; the same halves as for GTDB → NCBI).  The criterion was fixed before looking, see above.
+
+### The pick on each half, leave-one-genome-out
+
+| picked on | picked | pick: strict % | pick: yield | held out: strict % | held out: lenient % | held out: yield | fallback held out: strict % | fallback: yield |
+|---|---|---|---|---|---|---|---|---|
+| half A | leaf t=0.9 ranks cap | 95.08 | 4.51 | 93.90 | 95.27 | 3.70 | 92.52 | 3.75 |
+| half B | leaf t=0.9 cap | 93.91 | 3.70 | 95.10 | 96.20 | 4.51 | 94.45 | 4.52 |
+
+
+### The decision rule
+
+1. Both halves and the full set pick the same configuration: **no** (half A: `leaf t=0.9 ranks cap`, half B: `leaf t=0.9 cap`, all: `leaf t=0.9 cap`).
+2. On each held-out half the pick has a strict precision of at least 95 % and a yield at least 0.1 above the fallback's: **no**.
+3. So the default of (ncbi, gtdb) is **the fallback (nothing is entered)**.
+
+
+The picks differ only by the ladder, which changes nothing, so the substance is the same pick on both halves (`leaf t=0.9 cap`).  It fails the second condition: on half A the pick of half B has a strict precision of 93.90 % (below 95 %) and a yield of 3.70 against the fallback's 3.75, and on half B no configuration reaches 95 % at all (the pick there is the most precise one).  **So `("ncbi", "gtdb")` stays on the fallback**: threshold 0.9, leaf weights, plain voting, no ladder, no cap.
+
+**How often a species query is answered at which rank** (every NCBI species with genomes asked with nothing hidden, as `ncbi.translate("562", gtdb)` does; 24 423 species; the fallback is `leaf t=0.9`, and `leaf t=0.9 cap` is the best of the criterion: `cap` cannot act at the species rank, so the two rows are the same):
+
+| config | species % | genus % | family % | order % | class % | phylum % | domain % | root % | none % |
+|---|---|---|---|---|---|---|---|---|---|
+| genome t=0.5 | 94.4 | 4.5 | 0.5 | 0.2 | 0.1 | 0.0 | 0.1 | 0.0 | 0.0 |
+| leaf t=0.5 | 94.5 | 4.5 | 0.5 | 0.2 | 0.1 | 0.1 | 0.1 | 0.0 | 0.0 |
+| leaf t=0.7 | 91.3 | 7.2 | 0.7 | 0.2 | 0.2 | 0.1 | 0.2 | 0.0 | 0.0 |
+| leaf t=0.8 | 89.4 | 8.6 | 0.9 | 0.3 | 0.3 | 0.1 | 0.4 | 0.0 | 0.0 |
+| genome t=0.9 | 87.4 | 10.1 | 1.1 | 0.3 | 0.3 | 0.2 | 0.5 | 0.0 | 0.0 |
+| leaf t=0.9 | 87.8 | 9.9 | 1.1 | 0.3 | 0.3 | 0.2 | 0.5 | 0.0 | 0.0 |
+| leaf t=0.9 cap | 87.8 | 9.9 | 1.1 | 0.3 | 0.3 | 0.2 | 0.5 | 0.0 | 0.0 |
+
+Under the fallback 87.8 % of the species queries are answered at the species rank, 9.9 % at the genus, 1.1 % at the family and 1.3 % higher.  For the other ranks of query (`results/ncbi_to_gtdb.md`, "Nothing hidden"): genus nodes are answered at the genus or finer for 74.5 %, family nodes at the family or finer for 76.5 %.

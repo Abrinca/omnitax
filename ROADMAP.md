@@ -13,27 +13,26 @@ here under "Decided against" so they are not re-proposed.
 
 ## Open decisions and checks from the first release
 
-- **Re-decide the GTDB → NCBI abstention guard (0.2).** The held-out check
-  (tuned on half of the GTDB phyla, judged on the other half:
-  `benchmarks/results/translate_weights_heldout.md`) does not select 0.2: the
-  criteria pick either no guard (precision ≥ 95 %) or threshold 0.8 with guard 0.5
-  (strict precision ≥ 80 %), and the default does about as well on the held-out
-  half as the picks do. 0.2 stays as a judgement about single answers; decide
-  whether to keep it, move it, or drop abstention, and say so in
-  `docs/guides/translation.md` and `consensus.DEFAULTS`.
-- **Benchmarks for NCBI → GTDB and for GTDB release → release.** Both use
-  `consensus.FALLBACK` (0.9, plain voting, no ladder) with nothing measured.
-  NCBI → GTDB is known to answer high when an NCBI species is spread over several
-  GTDB species: NCBI *Escherichia coli* (562) gives the family Enterobacteriaceae
-  at 0.9 and `s__Escherichia coli` at `threshold=0.5` (NCBI 2026-11-26, GTDB 232;
-  `ncbi.translate("562", gtdb, details=True)`). The case is not in a committed
-  result: add it to `benchmarks/clades.py`, with the numbers, before quoting
-  figures in the docs.
-- **A leave-out benchmark with a kingdom ladder.** The measured ladder is GTDB's
-  seven ranks, which cannot answer at NCBI's kingdom. The GlobDB run shows how
-  many answers would move; precision and recall at kingdom are not measured.
-- **A measurement of `cap`.** `cap=True` is documented, its effect on precision
-  is not in the current benchmark.
+- **The GTDB → NCBI abstention guard (0.2) is a judgement.** It was re-decided
+  with a rule fixed beforehand (threshold 0.9, leaf weights, leaving a species out:
+  the guard with the highest yield among those with a strict precision of at
+  least 80 %, to replace 0.2 only if both halves of the phyla and the full set
+  agree). Half A picks 0.3, half B and the full set pick 0.2, so 0.2 stays; the
+  choice between 0.2 and 0.3 hangs on 0.28 points of strict precision
+  (`benchmarks/results/translate_weights_heldout.md`). A second NCBI date or
+  GTDB release would show whether a guard between 0.2 and 0.5 is stable.
+- **`cap=True` as a default for GTDB → NCBI?** It is measured now: at the
+  default it raises strict precision by 0.8 points leaving a species out and 0.4
+  leaving a genome out, at no cost in yield (and by much more without abstention),
+  but it hides information (nothing finer than the node asked). It is off; decide
+  whether it should be on for naming.
+- **A benchmark for GTDB release → release.** It uses `consensus.FALLBACK`
+  (0.9, plain voting, no ladder) with nothing measured. NCBI → GTDB was measured
+  (`benchmarks/ncbi_to_gtdb.py`) and keeps the fallback: nothing beat it on the
+  held-out halves. What remains from it is that an NCBI species spread over
+  several GTDB species is answered high (NCBI *E. coli* gives the family
+  Enterobacteriaceae at 0.9, 87.8 % of species are answered as species): a feature of the
+  data, shown by `details=True`, not a setting.
 - **The wire format is positional and `API_VERSION` must match exactly.** A
   client refuses a server with another version, and adding a field to a record
   breaks older clients. Decide before 1.0: named fields, or a version range.

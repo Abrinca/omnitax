@@ -78,14 +78,17 @@ maintenance of many loaders.
 - Measured: GTDB 232 → NCBI 2026-11 (bacteria and archaea; leave-one-
   species-out and leave-one-genome-out; per-rank precision/recall) and a
   real GlobDB regression check.
-- Not measured: NCBI → GTDB, GTDB release → release, a ladder with a kingdom,
-  `cap`, eukaryotes and viruses, any SILVA / OTT / Greengenes2 pair, comparison with gtdb_to_taxdump's
-  `ncbi-gtdb_map.py` as an external baseline (multitax's rule is in the
-  benchmark as `top=`).
-- The method and the GTDB → NCBI results are on the translation page of the docs
+- Also measured: NCBI → GTDB 232 (leave-out, strict and lenient scores, held-out
+  halves of the phyla); nothing beat the plain rule, so it has no entry in
+  `DEFAULTS`. A ladder with a kingdom and `cap` were measured for GTDB → NCBI
+  (neither is a default).
+- Not measured: GTDB release → release, eukaryotes and viruses, any SILVA / OTT /
+  Greengenes2 pair, comparison with gtdb_to_taxdump's `ncbi-gtdb_map.py` as an
+  external baseline (multitax's rule is in the benchmark as `top=`).
+- The method and the results are on the translation page of the docs
   (`docs/guides/translation.md`); the results are committed in `benchmarks/results/`.
-  Held-out check (a split by phylum, `translate_weights_heldout.md`) did not select
-  the abstention guard of 0.2 that the default uses; see ROADMAP.md.
+  The held-out check (a split by phylum) does not support the abstention guard of 0.2
+  that the default uses (it picks 0.3 on one half and 0.2 on the other); see ROADMAP.md.
 
 ### 4. Changing taxonomies
 - Done: `apply` (overlay files or Python data), `subset`/`prune`, taxdump

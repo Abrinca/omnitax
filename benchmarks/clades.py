@@ -29,6 +29,28 @@ SETTINGS = (
     ("default without ladder and exclusion", {"ranks": (), "exclude": ()}),
 )
 RANKS = ("phylum", "class", "order", "family", "genus")
+#: NCBI species (taxid, name) translated into GTDB 232.
+NCBI_SPECIES = (
+    ("562", "Escherichia coli"),
+    ("1280", "Staphylococcus aureus"),
+    ("1773", "Mycobacterium tuberculosis"),
+    ("287", "Pseudomonas aeruginosa"),
+    ("1423", "Bacillus subtilis"),
+    ("28901", "Salmonella enterica"),
+    ("573", "Klebsiella pneumoniae"),
+    ("1313", "Streptococcus pneumoniae"),
+    ("210", "Helicobacter pylori"),
+    ("666", "Vibrio cholerae"),
+)
+#: (label, options of ``translate``); nothing given is what ``ncbi.translate(node, gtdb)`` does by default.
+NCBI_SETTINGS = (
+    ("default (the pair's defaults)", {}),
+    ("0.9, leaf, no ranks", {"threshold": 0.9, "weight": "leaf", "ranks": (), "cap": False, "min_informative": False}),
+    ("0.8", {"threshold": 0.8, "ranks": (), "min_informative": False}),
+    ("0.7", {"threshold": 0.7, "ranks": (), "min_informative": False}),
+    ("0.5", {"threshold": 0.5, "ranks": (), "min_informative": False}),
+    ("0.5, genome weights", {"threshold": 0.5, "weight": "genome", "ranks": (), "min_informative": False}),
+)
 RELEASE_NODES = ("g__Pseudomonas", "g__Escherichia", "g__Streptomyces", "g__Lactobacillus", "g__Bacillus", "g__Clostridium", "f__Lachnospiraceae")
 RELEASE_SETTINGS = (
     ("a genome", {"weight": "genome"}),
@@ -61,6 +83,16 @@ def share(rank: str, placement) -> str:
     return "; ".join(f"{n} {w:g}" for n, w in out.most_common(4))
 
 
+def vote_shares(placement, rank: str, k: int = 3) -> str:
+    """The heaviest ``k`` nodes of ``rank`` among the votes of a placement as a share of all the weight (the votes are GTDB species, so every vote has a node of every rank)."""
+    out: Counter = Counter()
+    total = sum(w for _, w in placement.votes)
+    for taxon, weight in placement.votes:
+        above = taxon.closest([rank])
+        out[above.name if above else f"(above {rank})"] += weight
+    return "; ".join(f"{n} {100 * w / total:.1f} %" for n, w in out.most_common(k))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("db", help="an omnitax file with gtdb:232 and ncbi, linked by genomes")
@@ -83,6 +115,22 @@ def main() -> None:
         shares += [[clade, rank, share(rank, bare)] for rank in RANKS]
     md.append("### What the default answer rests on\n\n`details=True`, nothing else given: `support` is the weight at or below the answer, `total` the weight that did not abstain there, `abstained` the votes above it, `unplaced` the votes with no node of the ladder.\n\n" + table(["clade", "genomes", "species", "answer", "support", "total", "abstained", "unplaced", "all votes"], rows))
     md.append("### The votes by node, per rank\n\nThe default placement's votes (after the lift, in leaf weights) grouped by their ancestor at each rank, the heaviest four, and the votes above the rank as `(above RANK)`.\n\n" + table(["clade", "rank", "weight by node"], shares))
+    rows = [[f"{species} ({taxid})", *(name(ncbi.translate(taxid, gtdb, **opts)) for _, opts in NCBI_SETTINGS)] for taxid, species in NCBI_SPECIES]
+    md.append(
+        "## Real NCBI species, NCBI into GTDB 232\n\n`ncbi.translate(taxid, gtdb, ...)` with nothing hidden: the genomes under the NCBI node vote with their GTDB species.\n\n"
+        + table(["NCBI species", *(label for label, _ in NCBI_SETTINGS)], rows)
+    )
+    rows, detail_n2g = [], {}
+    for taxid, species in NCBI_SPECIES:
+        leaf = ncbi.translate(taxid, gtdb, weight="leaf", ranks=(), min_informative=False, details=True)
+        genomes = ncbi.translate(taxid, gtdb, weight="genome", ranks=(), min_informative=False, details=True)
+        rows.append([f"{species} ({taxid})", f"{genomes.total:g}", f"{leaf.total:.6g}", vote_shares(leaf, "species"), vote_shares(leaf, "genus", 2), vote_shares(leaf, "family", 1)])
+        detail_n2g[species] = {"genomes": genomes.total, "leaf weight": leaf.total, "species": vote_shares(leaf, "species"), "genus": vote_shares(leaf, "genus", 2)}
+    md.append(
+        "### What the NCBI answers rest on\n\nThe votes of each NCBI species by GTDB node (leaf weights, so a node with many genomes does not outvote the rest; `genomes` is the number of genomes that vote): the three heaviest GTDB species, the two heaviest genera and the heaviest family, as a share of the weight.\n\n"
+        + table(["NCBI species", "genomes", "leaf weight", "GTDB species", "GTDB genera", "GTDB family"], rows)
+    )
+    detail["ncbi to gtdb"] = detail_n2g
     if args.releases:
         old, new = omnitax.open(args.releases, "gtdb:214.1"), omnitax.open(args.releases, "gtdb:232")
         inputs |= {"releases": [str(old), str(new)], "gtdb 214.1 files": dated(old.provenance["files"]), "gtdb 232 files (releases file)": dated(new.provenance["files"])}

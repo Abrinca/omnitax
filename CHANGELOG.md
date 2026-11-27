@@ -6,6 +6,16 @@ All notable changes to `omnitax` are documented here. The format follows
 
 ## [Unreleased]
 
+### Translation
+
+No default changed: the library behaves as in 0.1.0. What changed is what is measured and written down.
+
+- **NCBI → GTDB is measured** (`benchmarks/ncbi_to_gtdb.py`; leave-one-genome-out and leave-one-species-out with the GTDB lineage of the hidden genome as the truth, strict and lenient scores, held-out halves of the phyla, 4,800 whole-node and 1,000 leave-out comparisons against `Taxonomy.translate` with 0 mismatches). A rule fixed beforehand did not select any configuration over the plain rule (threshold 0.9, leaf weights, no ladder, no cap), so `("ncbi", "gtdb")` stays on `consensus.FALLBACK`. 87.8 % of the NCBI species are answered at the species rank, 9.9 % at the genus, 1.1 % at the family and 1.3 % higher; NCBI *Escherichia coli* (562) is answered as the family Enterobacteriaceae at 0.9 because 24.8 % of its leaf weight is in another GTDB genus (`results/clades.md`); at 0.7 and below the answer is `s__Escherichia coli`, which the leave-out numbers show is wrong for about a quarter of its genomes. Abstention and `exclude=` do nothing for a GTDB target.
+- **The GTDB → NCBI abstention guard was re-decided and stays 0.2**, which the held-out check does not support: the rule picks 0.3 on one half of the phyla and 0.2 on the other half and on the full set (the choice hangs on 0.28 points of strict precision). Abstention itself holds on both halves from phylum to genus.
+- **`cap=True` is measured** (new rows `... cap` of `translate_weights.py`): at the GTDB → NCBI default it raises strict precision by 0.8 points leaving a species out and 0.4 leaving a genome out for no yield. It stays off.
+- **A kingdom ladder is measured** (`translate_weights.py --ladder kingdom`, `results/kingdom/`): the kingdom of an answer is right for 98.9 % of the answers that reach it, 4 to 5 queries in 100 move from the domain to the kingdom, strict precision falls by 0.25 to 0.36 points. The default ladder stays `GTDB_RANKS`; pass `ranks=("domain", "kingdom", ...)` to use it.
+- Every number on the translation page is regenerated or removed; `benchmarks/README.md` commands run as written (`scratch/cache`). `benchmarks/clades.py` has NCBI species translated into GTDB with their vote shares.
+
 ## [0.1.0] - 2026-11-27
 
 First release. omnitax began as the NCBI taxonomy code of [sylphd](https://github.com/Abrinca/sylphd) and is now a library for several taxonomies. It is written with LLM coding agents, reviewed by a human, and largely untested in practice; APIs may change before 1.0. Linux only.

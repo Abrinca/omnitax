@@ -37,8 +37,12 @@ FALLBACK = Defaults(0.9, False)
 DEFAULTS: dict[tuple[str, str], Defaults] = {
     # GTDB 232 -> NCBI 2026-11, bacteria and archaea, leave-one-species-out and leave-one-genome-out: benchmarks/translate_weights.py
     # (results/translate_weights.md; 0.9 for naming, 0.8 is better for placing novel genomes, see benchmarks/README.md).  The measured
-    # configuration is this whole entry: ranks and exclusion were part of it.  ncbi -> gtdb and release -> release were not measured and use FALLBACK.
+    # configuration is this whole entry: ranks and exclusion were part of it.  The guard 0.2 is a judgement the held-out check does not support
+    # (half A picks 0.3, half B and the full set pick 0.2: benchmarks/results/translate_weights_heldout.md), kept as it was.
     ("gtdb", "ncbi"): Defaults(0.9, 0.2, GTDB_RANKS, True),
+    # ncbi -> gtdb was measured (benchmarks/ncbi_to_gtdb.py, results/ncbi_to_gtdb_heldout.md) and nothing is entered: the best configuration
+    # of the criterion (leaf, 0.9, cap) was not clearly better than FALLBACK on the held-out halves, and abstention, the ladder and exclusion do
+    # nothing for a GTDB target.  GTDB release -> release was not measured; it uses FALLBACK.
 }
 
 

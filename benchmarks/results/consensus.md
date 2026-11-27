@@ -369,4 +369,4 @@ precision = right / (predictions that reach the rank, truth has it); recall = ri
 | top=0.95 | 99.9 / 95.8 | 97.8 / 64.6 | 95.8 / 36.1 | 94.1 / 26.4 | 92.6 / 19.1 | 88.7 / 10.4 | 30.4 / 1.5 |
 | top=0.99 | 99.9 / 93.6 | 97.6 / 55.8 | 95.1 / 29.0 | 92.9 / 20.8 | 91.1 / 15.0 | 85.7 / 7.5 | 25.5 / 1.1 |
 
-Runtime 287 s, peak RSS 5628 MB.  Sample: {'logo': {'small_species_genomes': 222500, 'big_species': 22906, 'sampled': 20000}, 'lso': {'species': 197907}, 'verify': 'verify: 7008 comparisons (300 queries, 12 rules, formal and not), 0 mismatches', 'inputs': 'results/provenance.json'}
+Runtime 251 s, peak RSS 5627 MB.  Sample: {'logo': {'small_species_genomes': 222500, 'big_species': 22906, 'sampled': 20000}, 'lso': {'species': 197907}, 'verify': 'verify: 7008 comparisons (300 queries, 12 rules, formal and not), 0 mismatches', 'inputs': 'results/provenance.json'}

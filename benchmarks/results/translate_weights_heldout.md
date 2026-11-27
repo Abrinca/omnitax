@@ -56,3 +56,68 @@ The configuration with the highest yield among the 48 that keep the floor on the
 | precision >= 95 % | half B | genome t=0.9 f=0.0 | 95.01 | 76.87 | 2.58 | 95.53 | 76.24 | 3.28 | 96.05 | 79.72 | 3.24 |
 | strict precision >= 80 % | half A | leaf t=0.8 f=0.5 | 94.86 | 81.28 | 3.25 | 94.30 | 81.86 | 2.56 | 95.53 | 80.26 | 2.50 |
 | strict precision >= 80 % | half B | leaf t=0.8 f=0.5 | 94.30 | 81.86 | 2.56 | 94.86 | 81.28 | 3.25 | 96.05 | 79.72 | 3.24 |
+
+## The guard of GTDB → NCBI (min_informative), threshold 0.9, leaf weights
+
+Criterion (fixed in the README before looking): leaving a species out, keep the guards with a strict precision of at least 80 %, take the highest yield.  The guard replaces 0.2 only if both halves and the full set pick the same value.
+
+### Leave-one-species-out
+
+| guard | A: strict % | A: precision % | A: yield | B: strict % | B: precision % | B: yield | all: strict % | all: precision % | all: yield |
+|---|---|---|---|---|---|---|---|---|---|
+| off | 87.85 | 96.30 | 2.54 | 86.35 | 95.61 | 2.06 | 87.06 | 95.93 | 2.29 |
+| 0 | 76.16 | 95.94 | 3.32 | 77.32 | 95.41 | 2.57 | 76.77 | 95.66 | 2.92 |
+| 0.05 | 77.03 | 95.97 | 3.29 | 78.10 | 95.43 | 2.55 | 77.59 | 95.68 | 2.90 |
+| 0.1 | 77.61 | 96.00 | 3.28 | 78.71 | 95.46 | 2.54 | 78.19 | 95.71 | 2.89 |
+| 0.2 | 79.72 | 96.05 | 3.24 | 80.26 | 95.53 | 2.50 | 80.01 | 95.78 | 2.85 |
+| 0.3 | 81.08 | 96.15 | 3.21 | 82.10 | 95.64 | 2.45 | 81.62 | 95.88 | 2.81 |
+| 0.5 | 83.96 | 96.32 | 3.12 | 85.11 | 95.81 | 2.38 | 84.57 | 96.05 | 2.73 |
+
+### Leave-one-genome-out
+
+| guard | A: strict % | A: precision % | A: yield | B: strict % | B: precision % | B: yield | all: strict % | all: precision % | all: yield |
+|---|---|---|---|---|---|---|---|---|---|
+| off | 66.87 | 92.11 | 3.32 | 64.38 | 90.69 | 2.86 | 65.56 | 91.36 | 3.07 |
+| 0 | 76.63 | 94.56 | 3.49 | 76.53 | 93.76 | 2.74 | 76.58 | 94.14 | 3.10 |
+| 0.05 | 77.19 | 94.57 | 3.48 | 77.05 | 93.77 | 2.73 | 77.12 | 94.15 | 3.08 |
+| 0.1 | 77.56 | 94.58 | 3.47 | 77.47 | 93.78 | 2.72 | 77.52 | 94.16 | 3.07 |
+| 0.2 | 78.92 | 94.61 | 3.44 | 78.58 | 93.83 | 2.69 | 78.74 | 94.20 | 3.05 |
+| 0.3 | 79.99 | 94.68 | 3.42 | 79.91 | 93.90 | 2.66 | 79.95 | 94.27 | 3.02 |
+| 0.5 | 82.10 | 94.78 | 3.36 | 82.06 | 94.02 | 2.60 | 82.08 | 94.38 | 2.96 |
+
+### The picks
+
+| picked on | guard |
+|---|---|
+| A | 0.3 |
+| B | 0.2 |
+| all | 0.2 |
+
+Same value on both halves and the full set: **no**; the guard of the default stays unchanged.
+
+## `cap=True` against none
+
+`cap` lifts an answer finer than the GTDB clade that was asked (a genus, a family, ...) to that rank.
+
+| scenario | config | precision % | strict % | deeper % | mean rank | species % | yield | correct genus+ % |
+|---|---|---|---|---|---|---|---|---|
+| leaving a species out | genome t=0.5 off | 85.25 | 50.45 | 34.80 | 4.35 | 36.6 | 3.59 | 48.9 |
+| leaving a species out | genome t=0.5 off cap | 90.71 | 77.86 | 12.85 | 3.25 | 0.0 | 2.94 | 28.4 |
+| leaving a species out | leaf t=0.9 off | 95.93 | 87.06 | 8.87 | 2.48 | 9.3 | 2.29 | 18.3 |
+| leaving a species out | leaf t=0.9 off cap | 97.28 | 93.81 | 3.47 | 2.16 | 0.0 | 2.08 | 12.4 |
+| leaving a species out | leaf t=0.9 f=0.2 | 95.78 | 80.01 | 15.77 | 3.00 | 1.6 | 2.85 | 25.4 |
+| leaving a species out | leaf t=0.9 f=0.2 cap | 96.11 | 80.80 | 15.32 | 2.98 | 0.0 | 2.85 | 25.5 |
+| leaving a species out | leaf t=0.8 f=0.2 | 94.20 | 76.10 | 18.10 | 3.25 | 1.7 | 3.04 | 30.1 |
+| leaving a species out | leaf t=0.8 f=0.2 cap | 94.56 | 76.98 | 17.58 | 3.22 | 0.0 | 3.04 | 30.1 |
+| leaving a species out | genome t=0.9 f=0.2 | 95.38 | 79.80 | 15.57 | 3.00 | 2.0 | 2.83 | 24.4 |
+| leaving a species out | genome t=0.9 f=0.2 cap | 95.82 | 80.94 | 14.88 | 2.97 | 0.0 | 2.84 | 24.5 |
+| leaving a genome out | genome t=0.5 off | 84.78 | 41.88 | 42.90 | 4.76 | 55.7 | 3.93 | 57.2 |
+| leaving a genome out | genome t=0.5 off cap | 87.80 | 58.16 | 29.65 | 4.08 | 34.0 | 3.51 | 44.1 |
+| leaving a genome out | leaf t=0.9 off | 91.36 | 65.56 | 25.80 | 3.56 | 37.0 | 3.07 | 37.9 |
+| leaving a genome out | leaf t=0.9 off cap | 92.20 | 70.02 | 22.18 | 3.35 | 30.9 | 2.94 | 33.9 |
+| leaving a genome out | leaf t=0.9 f=0.2 | 94.20 | 78.74 | 15.46 | 3.26 | 9.6 | 3.05 | 30.5 |
+| leaving a genome out | leaf t=0.9 f=0.2 cap | 94.38 | 79.18 | 15.20 | 3.25 | 8.6 | 3.05 | 30.5 |
+| leaving a genome out | leaf t=0.8 f=0.2 | 93.27 | 76.46 | 16.82 | 3.41 | 9.8 | 3.16 | 33.0 |
+| leaving a genome out | leaf t=0.8 f=0.2 cap | 93.47 | 76.95 | 16.52 | 3.39 | 8.8 | 3.16 | 32.9 |
+| leaving a genome out | genome t=0.9 f=0.2 | 94.01 | 78.61 | 15.40 | 3.26 | 9.8 | 3.04 | 29.8 |
+| leaving a genome out | genome t=0.9 f=0.2 cap | 94.22 | 79.20 | 15.01 | 3.24 | 8.6 | 3.04 | 29.8 |

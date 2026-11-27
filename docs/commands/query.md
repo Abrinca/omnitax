@@ -51,7 +51,7 @@ stderr, nothing else on one line); wrong options give 2.
   - `--details`: adds `support` (the weight at or below the answer) and `total` (the weight that counted).
   - `--gca-gcf`, `--via KIND`, `--source`, `--to-source`: which keys join the two taxonomies, and which link sources count.
 
-  The defaults are those of the conversion, measured for GTDB 232 → NCBI only (the command and Python have the same ones). Both taxonomies need genome links (see [`build`](build.md#genomes-and-translation)); SILVA, Greengenes2 and Open Tree have none. For GTDB → NCBI the ladder and the exclusion are part of the measured configuration: with `--ranks none --exclude none --min-informative off`, a clade such as GTDB's *Arenimonas* comes out as *Gammaproteobacteria* where the defaults give *Arenimonas* ([details](../guides/translation.md#the-command-line-and-the-benchmark)).
+  The defaults are those of the conversion (the command and Python have the same ones): GTDB 232 → NCBI has a measured configuration; NCBI → GTDB was measured too and keeps the plain rule; nothing else was measured. Both taxonomies need genome links (see [`build`](build.md#genomes-and-translation)); SILVA, Greengenes2 and Open Tree have none. For GTDB → NCBI the ladder and the exclusion are part of the measured configuration: with `--ranks none --exclude none --min-informative off`, a clade such as GTDB's *Arenimonas* comes out as *Gammaproteobacteria* where the defaults give *Arenimonas* ([details](../guides/translation.md#the-command-line-and-the-benchmark)).
 
 ```bash
 omnitax lookup --db taxonomies.sqlite -t ncbi 562 "Homo sapiens"

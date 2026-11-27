@@ -49,6 +49,40 @@ The default placement's votes (after the lift, in leaf weights) grouped by their
 | g__Thiolapillus | family | Sedimenticolaceae 17; (above family) 2; Chromatiaceae 1 |
 | g__Thiolapillus | genus | Sedimenticola 15; (above genus) 3; Thiolapillus 2 |
 
+## Real NCBI species, NCBI into GTDB 232
+
+`ncbi.translate(taxid, gtdb, ...)` with nothing hidden: the genomes under the NCBI node vote with their GTDB species.
+
+| NCBI species | default (the pair's defaults) | 0.9, leaf, no ranks | 0.8 | 0.7 | 0.5 | 0.5, genome weights |
+|---|---|---|---|---|---|---|
+| Escherichia coli (562) | Enterobacteriaceae (family) | Enterobacteriaceae (family) | Enterobacteriaceae (family) | Escherichia coli (species) | Escherichia coli (species) | Escherichia coli (species) |
+| Staphylococcus aureus (1280) | Staphylococcus aureus (species) | Staphylococcus aureus (species) | Staphylococcus aureus (species) | Staphylococcus aureus (species) | Staphylococcus aureus (species) | Staphylococcus aureus (species) |
+| Mycobacterium tuberculosis (1773) | Mycobacterium tuberculosis (species) | Mycobacterium tuberculosis (species) | Mycobacterium tuberculosis (species) | Mycobacterium tuberculosis (species) | Mycobacterium tuberculosis (species) | Mycobacterium tuberculosis (species) |
+| Pseudomonas aeruginosa (287) | Pseudomonas aeruginosa (species) | Pseudomonas aeruginosa (species) | Pseudomonas aeruginosa (species) | Pseudomonas aeruginosa (species) | Pseudomonas aeruginosa (species) | Pseudomonas aeruginosa (species) |
+| Bacillus subtilis (1423) | Bacillus subtilis (species) | Bacillus subtilis (species) | Bacillus subtilis (species) | Bacillus subtilis (species) | Bacillus subtilis (species) | Bacillus subtilis (species) |
+| Salmonella enterica (28901) | Salmonella enterica (species) | Salmonella enterica (species) | Salmonella enterica (species) | Salmonella enterica (species) | Salmonella enterica (species) | Salmonella enterica (species) |
+| Klebsiella pneumoniae (573) | Klebsiella pneumoniae (species) | Klebsiella pneumoniae (species) | Klebsiella pneumoniae (species) | Klebsiella pneumoniae (species) | Klebsiella pneumoniae (species) | Klebsiella pneumoniae (species) |
+| Streptococcus pneumoniae (1313) | Streptococcus pneumoniae (species) | Streptococcus pneumoniae (species) | Streptococcus pneumoniae (species) | Streptococcus pneumoniae (species) | Streptococcus pneumoniae (species) | Streptococcus pneumoniae (species) |
+| Helicobacter pylori (210) | Helicobacter (genus) | Helicobacter (genus) | Helicobacter (genus) | Helicobacter (genus) | Helicobacter (genus) | Helicobacter (genus) |
+| Vibrio cholerae (666) | Vibrio cholerae (species) | Vibrio cholerae (species) | Vibrio cholerae (species) | Vibrio cholerae (species) | Vibrio cholerae (species) | Vibrio cholerae (species) |
+
+### What the NCBI answers rest on
+
+The votes of each NCBI species by GTDB node (leaf weights, so a node with many genomes does not outvote the rest; `genomes` is the number of genomes that vote): the three heaviest GTDB species, the two heaviest genera and the heaviest family, as a share of the weight.
+
+| NCBI species | genomes | leaf weight | GTDB species | GTDB genera | GTDB family |
+|---|---|---|---|---|---|
+| Escherichia coli (562) | 48713 | 2403 | Escherichia coli 72.3 %; ECMA0423 sp047199055 24.8 %; G047199095 sp047199095 1.4 % | Escherichia 72.8 %; ECMA0423 24.8 % | Enterobacteriaceae 100.0 % |
+| Staphylococcus aureus (1280) | 19447 | 4151 | Staphylococcus aureus 100.0 %; Mammaliicoccus sciuri_A 0.0 %; Staphylococcus haemolyticus 0.0 % | Staphylococcus 100.0 %; Mammaliicoccus 0.0 % | Staphylococcaceae 100.0 % |
+| Mycobacterium tuberculosis (1773) | 7692 | 1803 | Mycobacterium tuberculosis 100.0 %; Mycobacterium simiae 0.0 %; Mycobacterium avium 0.0 % | Mycobacterium 100.0 %; Bifidobacterium 0.0 % | Mycobacteriaceae 100.0 % |
+| Pseudomonas aeruginosa (287) | 12397 | 269 | Pseudomonas aeruginosa 100.0 %; Pseudomonas paraeruginosa 0.0 %; Aquipseudomonas juntendi 0.0 % | Pseudomonas 100.0 %; Aquipseudomonas 0.0 % | Pseudomonadaceae 100.0 % |
+| Bacillus subtilis (1423) | 1212 | 43 | Bacillus subtilis 95.2 %; Bacillus inaquosorum 2.4 %; Bacillus atrophaeus 2.3 % | Bacillus 100.0 %; Stenotrophomonas 0.0 % | Bacillaceae 100.0 % |
+| Salmonella enterica (28901) | 19470 | 1600 | Salmonella enterica 94.9 %; Salmonella arizonae 2.2 %; Salmonella diarizonae 1.7 % | Salmonella 100.0 %; Escherichia 0.0 % | Enterobacteriaceae 100.0 % |
+| Klebsiella pneumoniae (573) | 28153 | 371 | Klebsiella pneumoniae 99.5 %; Klebsiella quasipneumoniae 0.3 %; Klebsiella ornithinolytica 0.3 % | Klebsiella 100.0 %; CAIOHZ01 0.0 % | Enterobacteriaceae 100.0 % |
+| Streptococcus pneumoniae (1313) | 9658 | 299 | Streptococcus pneumoniae 100.0 %; Bacillus_A cereus 0.0 %; Streptococcus pneumoniae_F 0.0 % | Streptococcus 100.0 %; Bacillus_A 0.0 % | Streptococcaceae 100.0 % |
+| Helicobacter pylori (210) | 2764 | 422 | Helicobacter pylori_BU 42.2 %; Helicobacter pylori_C 19.5 %; Helicobacter pylori 12.6 % | Helicobacter 100.0 %; CAIJNA01 0.0 % | Helicobacteraceae 100.0 % |
+| Vibrio cholerae (666) | 2212 | 202 | Vibrio cholerae 100.0 %; Vibrio cholerae_D 0.0 %; Arthrobacter_D sp009728235 0.0 % | Vibrio 100.0 %; Arthrobacter_D 0.0 % | Vibrionaceae 100.0 % |
+
 ## GTDB 214.1 into 232, threshold 0.9 (the defaults of an unmeasured pair: plain voting, no ladder)
 
 Genome weights (a), leaf weights (c), and each with `cap=True` (b: never finer than the source node).

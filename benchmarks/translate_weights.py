@@ -280,6 +280,21 @@ def describe_halves(data: dict, half: dict) -> str:
     return "\n".join(lines)
 
 
+def capped(judge: Judge, found: np.ndarray, at: np.ndarray) -> np.ndarray:
+    """``cap=True`` as in the library: an answer finer than the GTDB clade that gave it (``at``, a level of ``GTDB_RANKS``) is lifted to its deepest
+    ancestor of a rank of ``GTDB_RANKS`` that is no finer than the clade.  Ranks that are not in ``GTDB_RANKS`` (a kingdom, in the kingdom ladder) are not on the
+    cap's ladder."""
+    on_ladder = [GTDB_RANKS.index(r) if r in GTDB_RANKS else None for r in base.LEVELS]
+    out = found.copy()
+    for ti, gi in np.argwhere(found > 0):
+        node, level = int(found[ti, gi]), int(at[ti, gi])
+        ancestors = judge.ranks(node)  # per rank of the benchmark's ladder, 0: none
+        ladder = [(on_ladder[j], x) for j, x in enumerate(ancestors) if x and on_ladder[j] is not None]  # coarse to fine
+        if ladder and ladder[-1][0] > level:
+            out[ti, gi] = next((x for k, x in reversed(ladder) if k <= level), node)
+    return out
+
+
 def run(data: dict, judge: Judge, n_sample: int, seed: int, abstain: bool, res: Results, limit: int | None = None):
     """One pass: plain votes (``abstain`` False, one guard: off) or lifted votes with abstention (every guard).  Every query is also
     counted in the scenario of the half (``logo:A``, ``lso:B``, ...) that its GTDB phylum belongs to (see :func:`halves`)."""
@@ -291,10 +306,13 @@ def run(data: dict, judge: Judge, n_sample: int, seed: int, abstain: bool, res: 
     small, picked = select_logo(data["genomes"], random.Random(seed), n_sample)
     small = small[:limit]
 
-    def record(scenarios, mode, found, truths) -> None:
-        for ti, thr in enumerate(THRESHOLDS):
-            for gi, g in enumerate(guards):
-                res.add(scenarios, (mode, thr, g if abstain else None), int(found[ti, gi]), truths)
+    def record(scenarios, mode, walked, truths) -> None:
+        found, at = walked
+        for cap in (False, True):
+            hit = capped(judge, found, at) if cap else found
+            for ti, thr in enumerate(THRESHOLDS):
+                for gi, g in enumerate(guards):
+                    res.add(scenarios, (mode, thr, g if abstain else None, *((True,) if cap else ())), int(hit[ti, gi]), truths)
 
     for stratum, members in (("logo_small", small), ("logo_sample", picked)):
         for i in members:  # leave-one-genome-out: the species minus the genome, then upwards
@@ -303,7 +321,7 @@ def run(data: dict, judge: Judge, n_sample: int, seed: int, abstain: bool, res: 
             if first:
                 res.truth(scenarios, [(node, 1.0)])
             for mode in MODES:
-                record(scenarios, mode, leave_one_genome_out(t, mode, sid, node, THRESHOLDS, guards)[0], [(node, 1.0)])
+                record(scenarios, mode, leave_one_genome_out(t, mode, sid, node, THRESHOLDS, guards), [(node, 1.0)])
     log("leave-one-genome-out done", len(small), len(picked))
     truths: dict = defaultdict(Counter)
     for sid, node, elig in data["genomes"]:
@@ -316,7 +334,7 @@ def run(data: dict, judge: Judge, n_sample: int, seed: int, abstain: bool, res: 
         if first:
             res.truth(scenarios, queries)
         for mode in MODES:
-            record(scenarios, mode, leave_one_species_out(t, mode, sid, THRESHOLDS, guards)[0], queries)
+            record(scenarios, mode, leave_one_species_out(t, mode, sid, THRESHOLDS, guards), queries)
     log("leave-one-species-out done", len(truths))
     return t
 
@@ -324,13 +342,17 @@ def run(data: dict, judge: Judge, n_sample: int, seed: int, abstain: bool, res: 
 # -- reports ------------------------------------------------------------------
 
 
-def configs() -> list[tuple]:
-    return [(mode, thr, g) for g in (None, *GUARDS) for thr in THRESHOLDS for mode in MODES]
+def configs(caps=(False,)) -> list[tuple]:
+    """``(weight, threshold, guard)``, and a fourth element ``True`` for the configurations with ``cap=True`` (``caps=(False, True)``)."""
+    return [(mode, thr, g, *((True,) if cap else ())) for cap in caps for g in (None, *GUARDS) for thr in THRESHOLDS for mode in MODES]
+
+
+ALL = (False, True)
 
 
 def label(config: tuple) -> str:
-    mode, thr, g = config
-    return f"{mode} t={thr} " + ("off" if g is None else f"f={g}")
+    mode, thr, g, *cap = config
+    return f"{mode} t={thr} " + ("off" if g is None else f"f={g}") + (" cap" if cap else "")
 
 
 def stats(res: Results, judge: Judge, scenario: str, config: tuple) -> Stats:
@@ -343,6 +365,51 @@ PLAIN = ("leaf", 0.9, None)  # the same without abstention
 OLD = ("genome", 0.5, None)  # one vote per genome, threshold 0.5, no abstention
 #: How a configuration is picked on one half of the phyla: the highest yield among those that keep a floor on the share of predictions that are not wrong ("precision"), or correct ("strict").
 CRITERIA = (("precision >= 95 %", "precision", 0.95), ("strict precision >= 80 %", "strict", 0.80))
+
+
+GUARD_GRID = (None, 0.0, 0.05, 0.1, 0.2, 0.3, 0.5)  # off (plain voting), then the guards
+GUARD_FLOOR = 0.80  # strict precision, leave-one-species-out (README: "How the guard of GTDB -> NCBI is decided")
+
+
+def guard_decision(res: Results, judge: Judge) -> tuple[str, dict]:
+    """The guard at threshold 0.9 and leaf weights: on each half and on the full set the guard with the highest yield among those whose strict
+    precision leaving a species out is at least ``GUARD_FLOOR``; it replaces the current default only if the three picks are the same.  Returns the
+    markdown and ``{"picks": {"A": g, "B": g, "all": g}, "consistent": bool}``."""
+    name = lambda g: "off" if g is None else f"{g:g}"  # noqa: E731
+    picks, md = {}, ["## The guard of GTDB \u2192 NCBI (min_informative), threshold 0.9, leaf weights"]
+    md.append(f"Criterion (fixed in the README before looking): leaving a species out, keep the guards with a strict precision of at least {100 * GUARD_FLOOR:.0f} %, take the highest yield.  The guard replaces 0.2 only if both halves and the full set pick the same value.")
+    for scenario, title in (("lso", "Leave-one-species-out"), ("logo", "Leave-one-genome-out")):
+        rows = []
+        for g in GUARD_GRID:
+            cells = []
+            for part in ("A", "B", ""):
+                s = summary(stats(res, judge, f"{scenario}:{part}" if part else scenario, ("leaf", 0.9, g)))
+                cells += [f"{100 * s['strict']:.2f}", f"{100 * s['precision']:.2f}", f"{s['yield_']:.2f}"]
+            rows.append([name(g), *cells])
+        md.append(f"### {title}\n\n" + table(rows, ["guard", "A: strict %", "A: precision %", "A: yield", "B: strict %", "B: precision %", "B: yield", "all: strict %", "all: precision %", "all: yield"]))
+    for part, scenario in (("A", "lso:A"), ("B", "lso:B"), ("all", "lso")):
+        scored = {g: summary(stats(res, judge, scenario, ("leaf", 0.9, g))) for g in GUARD_GRID}
+        ok = [g for g, s in scored.items() if s["strict"] >= GUARD_FLOOR]
+        picks[part] = max(ok, key=lambda g: (round(scored[g]["yield_"], 6), name(g))) if ok else "none"
+    consistent = picks["A"] == picks["B"] == picks["all"] and picks["all"] != "none"
+    md.append(
+        "### The picks\n\n"
+        + table([[part, name(g) if g != "none" else g] for part, g in picks.items()], ["picked on", "guard"])
+        + f"\n\nSame value on both halves and the full set: **{'yes' if consistent else 'no'}**; the guard of the default stays {'unchanged' if not consistent or picks['all'] == 0.2 else 'to be replaced by ' + name(picks['all'])}."
+    )
+    return "\n\n".join(md) + "\n", {"picks": picks, "consistent": consistent}
+
+
+def cap_report(res: Results, judge: Judge) -> str:
+    """``cap=True`` against none, for a few configurations."""
+    rows = []
+    for scenario, title in (("lso", "leaving a species out"), ("logo", "leaving a genome out")):
+        for config in (OLD, PLAIN, DEFAULT, ("leaf", 0.8, 0.2), ("genome", 0.9, 0.2)):
+            for cap in (False, True):
+                c = (*config, True) if cap else config
+                s = summary(stats(res, judge, scenario, c))
+                rows.append([title, label(c), f"{100 * s['precision']:.2f}", f"{100 * s['strict']:.2f}", f"{100 * s['deeper']:.2f}", f"{s['mean_rank']:.2f}", f"{100 * s['species']:.1f}", f"{s['yield_']:.2f}", f"{100 * s['correct_genus_plus']:.1f}"])
+    return "## `cap=True` against none\n\n`cap` lifts an answer finer than the GTDB clade that was asked (a genus, a family, ...) to that rank.\n\n" + table(rows, ["scenario", "config", "precision %", "strict %", "deeper %", "mean rank", "species %", "yield", "correct genus+ %"]) + "\n"
 
 
 def heldout(res: Results, judge: Judge, description: str) -> str:
@@ -368,7 +435,7 @@ def heldout(res: Results, judge: Judge, description: str) -> str:
         for half in "AB":
             for config in (PLAIN, DEFAULT):
                 rows.append(base.rank_row(f"half {half}: {label(config)}", stats(res, judge, f"{scenario}:{half}", config)))
-        md.append(f"### {title}, by half: precision / recall (%) at each rank\n\n" + table(rows, ["config", *GTDB_RANKS]))
+        md.append(f"### {title}, by half: precision / recall (%) at each rank\n\n" + table(rows, ["config", *base.LEVELS]))
     rows = []
     for name, key, floor in CRITERIA:
         for chosen_on, other in (("A", "B"), ("B", "A")):
@@ -385,7 +452,8 @@ def heldout(res: Results, judge: Judge, description: str) -> str:
         "The configuration with the highest yield among the 48 that keep the floor on the picking half; its numbers there, then on the held-out half (the other one), then those of the default on the held-out half.\n\n"
         + table(rows, ["criterion", "picked on", "picked", "pick: precision %", "pick: strict %", "pick: yield", "held out: precision %", "held out: strict %", "held out: yield", "default, held out: precision %", "default: strict %", "default: yield"])
     )
-    return "\n\n".join(md) + "\n"
+    guard_md, _ = guard_decision(res, judge)
+    return "\n\n".join(md) + "\n\n" + guard_md + "\n" + cap_report(res, judge)
 
 
 def report(res: Results, judge: Judge, info: dict, runtime: float, rss: float, outdir: Path) -> str:
@@ -394,22 +462,22 @@ def report(res: Results, judge: Judge, info: dict, runtime: float, rss: float, o
     header = ["config", "precision %", "strict %", "deeper %", "none %", "mean rank", "species %", "genus+ %", "yield", "correct genus+ %"]
     for scenario, title in titles:
         rows = []
-        for config in configs():
+        for config in configs(ALL):
             s = summary(stats(res, judge, scenario, config))
             rows.append([label(config), f"{100 * s['precision']:.2f}", f"{100 * s['strict']:.2f}", f"{100 * s['deeper']:.2f}", f"{100 * s['none']:.2f}", f"{s['mean_rank']:.2f}", f"{100 * s['species']:.1f}", f"{100 * s['genus_plus']:.1f}", f"{s['yield_']:.2f}", f"{100 * s['correct_genus_plus']:.1f}"])
         md.append(f"### {title}\n\nn = {sum(res.truths[scenario].values()):.0f}; precision = not wrong (correct + deeper) / predicted.\n\n" + table(rows, header))
     for scenario, title in titles[:2]:
-        rows = [base.rank_row(label(c), stats(res, judge, scenario, c)) for c in configs()]
-        md.append(f"### {title}: precision / recall (%) at each rank\n\nprecision = right / (predictions that reach the rank, truth has it); recall = right / (truths that have the rank).\n\n" + table(rows, ["config", *GTDB_RANKS]))
+        rows = [base.rank_row(label(c), stats(res, judge, scenario, c)) for c in configs(ALL)]
+        md.append(f"### {title}: precision / recall (%) at each rank\n\nprecision = right / (predictions that reach the rank, truth has it); recall = right / (truths that have the rank).\n\n" + table(rows, ["config", *base.LEVELS]))
     md.append(f"Runtime {runtime:.0f} s, peak RSS {rss / 1024:.0f} MB.  Queries: {info}")
     text = "\n\n".join(md) + "\n"
     (outdir / "translate_weights.md").write_text(text)
     with open(outdir / "translate_weights.csv", "w") as out:
-        out.write("scenario,weight,threshold,min_informative,n,correct,deeper,wrong,none," + ",".join(f"{f}_{r}" for f in ("pred", "elig", "judged", "right") for r in GTDB_RANKS) + "\n")
+        out.write("scenario,weight,threshold,min_informative,cap,n,correct,deeper,wrong,none," + ",".join(f"{f}_{r}" for f in ("pred", "elig", "judged", "right") for r in base.LEVELS) + "\n")
         for scenario in [t for t, _ in titles] + list(HALF_SCENARIOS):
-            for config in configs():
+            for config in configs(ALL):
                 c = stats(res, judge, scenario, config)
-                out.write(f"{scenario},{config[0]},{config[1]},{'off' if config[2] is None else config[2]},{c.n:.4f},{c.ok:.4f},{c.deeper:.4f},{c.wrong:.4f},{c.none:.4f}," + ",".join(f"{x:.4f}" for f in (c.ph, c.elig, c.judged, c.right) for x in f) + "\n")
+                out.write(f"{scenario},{config[0]},{config[1]},{'off' if config[2] is None else config[2]},{int(len(config) > 3)},{c.n:.4f},{c.ok:.4f},{c.deeper:.4f},{c.wrong:.4f},{c.none:.4f}," + ",".join(f"{x:.4f}" for f in (c.ph, c.elig, c.judged, c.right) for x in f) + "\n")
     return text
 
 
@@ -439,26 +507,28 @@ def verify(tables: dict, data: dict, args, n: int, seed: int) -> list[str]:
                     for g in guards:
                         t = tables[abstain]
                         mine = int(t.clade(mode, (lvl, cid)).place(t, {}, {}, 0.0, [thr], [g if g is not None else -1.0], abstain)[0, 0])
-                        ref = gtdb.translate(cid, target, weight=mode, threshold=thr, min_informative=False if g is None else g, ranks=GTDB_RANKS, exclude=ncbi.uninformative)
-                        if abstain and g == 0.2:  # the library default is this configuration
-                            default = gtdb.translate(cid, target, weight=mode, threshold=thr)
+                        for cap in (False, True):
+                            hit = int(capped(t.judge, np.array([[mine]]), np.array([[lvl]]))[0, 0]) if cap else mine
+                            ref = gtdb.translate(cid, target, weight=mode, threshold=thr, min_informative=False if g is None else g, ranks=base.LEVELS, exclude=ncbi.uninformative, cap=cap)
+                            if abstain and g == 0.2 and not cap:  # the library default is this configuration
+                                default = gtdb.translate(cid, target, weight=mode, threshold=thr, **({} if base.LEVELS == GTDB_RANKS else {"ranks": base.LEVELS}))  # nothing else given: the pair's defaults
+                                checked += 1
+                                if (default.id if default else None) != (ref.id if ref else None):
+                                    bad += 1
+                                    log("MISMATCH default", cid, mode, thr, "omnitax default", default, "min_informative=0.2", ref)
                             checked += 1
-                            if (default.id if default else None) != (ref.id if ref else None):
+                            if (str(hit) if hit else None) != (ref.id if ref else None):
                                 bad += 1
-                                log("MISMATCH default", cid, mode, thr, "omnitax default", default, "min_informative=0.2", ref)
-                        checked += 1
-                        if (str(mine) if mine else None) != (ref.id if ref else None):
-                            bad += 1
-                            if bad <= 8:
-                                log("MISMATCH", cid, mode, thr, g, "omnitax", ref, "bench", mine)
-    lines = [f"verify, whole clades: {checked} comparisons ({min(n, len(clades))} clades, both weights, thresholds 0.5 and 0.9, off and guards 0 and 0.2, plus the bare default call), {bad} mismatches"]
+                                if bad <= 8:
+                                    log("MISMATCH", cid, mode, thr, g, cap, "omnitax", ref, "bench", hit)
+    lines = [f"verify, whole clades: {checked} comparisons ({min(n, len(clades))} clades, both weights, thresholds 0.5 and 0.9, off and guards 0 and 0.2, with and without cap, plus the bare default call), {bad} mismatches"]
     log(lines[0])
     lines.append(verify_leave_out(tables, data, gtdb, ncbi, links, rng, n))
     return lines
 
 
 #: The configurations of the leave-out check: (weight, threshold, guard; None: abstention off).
-LEAVE_OUT_CONFIGS = (DEFAULT, ("genome", 0.5, None), ("leaf", 0.8, 0.2), ("leaf", 0.9, None), ("genome", 0.9, 0.0))
+LEAVE_OUT_CONFIGS = (DEFAULT, ("genome", 0.5, None), ("leaf", 0.8, 0.2), ("leaf", 0.9, None), ("genome", 0.9, 0.0), ("leaf", 0.9, 0.2, True), ("genome", 0.8, None, True))
 FAMILY_LIMIT = 3000  # genomes: the clade of the check is the family of the query, so only queries whose family is of this size or smaller are checked
 
 
@@ -491,7 +561,7 @@ def verify_leave_out(tables: dict, data: dict, gtdb, ncbi, links: list, rng: ran
         sid = species_of[genome_key(link.key)]
         taxon = ncbi.get(link.node)
         chain = taxon.lineage() if taxon else []
-        node = next((int(t.id) for t in reversed(chain) if t.rank in GTDB_RANKS), 0)
+        node = next((int(t.id) for t in reversed(chain) if t.rank in base.LEVELS), 0)
         if not node or any(t.id in unin for t in chain) or sid not in plain.tax:
             continue
         guard = [DEFAULT[2]]
@@ -507,17 +577,19 @@ def verify_leave_out(tables: dict, data: dict, gtdb, ncbi, links: list, rng: ran
         for fam, sid, node, link in queries:
             hidden = {link.key} if kind == "genome" else {lk.key for lk in small[fam] if species_of[genome_key(lk.key)] == sid}
             target = ncbi_small.with_links([lk for lk in small[fam] if lk.key not in hidden])
-            for mode, thr, g in LEAVE_OUT_CONFIGS:
+            for mode, thr, g, *cap in LEAVE_OUT_CONFIGS:
                 abstain = g is not None
                 t, guards = tables[abstain], [g if g is not None else -1.0]
                 found, at = leave_one_genome_out(t, mode, sid, node, [thr], guards) if kind == "genome" else leave_one_species_out(t, mode, sid, [thr], guards)
+                if cap:
+                    found = capped(t.judge, found, at)
                 mine, level = int(found[0, 0]), int(at[0, 0])
                 if level < 4:  # nothing found at the family or finer (the copy holds no more than the family)
                     skipped += 1
                     continue
                 ref = None
                 for lvl in range(6 if kind == "genome" else 5, 3, -1):  # the walk, in the library
-                    ref = gtdb.translate(data["lineage"][sid][lvl], target, weight=mode, threshold=thr, min_informative=False if g is None else g)
+                    ref = gtdb.translate(data["lineage"][sid][lvl], target, weight=mode, threshold=thr, min_informative=False if g is None else g, ranks=base.LEVELS, cap=bool(cap))
                     if ref:
                         break
                 checked += 1
@@ -544,9 +616,12 @@ def main() -> None:
     ap.add_argument("--verify", type=int, default=0, help="cross-check N random clades against Taxonomy.translate")
     ap.add_argument("--limit", type=int, help="only the first N queries of the small-species and species scenarios (a quick look)")
     ap.add_argument("--only", choices=("plain", "abstention"), help="run one pass only (for a quick look)")
+    ap.add_argument("--ladder", choices=("gtdb", "kingdom"), default="gtdb", help="the ranks that answers and truths are lifted to: GTDB's seven, or with NCBI's kingdom between domain and phylum (use another --cache and --out)")
     args = ap.parse_args()
     outdir = Path(args.out)
     outdir.mkdir(parents=True, exist_ok=True)
+    if args.ladder == "kingdom":
+        base.set_ladder(("domain", "kingdom", *GTDB_RANKS[1:]))
     cache = Path(args.cache) if args.cache else None
     if cache and cache.exists():
         data = pickle.loads(cache.read_bytes())
