@@ -237,7 +237,7 @@ class TestRemoteStore:
 
 
 class TestTheFile:
-    """What the server does when its file is locked, gone, replaced or not what it was."""
+    """What the server does when its file is gone, replaced or not what it was."""
 
     @pytest.fixture
     def served(self, tmp_path):
@@ -245,45 +245,14 @@ class TestTheFile:
         omnitax.load("custom", "t", files=["tests/data/custom.tsv"]).save(path)
         return path
 
-    def test_the_file_is_a_wal_file_so_a_stream_that_is_half_read_does_not_stop_a_write(self, served) -> None:
+    def test_a_half_read_stream_does_not_delay_a_build_and_finishes_with_the_old_file(self, served) -> None:
         with TestClient(create_app(served)) as client, client.stream("GET", "/custom:t/rows/nodes") as stream:
-            next(stream.iter_lines())  # one line read, the response is open
-            omnitax.load("custom", "u", files=["tests/data/custom.tsv"]).save(served)  # writes at once (a rollback journal would wait for the reader)
-            assert {e["label"] for e in client.get("/taxonomies").json()["taxonomies"]} == {"custom:t", "custom:u"}
-
-    def test_health_answers_and_nodes_say_503_while_the_file_is_locked(self, served, monkeypatch) -> None:
-        import sqlite3
-        import threading
-
-        import omnitax.sqlite as sqlite_module
-
-        entered, real_open = threading.Event(), sqlite_module._open
-
-        def open_and_say(path):
-            entered.set()  # a request has reached the file (and waits for the lock in a moment)
-            return real_open(path)
-
-        monkeypatch.setattr(sqlite_module, "BUSY_SECONDS", 1.5)
-        with TestClient(create_app(served)) as client:
-            lock = sqlite3.connect(served, isolation_level=None)
-            lock.execute("PRAGMA journal_mode = DELETE")  # (a file of another mode: the lock of an EXCLUSIVE transaction stops readers)
-            lock.execute("BEGIN EXCLUSIVE")
-            try:
-                monkeypatch.setattr(sqlite_module, "_open", open_and_say)
-                answers: list = []
-                thread = threading.Thread(target=lambda: answers.append(client.post("/custom:t/nodes", json={"ids": ["A"]})))
-                thread.start()
-                assert entered.wait(30)
-                for _ in range(20):  # the event loop is free while the request waits (a blocked one would answer after the wait, as a 503 would)
-                    assert client.get("/health").json()["status"] == "ok" and thread.is_alive()
-                thread.join()
-                assert answers[0].status_code == 503 and "locked" in answers[0].json()["error"] and answers[0].headers["retry-after"] == "5"
-                monkeypatch.setattr(sqlite_module, "BUSY_SECONDS", 0.2)
-                assert client.get("/custom:t/rows/nodes").status_code == 503  # a stream says so before its status is sent
-            finally:
-                lock.execute("ROLLBACK")
-                lock.close()
-            assert client.post("/custom:t/nodes", json={"ids": ["A"]}).status_code == 200  # and then it is fine
+            lines = stream.iter_lines()
+            next(lines)  # one line read, the response is open
+            omnitax.load("custom", "u", files=["tests/data/custom.tsv"]).save(served)  # the build does not wait for it: a file is replaced, never locked
+            assert {e["label"] for e in client.get("/taxonomies").json()["taxonomies"]} == {"custom:t", "custom:u"}  # new requests read the new file
+            assert len(list(lines)) > 0  # and the stream ends on the file it began on
+        assert sorted(p.name for p in served.parent.iterdir()) == ["t.sqlite"]
 
     def test_a_file_that_is_gone_or_foreign_is_a_503_and_a_file_that_comes_back_is_served(self, served) -> None:
         with TestClient(create_app(served)) as client:
@@ -331,11 +300,9 @@ def test_what_the_stores_raise_is_a_status() -> None:
 
     assert _refusal(TaxonomyGone("no taxonomy")).status == 404 and _refusal(ValueError("bad")).status == 400
     assert all(_refusal(error).status == 503 for error in (FileChanged("x"), FileNotFoundError("x"), LayoutError("x", None)))
-    busy = sqlite3.OperationalError("database is locked")
-    busy.sqlite_errorcode = 5  # type: ignore[attr-defined]
     unreadable = _refusal(sqlite3.OperationalError("/x/t.sqlite: unable to open database file"))
     assert unreadable.status == 503 and "unable to open database file" in str(unreadable)  # what SQLite said, as it said it
-    assert _refusal(busy).status == 503 and _refusal(KeyError("bug")) is None
+    assert _refusal(KeyError("bug")) is None
 
 
 def test_a_taxonomy_that_goes_between_the_listing_and_the_store_is_a_404(tmp_path, monkeypatch) -> None:

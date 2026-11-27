@@ -4,41 +4,36 @@
 addressed as `kind:version`. The layout is versioned by its own text (`PRAGMA user_version` is a CRC of the DDL, `omnitax.schema.LAYOUT`, so it changes whenever the tables or indexes do; comments and white space of the DDL are not part of it); a file of
 another layout, or any other SQLite file, is refused with a message.
 
-## Reading
+## Reading and writing: a file is replaced, never modified
 
-A reader never writes: its connections are `query_only`. It opens the file read-write (`mode=rw`) where the file and its directory can be written, because only a connection that could write removes the `-wal` and `-shm` files when it is the last one to close (see below); otherwise it opens it `mode=ro`, and on a medium that cannot be written at all `immutable`. A store keeps a few connections of its own and lends one to each call; a
-stream (`rows`, `subtree`, ...) keeps its connection until it ends, whichever thread asks for the next row. What a store knows of its
-taxonomy (its row id, the ids of its name classes and link sources, its caches) is a *view* of the file, and every call first checks that the file
-is the one the view was made of (the same file, not one renamed over it: a write into it, of any taxonomy, does not make it another; and the taxonomy still has the row id it had):
+**A file is never written in place.** A write (a new file, a taxonomy added or replaced, `Taxonomy.save`) copies the file aside to `FILE.PID.RANDOM.part` (nothing for a new
+file), writes into the copy in one transaction, flushes it and renames it over `FILE`. So a file at rest is an ordinary SQLite file (`journal_mode=DELETE`): one file, no `-wal`, `-shm`
+or `-journal`, readable by any SQLite client with a plain read-only connection (also from a read-only mount), and nothing is ever locked against a reader. A reader that holds the old
+file (a half-read `rows()` stream, a request that began before the rename) reads a complete, consistent old file for as long as it likes, and does not delay a build; the old file goes
+when its last connection closes.
 
-Each call reads in one transaction (a snapshot), and checks the taxonomy's row id inside it, so a call answers from the taxonomy as it was when the call began, or is read again on the new one; it is never answered from half of a replacement.
+A **reader** opens the file `mode=ro`. A store keeps a few connections and lends one to each call; a stream (`rows`, `subtree`, ...) keeps its connection until it ends, whichever thread
+asks for the next row. What a store knows of its taxonomy (its row id, the ids of its name classes and link sources, its caches) is a *view* of one file and stays true for the life of
+that file. Each call first looks whether the path is still the same file (device, inode and modification time), so a store, and a running `omnitax serve`, follows its path to a new file on
+its next call with no restart; calls and streams that began earlier finish on the old file:
 
-- the file was **written again** (the taxonomy replaced, another added), or **renamed over**: the next call makes a new view and
-  answers from the new file; calls and streams that are running finish on the file they began on;
-- the file has **no taxonomy of that label any more**: the call raises `KeyError`, it never answers from another taxonomy;
-- the file is **missing**: `FileNotFoundError`; **not an omnitax file of this layout**: `LayoutError` (only for what is one: SQLite's "not a database", or no `taxonomy` table); any other error of SQLite (a read-only directory that has an empty `-wal` and no `-shm`, a disk error) is raised as itself, with the file's path in its message; **locked** by another connection for
-  20 seconds: `sqlite3.OperationalError` ("database is locked"; this cannot happen to a reader of a WAL file, see below);
-  replaced between two steps of one call: `FileChanged` (a retry reads the new one; calls retry once themselves).
+- the new file has **no taxonomy of that label**: `KeyError` (a server answers `404`), never an answer from another taxonomy;
+- the file is **missing**: `FileNotFoundError`; **not an omnitax file of this layout**: `LayoutError`; any other error of SQLite (a disk error, a corrupt file) is raised as itself, with the
+  file's path in its message. Nothing can lock a reader out, so there is no "busy".
 
-## Concurrency and the side files
+A **writer** (`write_taxonomy`, behind `omnitax build` and `Taxonomy.save`):
 
-Files are in **WAL mode** (a mode of the file, kept in its header): a reader never waits for the writer and the writer never waits
-for a reader, so a half-read export does not stop a build, and a build (or the `VACUUM` after a replacement) does not stop `omnitax serve`. There is one
-writer at a time: a second build into the same file waits 60 seconds and then fails with "is being written by another process".
-What this means for the files:
+- **takes turns**: the writes into one directory take an exclusive `flock` on the directory (it leaves no file behind and ends with the process), so the second waits for the first (up to
+  10 minutes, then "is being written by another process") and then builds on the file the first one published: two builds of one path both land;
+- **copies, writes, renames**: the part is flushed (`fsync`), given the mode of the file it replaces, renamed over `FILE`, and the directory is flushed. The owner of the new file is the writer's
+  (it cannot be kept without privileges). A path that is a symlink is resolved first, so `current.sqlite -> ncbi-2026-11.sqlite` keeps pointing at the file that was replaced;
+- **is killed**: `FILE` is as it was; a `.part` may remain, and the next write into that path removes it;
+- **needs room** for a second copy of the file unless the file system shares blocks. A taxonomy of the same `kind:version` is deleted and the new one written in the same transaction,
+  so the new one reuses its pages: the file does not grow when a taxonomy is rebuilt, and does not shrink either.
 
-- A file that is open (by a build, a server or a Python session) has `FILE-wal` and `FILE-shm` files beside it. **When the last connection to the file
-  closes, in any process, SQLite moves what is in `-wal` into `FILE` and removes both**: after `omnitax build`, after `omnitax lookup`, after `omnitax serve` has
-  stopped and after `Taxonomy.close()`, nothing is beside the file. While a server or another process has it open they are there, and they hold
-  what is not yet in `FILE` (the newest commit may be only in `-wal`): **copy a file only when nothing has it open**, or copy it with `Taxonomy.save` (a copy made by the
-  library is a single file).
-- Where the last reader cannot clean up, the files stay: a file that is write-protected (`chmod 444`) in a directory that can be written, a process that was killed. They are
-  harmless (a later connection that can write checkpoints and removes them), and `.gitignore` of this repository ignores `*.sqlite-*`.
-- A file written by `omnitax build` into a path that does not exist is complete in itself when it appears: there are no side files until a reader opens it.
-- The file must be on a **local disk**: WAL needs shared memory between the processes, which network file systems do not give.
-- A file on a medium that cannot be written (a read-only mount, a read-only container volume) cannot get its `-shm` file: it is then opened
-  `immutable`, which reads the file as it is and does not look at a `-wal` beside it. Such a file has to be complete (checkpointed: any file that
-  nothing has open is), and must not change while it is read.
+**Files of 0.1.1 and older** are in WAL mode at rest. They are read as before (SQLite's own rules: a WAL file in a directory that cannot be written may not be readable), and a write into one is refused with the
+name of the file and what to do: rebuild it, or run `sqlite3 FILE "PRAGMA journal_mode=DELETE"` once. Files of this version are read by 0.1.0 and 0.1.1, also behind their servers, which follow the new
+file by its inode.
 
 ## Tables
 
@@ -158,13 +153,7 @@ substring search then behaves as prefix search and fuzzy search is an error; `ft
 
 ## Writing
 
-`write_taxonomy` (behind `Taxonomy.save` and `omnitax build`) adds a taxonomy in **one transaction**:
-a taxonomy of the same `kind:version` is deleted in the same transaction, so a failure (also a tree that is not one, see above) leaves the
-file as it was, and readers see the old or the new taxonomy, never half of one. A file that does
-not exist yet is written next to its path (to a name of its own, `FILE.PID.RANDOM.part`, so that two builds of one path do not meet; no syncs, and
-a journal in memory, much faster), switched to WAL, written to the disk (`fsync`) and put in place with a hard link (which, unlike a rename, never replaces a file that is there) and the directory is synced too, so a failed first
-build leaves nothing and a crash leaves a file or none. If another build made the path while this one ran, this one fails with `FileExistsError` ("made by another build") and loses
-nothing silently: the other's taxonomies are in the file and this one is not (`Taxonomy.save` then writes into that file instead). On a file system without hard links the file is renamed. After a **replacement** the file is
-`VACUUM`ed, so it shrinks to what it holds (this needs free disk space of about the file's size; adding a new taxonomy does not). The
-taxonomy is written when the `VACUUM` starts: one that fails (no room) is logged as a warning and does not fail the write, the file just keeps the room of
-the old copy. Readers are not held up by it (WAL), but the `-wal` file grows about as much as the file.
+`write_taxonomy` (behind `Taxonomy.save` and `omnitax build`) is described [above](#reading-and-writing-a-file-is-replaced-never-modified): it writes a taxonomy into a part
+file in **one transaction**, so a failure (also a tree that is not one, see above) leaves the published file as it was, and readers see the old or the new taxonomy, never half of one.
+`Taxonomy.save` of a taxonomy that was built into a temporary file (it holds it alone) to a path that does not exist copies that file (and adds the fuzzy index to the copy if it has
+none) instead of writing it again; if the path appeared meanwhile it writes into that file instead.

@@ -1,24 +1,27 @@
 """Writing taxonomies into a SQLite file (read by :mod:`omnitax.sqlite`).
 
-One file holds any number of taxonomies, each addressed by ``kind:version``.  Every
-table is keyed by the row id of its ``taxonomy``.  Adding a taxonomy that exists
-replaces it, all in one transaction, so a failed write leaves the file as it was (a replacement is
-followed by a VACUUM, so the file shrinks: a VACUUM that fails is only logged, the taxonomy is written by then); a file that does
-not exist yet is written aside (to a name of its own), flushed to disk and renamed into place.  Files are in WAL mode, so readers and the one writer
-do not wait for each other.
+One file holds any number of taxonomies, each addressed by ``kind:version``.  Every table is keyed by the row id of its ``taxonomy``.  **A file is never
+modified in place**: every write (a new file, a taxonomy added or replaced, ``save``) copies the file aside (``FILE.PID.RANDOM.part``; nothing for a new file),
+writes into the copy in one transaction, flushes it and renames it over ``FILE``.  A file at rest is an ordinary rollback-journal SQLite file, and a reader that
+has the old one reads a complete file for as long as it likes.  Writes into one directory take turns; a write that is killed leaves ``FILE`` as it was.
 """
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import glob
 import json
 import logging
 import os
 import re
 import secrets
+import shutil
 import sqlite3
+import stat
 import time
 from array import array
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from itertools import batched, count
 from pathlib import Path
 
@@ -26,7 +29,7 @@ from . import __version__
 from .links import checked_links, split_key
 from .names import normalize
 from .schema import INDEXES, LAYOUT, TABLES, TRIGRAM_INDEX, WORD_INDEX
-from .sqlite import CHUNK, LayoutError, _entries, is_busy
+from .sqlite import CHUNK, _entries, _open
 from .store import GTDB_RANKS, MAX_ALIAS_HOPS, Link, Rows
 
 log = logging.getLogger("omnitax")  # the library adds no handler; the command line does
@@ -93,37 +96,51 @@ _DIGITS = "(s.node != '' AND s.node NOT GLOB '*[^0-9]*' AND length(s.node) <= 18
 _NODE_ORDER = f"NOT {_DIGITS}, CASE WHEN {_DIGITS} THEN CAST(s.node AS INTEGER) END, s.node"
 _STANDARD = ",".join(f"'{r}'" for r in GTDB_RANKS)
 BATCH = 50_000
-BUSY_SECONDS = 60  # how long a write waits for another one (a build of the same file)
 EXAMPLES = 5  # how many ids a message names
+WAIT_SECONDS = 600  # how long a write waits for another write of the same path (a build of NCBI takes a few minutes)
 
 
 def scratch_name(path: Path) -> Path:
-    """A name next to ``path`` for a file that is written aside and then renamed: its own, so that two builds of one path do not meet."""
+    """A name next to ``path`` for the file that is written aside and then renamed: its own, so that no two builds of one path meet."""
     return path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.part")
 
 
-def publish(part: Path, path: Path) -> None:
-    """Put ``part`` at ``path`` once its bytes are on the disk (and the directory entry too), if nothing is there: ``FileExistsError`` (``part`` is
-    removed) when another build made ``path`` in the meantime, so that no taxonomy is replaced without a word."""
-    descriptor = os.open(part, os.O_RDONLY)
+@contextlib.contextmanager
+def aside(path: Path) -> Iterator[Path]:
+    """The ``.part`` file to write a new ``path`` into, for as long as the ``with`` lasts.  Writes into one directory take turns (an exclusive ``flock`` on the
+    directory, which leaves no file behind and is gone with the process: the second waits for the first, up to :data:`WAIT_SECONDS`, and then builds on what it published).
+    When the block ends without an error the part is flushed, given the mode of the file it replaces and renamed over ``path``; after an error (also a kill)
+    ``path`` is as it was.  ``path`` is the real one (the caller resolves a symlink: the rename must replace the file that it points at)."""
+    directory = os.open(path.parent, os.O_RDONLY)
     try:
-        os.fsync(descriptor)
+        deadline = time.monotonic() + WAIT_SECONDS
+        while True:
+            try:
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f"{path} is being written by another process (waited {WAIT_SECONDS} s): the writes into a directory take turns") from None
+                time.sleep(0.05)
+        for stale in path.parent.glob(glob.escape(path.name) + ".*.part"):  # (a part is the work of a writer that holds the lock: those here are of a killed one)
+            stale.unlink(missing_ok=True)
+        part = scratch_name(path)
+        try:
+            yield part
+            descriptor = os.open(part, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+            if path.exists():
+                part.chmod(stat.S_IMODE(path.stat().st_mode))  # (the owner cannot be given to a file without privileges: it is the writer's)
+            os.replace(part, path)
+            os.fsync(directory)
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
     finally:
-        os.close(descriptor)
-    try:
-        os.link(part, path)  # fails if the path exists, which a rename would not
-    except FileExistsError:
-        part.unlink(missing_ok=True)
-        raise FileExistsError(f"{path} was made by another build while this one ran: its taxonomies are kept and this one is not written (write it again, into that file)") from None
-    except OSError:  # no hard links on this file system: a rename
-        os.replace(part, path)
-    else:
-        part.unlink()
-    descriptor = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+        os.close(directory)  # (and with it the lock)
 
 
 def _examples(ids: Iterable[str]) -> str:
@@ -351,49 +368,14 @@ def _summarize(db: sqlite3.Connection, tid: int, provenance: Mapping[str, object
     )
 
 
-def _prepare(db: sqlite3.Connection, path: Path, new: bool) -> None:
-    """Settings of the connection, and the check that the file is one of ours."""
-    if new:  # nobody reads it yet, and a failure throws it away: no syncs, and a journal in memory (it holds nothing of a file that has no pages yet, and a rollback to a savepoint needs one)
-        db.execute("PRAGMA journal_mode = MEMORY")
-        db.execute("PRAGMA synchronous = OFF")
-    db.execute("PRAGMA cache_size = -400000")
-    found = db.execute("PRAGMA user_version").fetchone()[0]
-    if db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] and found != LAYOUT:
-        raise LayoutError(path, found)
-    if not new:
-        db.execute("PRAGMA journal_mode = WAL")  # (it is one already: a file of ours is)
-    if os.environ.get("OMNITAX_FOREIGN_KEYS"):  # the tests enforce the declared foreign keys; a build has no need to pay for it
-        db.execute("PRAGMA foreign_keys = ON")
-
-
-def _begin(db: sqlite3.Connection, path: Path) -> None:
-    try:
-        db.execute("BEGIN IMMEDIATE")
-    except sqlite3.OperationalError as error:
-        if is_busy(error):
-            raise RuntimeError(f"{path} is being written by another process (waited {BUSY_SECONDS} s): one write at a time") from error
-        raise
-
-
-VACUUM = "VACUUM"
-
-
-def _vacuum(db: sqlite3.Connection) -> None:
-    """Shrink the file after a replacement.  The taxonomy is written by now: a VACUUM that fails (no room, a lock) is only logged."""
-    log.info("vacuum")
-    try:
-        db.execute(VACUUM)
-    except sqlite3.Error as error:
-        log.warning("the taxonomy is written, but the file could not be vacuumed (%s): it keeps the room of the old copy until a later replacement", error)
-
-
-def _checkpoint(db: sqlite3.Connection) -> None:
-    """Move what the write left in the ``-wal`` file into the file (readers that are busy make it partial: the next write goes on from there)."""
-    try:
-        db.execute("PRAGMA busy_timeout = 2000")
-        db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
-    except sqlite3.Error as error:
-        log.debug("no checkpoint: %s", error)
+def _copy_of(path: Path, part: Path) -> None:
+    """``part`` as a copy of the omnitax file ``path`` (``LayoutError`` for another file).  A file in WAL mode (0.1.1 and older made them) is refused: a copy of
+    its main file lacks what is in its ``-wal``."""
+    with open(path, "rb") as file:
+        if file.read(100)[18:20] == b"\x02\x02":
+            raise RuntimeError(f"{path} is in WAL mode: it was built by omnitax 0.1.1 or older, which a build here does not write into. Rebuild it, or run `sqlite3 {path} \"PRAGMA journal_mode=DELETE\"` once and build again")
+    _open(path).close()
+    shutil.copyfile(path, part)
 
 
 def write_taxonomy(
@@ -411,69 +393,69 @@ def write_taxonomy(
     the trigram index of fuzzy and substring search (about a third of the size of a taxonomy of names).  A key listed
     twice by one source is a ``ValueError``, and so is a source of links of two kinds.  Progress goes to the ``omnitax`` logger (INFO)."""
     version = version or ""
-    path = Path(path)
+    path = Path(path).resolve()  # (a symlink keeps pointing at the file that is replaced)
     if path.is_dir():
         raise IsADirectoryError(f"{path} is a directory: give the SQLite file to write")
-    new = not path.exists()
-    target = scratch_name(path) if new else path
     path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(target, isolation_level=None, timeout=BUSY_SECONDS)
-    try:
-        _prepare(db, path, new)
-        _begin(db, path)
-        _run(db, TABLES)
-        db.execute("CREATE TEMP TABLE IF NOT EXISTS name_stage (seq INTEGER PRIMARY KEY, taxonomy INTEGER, node TEXT, name TEXT, class TEXT, lc TEXT, pref INTEGER, rank TEXT)")
-        db.execute(f"PRAGMA user_version = {LAYOUT}")
-        replaced = _replace(db, kind, version)
-        tid = db.execute(
-            "INSERT INTO taxonomy (kind, version, built, fuzzy, meta) VALUES (?,?,?,?,?)",
-            (kind, version, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), int(fuzzy), json.dumps(dict(rows.meta))),
-        ).lastrowid
-        log.info("nodes")
-        attrs = _Attrs()
-        _insert_nodes(db, tid, rows, attrs)
-        log.info("tree")
-        _number_nodes(db, tid)
-        _run(db, INDEXES["node"])
-        log.info("names, aliases")
-        for batch in batched(rows.names, BATCH):  # the names of nodes there are; the node tells the rank
-            db.executemany(
-                "INSERT INTO name_stage (taxonomy, node, name, class, lc, pref, rank) "
-                f"SELECT ?, id, ?, ?, ?, ? + (rank NOT IN ({_STANDARD})) * {NONSTANDARD}, rank FROM node WHERE taxonomy = ? AND id = ?",
-                [(tid, name, cls, lc, name_pref_of(lc, cls), tid, n) for n, name, cls in batch if (lc := normalize(name))],
-            )
-        for batch in batched(rows.aliases, BATCH):
-            db.executemany("INSERT OR REPLACE INTO alias VALUES (?,?,?)", [(tid, old, current) for old, current in batch])
-        live = "EXISTS (SELECT 1 FROM node WHERE node.taxonomy = {t}.taxonomy AND node.id = {t}.{c})"
-        db.execute(f"DELETE FROM alias WHERE taxonomy = ? AND {live.format(t='alias', c='old')}", (tid,))
-        _sort_names(db, tid)
-        log.info("links")
-        _report_links(db, tid, _insert_links(db, tid, rows, attrs), (provenance or {}).get("link_sources", {}))
-        _run(db, INDEXES["link"])
-        attrs.write(db, tid)
-        log.info("word index")
-        _word_index(db, tid)
-        if fuzzy:
-            log.info("trigram index")
-            trigram_index(db, tid)
-        _summarize(db, tid, provenance)
-        db.execute("COMMIT")
-        if new:
-            db.execute("PRAGMA journal_mode = WAL")  # the mode the file stays in (it is in the file's header); readers need no more than that
-        else:
-            if replaced:  # the old copy's pages would stay in the file for ever
-                _vacuum(db)
-            _checkpoint(db)
-        (entry,) = _entries(db, kind, version)  # read here: a read-only connection would leave a -wal and a -shm file beside a file that nobody has open
-    except BaseException:
-        if db.in_transaction:
-            db.execute("ROLLBACK")
-        db.close()
-        if new:
-            target.unlink(missing_ok=True)
-        raise
-    db.close()
-    if new:
-        publish(target, path)
+    with aside(path) as part:
+        existing = path.exists() and path.stat().st_size > 0  # (an empty file is a new one)
+        if existing:
+            _copy_of(path, part)
+        db = sqlite3.connect(part, isolation_level=None)
+        try:
+            db.execute("PRAGMA synchronous = OFF")  # nobody reads the part and a failure throws it away: no syncs
+            db.execute("PRAGMA cache_size = -400000")
+            if os.environ.get("OMNITAX_FOREIGN_KEYS"):  # the tests enforce the declared foreign keys; a build has no need to pay for it
+                db.execute("PRAGMA foreign_keys = ON")
+            if existing:  # the old taxonomy goes first and without a journal (which would keep all its pages in memory: NCBI is 1.2 GB)
+                db.execute("PRAGMA journal_mode = OFF")
+                db.execute("BEGIN")
+                _replace(db, kind, version)
+                db.execute("COMMIT")
+            db.execute("PRAGMA journal_mode = MEMORY")  # (a rollback to a savepoint needs one)
+            db.execute("BEGIN")
+            _run(db, TABLES)
+            db.execute("CREATE TEMP TABLE IF NOT EXISTS name_stage (seq INTEGER PRIMARY KEY, taxonomy INTEGER, node TEXT, name TEXT, class TEXT, lc TEXT, pref INTEGER, rank TEXT)")
+            db.execute(f"PRAGMA user_version = {LAYOUT}")
+            tid = db.execute(
+                "INSERT INTO taxonomy (kind, version, built, fuzzy, meta) VALUES (?,?,?,?,?)",
+                (kind, version, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), int(fuzzy), json.dumps(dict(rows.meta))),
+            ).lastrowid
+            log.info("nodes")
+            attrs = _Attrs()
+            _insert_nodes(db, tid, rows, attrs)
+            log.info("tree")
+            _number_nodes(db, tid)
+            _run(db, INDEXES["node"])
+            log.info("names, aliases")
+            for batch in batched(rows.names, BATCH):  # the names of nodes there are; the node tells the rank
+                db.executemany(
+                    "INSERT INTO name_stage (taxonomy, node, name, class, lc, pref, rank) "
+                    f"SELECT ?, id, ?, ?, ?, ? + (rank NOT IN ({_STANDARD})) * {NONSTANDARD}, rank FROM node WHERE taxonomy = ? AND id = ?",
+                    [(tid, name, cls, lc, name_pref_of(lc, cls), tid, n) for n, name, cls in batch if (lc := normalize(name))],
+                )
+            for batch in batched(rows.aliases, BATCH):
+                db.executemany("INSERT OR REPLACE INTO alias VALUES (?,?,?)", [(tid, old, current) for old, current in batch])
+            live = "EXISTS (SELECT 1 FROM node WHERE node.taxonomy = {t}.taxonomy AND node.id = {t}.{c})"
+            db.execute(f"DELETE FROM alias WHERE taxonomy = ? AND {live.format(t='alias', c='old')}", (tid,))
+            _sort_names(db, tid)
+            log.info("links")
+            _report_links(db, tid, _insert_links(db, tid, rows, attrs), (provenance or {}).get("link_sources", {}))
+            _run(db, INDEXES["link"])
+            attrs.write(db, tid)
+            log.info("word index")
+            _word_index(db, tid)
+            if fuzzy:
+                log.info("trigram index")
+                trigram_index(db, tid)
+            _summarize(db, tid, provenance)
+            db.execute("COMMIT")
+            (entry,) = _entries(db, kind, version)
+        except BaseException:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+            raise
+        finally:
+            db.close()
     log.info("wrote %s to %s: %s nodes, %s names, %s links", entry["label"], path, f"{entry['nodes']:,}", f"{entry['names']:,}", f"{entry['links']:,}")
     return entry

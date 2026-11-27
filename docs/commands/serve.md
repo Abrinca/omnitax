@@ -28,11 +28,11 @@ omnitax serve taxonomies.sqlite --tcp 127.0.0.1:8765
 
 ## While the file is written
 
-The file is in WAL mode, so `build` or `Taxonomy.save` may write into it while the server runs: readers go on (a request that began before the
-commit answers from the file as it was) and the writer is not held up by a client that reads an export slowly. A file that cannot be read at all at that
-moment (missing, not of this layout, locked) is a `503` with `Retry-After`, never a hang or a `500`; `/health` does not read the file and always answers.
-Keep the file on a local disk (not NFS), and see [the database](../reference/database.md#concurrency-and-the-side-files) for the `-wal` and `-shm` files beside it while the server runs (they are gone when it has stopped).
-Serving from a read-only volume works (the file is then opened `immutable`).
+`build` and `Taxonomy.save` never write into the file the server has open: they write a new file aside and rename it over the path, so a server is never locked out and never reads
+half of a build. A request that began before the rename finishes on the old file (a client that reads an export slowly keeps it until it is done, and does not hold up the build), and the next
+request opens the new one: no restart, no error, and the old file is released when its last request ends. A file that cannot be read at all at that moment (missing, not of this layout)
+is a `503`, never a hang or a `500`; a taxonomy that the new file does not have is a `404`; `/health` does not read the file and always answers. A file at rest is an ordinary SQLite file
+read with a plain read-only connection, so serving from a read-only volume, or as a user that cannot write the directory, works (except a file of 0.1.1 or older, which is in WAL mode; see [the database](../reference/database.md#reading-and-writing-a-file-is-replaced-never-modified)).
 
 ## Mounting into your own app
 

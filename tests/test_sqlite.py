@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sqlite3
@@ -52,14 +53,16 @@ def test_saving_again_replaces_that_taxonomy_only(tmp_path: Path) -> None:
         assert db.execute("SELECT count(*) FROM name WHERE taxonomy NOT IN (SELECT id FROM taxonomy)").fetchone()[0] == 0
 
 
-def test_replacing_vacuums_the_file(tmp_path: Path) -> None:
+def test_replacing_reuses_the_room_of_the_old_copy(tmp_path: Path) -> None:
     path = tmp_path / "t.sqlite"
     big = omnitax.load("ncbi", files=[DATA / "ncbi"])
-    big = big.apply(nodes=[{"id": f"n{i}", "parent": "562", "name": f"node number {i}"} for i in range(500)])  # one rebuild
+    big = big.apply(nodes=[{"id": f"n{i}", "parent": "562", "name": f"node number {i}"} for i in range(500)])
     big.save(path)
-    grown = path.stat().st_size
-    omnitax.load("ncbi", files=[DATA / "ncbi"]).save(path)  # same kind:version, far smaller
-    assert path.stat().st_size < grown * 0.6
+    size = path.stat().st_size
+    for _ in range(3):
+        big.save(path)  # the same kind:version again and again: the file does not grow
+    assert path.stat().st_size < size * 1.05 and "n1" in omnitax.open(path)
+    omnitax.load("ncbi", files=[DATA / "ncbi"]).save(path)  # replaced by a smaller one
     assert "n1" not in omnitax.open(path) and "562" in omnitax.open(path)
 
 
@@ -207,8 +210,36 @@ def test_empty_taxonomy_built_and_in_a_file(tmp_path: Path) -> None:
 
 
 def files(directory: Path) -> list[str]:
-    """What is in a directory, but for the ``-wal`` and ``-shm`` files that a reader of a file leaves beside it."""
-    return sorted(p.name for p in directory.iterdir() if not p.name.endswith(("-wal", "-shm")))
+    """What is in a directory (nothing is ever left beside a file: no part, lock, ``-wal``, ``-shm`` or ``-journal``)."""
+    return sorted(p.name for p in directory.iterdir())
+
+
+def mode(path: Path) -> str:
+    """The journal mode that a plain read-only client finds in the file."""
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+        return db.execute("PRAGMA journal_mode").fetchone()[0]
+
+
+def to_wal(path: Path) -> None:
+    """A file as 0.1.0 and 0.1.1 left it: in WAL mode at rest."""
+    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+        assert db.execute("PRAGMA journal_mode = WAL").fetchone() == ("wal",)
+    assert files(path.parent) == [path.name]
+
+
+def paused(count: int, reached: threading.Event, go: threading.Event):
+    """Rows of a taxonomy whose nodes stop half way (``reached`` is set, ``go`` is waited for): a write that is in the middle of its work."""
+    from omnitax.store import Rec, Rows
+
+    def nodes():
+        yield Rec("1", None, "no rank", "root")
+        for i in range(count):
+            if i == count // 2:
+                reached.set()
+                assert go.wait(60)
+            yield Rec(str(i + 2), "1", "species", f"P {i}")
+
+    return Rows(nodes())
 
 
 def named(*names: str):
@@ -288,38 +319,20 @@ def test_the_cache_of_records_is_safe_when_it_is_emptied_by_another_thread(tmp_p
 # -- readers and the writer ------------------------------------------------------
 
 
-def test_files_are_wal_files_and_leave_nothing_beside_them_when_nobody_has_them_open(tmp_path: Path) -> None:
+def test_a_file_at_rest_is_one_ordinary_file_whatever_was_done_to_it(tmp_path: Path) -> None:
     path = tmp_path / "t.sqlite"
-    write_taxonomy(path, named("Alpha"), "custom", "t")
-    assert [p.name for p in tmp_path.iterdir()] == ["t.sqlite"]  # a new file is complete in itself
-    write_taxonomy(path, named("Beta"), "custom", "u")  # written into
-    write_taxonomy(path, named("Beta"), "custom", "u")  # replaced (and vacuumed)
-    assert [p.name for p in tmp_path.iterdir()] == ["t.sqlite"]
+    write_taxonomy(path, named("Alpha"), "custom", "t")  # new
+    write_taxonomy(path, named("Beta"), "custom", "u")  # added
+    write_taxonomy(path, named("Gamma"), "custom", "u")  # replaced
     tax = omnitax.open(path, "custom:t")
-    tax.save(tmp_path / "copy.sqlite")  # a copy is one as well
+    assert tax["2"].name == "Alpha"
+    tax.save(tmp_path / "copy.sqlite")  # a copy
     tax.close()
-    for file in (path, tmp_path / "copy.sqlite"):
-        db = sqlite3.connect(file)
-        assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
-        db.close()
-
-
-def test_readers_leave_no_side_files_when_the_last_of_them_closes(tmp_path: Path) -> None:
-    path = tmp_path / "t.sqlite"
-    write_taxonomy(path, named("Alpha"), "custom", "t")
-    assert omnitax.taxonomies(path)[0]["nodes"] == 2 and [p.name for p in tmp_path.iterdir()] == ["t.sqlite"]
-    first, second = omnitax.open(path), omnitax.open(path)
-    assert first.get("2").name == "Alpha" and second.get("2").name == "Alpha" and len(list(first.of_rank("no rank"))) >= 1
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["t.sqlite", "t.sqlite-shm", "t.sqlite-wal"]  # in use: the readers need them
-    first.close()
-    assert second.get("2").name == "Alpha"  # one closes, the other reads on
-    second.close()
-    assert [p.name for p in tmp_path.iterdir()] == ["t.sqlite"]
-    omnitax.open(path).save(tmp_path / "copy.sqlite")  # a copy is made through a reader too (dropped: its finalizer closes it)
-    import gc
-
-    gc.collect()
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["copy.sqlite", "t.sqlite"]
+    temporary = omnitax.load("custom", "t", files=[DATA / "custom.tsv"])  # a temporary file, one user
+    temp = Path(temporary.store.path)  # type: ignore[attr-defined]
+    assert files(temp.parent) == [temp.name] and mode(temp) == "delete"
+    temporary.close()
+    assert files(tmp_path) == ["copy.sqlite", "t.sqlite"] and mode(path) == mode(tmp_path / "copy.sqlite") == "delete"
 
 
 def test_a_reader_cannot_write(tmp_path: Path) -> None:
@@ -327,63 +340,197 @@ def test_a_reader_cannot_write(tmp_path: Path) -> None:
 
     path = tmp_path / "t.sqlite"
     write_taxonomy(path, named("Alpha"), "custom", "t")
-    db = _open(path)  # opened read-write to be able to clean up, but it is a reader
+    db = _open(path)
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         db.execute("DELETE FROM node")
     db.close()
-    assert omnitax.taxonomies(path)[0]["nodes"] == 2
 
 
-def test_two_processes_read_one_file_and_a_build_goes_on_meanwhile(tmp_path: Path) -> None:
+def test_a_half_read_export_does_not_delay_a_build_and_ends_with_the_old_file(tmp_path: Path) -> None:
+    from omnitax.sqlite import SqliteStore
+
+    path = tmp_path / "t.sqlite"
+    write_taxonomy(path, named(*(f"N {i}" for i in range(5000))), "custom", "t")
+    store = SqliteStore(path, "custom:t")
+    stream = iter(store.rows().nodes)
+    next(stream)  # the export is half read: its connection has the old file
+    write_taxonomy(path, named("x"), "custom", "u")  # finishes at once, in this thread, with the export still open
+    write_taxonomy(path, named("only"), "custom", "t")  # even a replacement of the very taxonomy that is being read
+    assert len(list(stream)) == 5001 - 1  # the old content, all of it
+    assert store.nodes(["2"])["2"].name == "only" and files(tmp_path) == ["t.sqlite"]  # a new call reads the new file
+
+
+def test_a_write_in_the_middle_is_not_seen_and_the_new_file_is_followed_when_it_arrives(tmp_path: Path) -> None:
+    from omnitax.sqlite import SqliteStore
+
+    path = tmp_path / "t.sqlite"
+    write_taxonomy(path, named("Alpha"), "custom", "t")
+    store = SqliteStore(path, "custom:t")
+    reached, go = threading.Event(), threading.Event()
+    writer = threading.Thread(target=lambda: write_taxonomy(path, paused(100, reached, go), "custom", "t"))
+    writer.start()
+    try:
+        assert reached.wait(60)
+        assert files(tmp_path) == sorted(["t.sqlite", next(p.name for p in tmp_path.iterdir() if p.name.endswith(".part"))])  # a part while it runs
+        assert store.nodes(["2"])["2"].name == "Alpha" and store.nodes(["2"])["2"].name == "Alpha"  # readers read the whole old file, unlocked
+        assert mode(path) == "delete"
+    finally:
+        go.set()
+        writer.join(60)
+    assert files(tmp_path) == ["t.sqlite"]
+    assert store.nodes(["2"])["2"].name == "P 0" and len(list(store.of_rank("species"))) == 100
+
+
+def test_two_writers_of_one_path_both_land(tmp_path: Path) -> None:
+    path, outcomes = tmp_path / "t.sqlite", {}
+    reached, go, second_started = threading.Event(), threading.Event(), threading.Event()
+
+    def build(version: str, rows) -> None:
+        try:
+            outcomes[version] = write_taxonomy(path, rows, "custom", version)["label"]
+        except BaseException as error:
+            outcomes[version] = error
+
+    first = threading.Thread(target=build, args=("a", paused(500, reached, go)))
+    first.start()
+    assert reached.wait(60)  # the first is in the middle of its work, holding the lock
+    second = threading.Thread(target=lambda: (second_started.set(), build("b", named(*(f"N {i}" for i in range(500))))))
+    second.start()
+    assert second_started.wait(60)
+    go.set()
+    first.join(60)
+    second.join(60)
+    assert outcomes == {"a": "custom:a", "b": "custom:b"} and files(tmp_path) == ["t.sqlite"]
+    assert {e["label"] for e in omnitax.taxonomies(path)} == {"custom:a", "custom:b"}  # neither drops the other's taxonomy
+
+
+def test_a_write_that_waits_too_long_for_another_says_so(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "t.sqlite"
+    write_taxonomy(path, named("Alpha"), "custom", "t")
+    reached, go = threading.Event(), threading.Event()
+    first = threading.Thread(target=lambda: write_taxonomy(path, paused(100, reached, go), "custom", "u"))
+    first.start()
+    try:
+        assert reached.wait(60)
+        monkeypatch.setattr("omnitax.dbwrite.WAIT_SECONDS", 0.2)
+        with pytest.raises(RuntimeError, match=r"t\.sqlite is being written by another process \(waited 0.2 s\)"):
+            write_taxonomy(path, named("x"), "custom", "w")
+    finally:
+        go.set()
+        first.join(60)
+    assert {e["label"] for e in omnitax.taxonomies(path)} == {"custom:t", "custom:u"} and files(tmp_path) == ["t.sqlite"]
+
+
+KILLED = """
+import sys
+from omnitax.dbwrite import write_taxonomy
+from omnitax.store import Rec, Rows
+def nodes():
+    yield Rec("1", None, "no rank", "root")
+    for i in range(20000):
+        if i == 10000:
+            print("ready", flush=True)
+            sys.stdin.read()  # until killed
+        yield Rec(str(i + 2), "1", "species", f"K {i}")
+write_taxonomy(sys.argv[1], Rows(nodes()), "custom", "k")
+"""
+
+
+def test_a_write_that_is_killed_leaves_the_file_as_it_was(tmp_path: Path) -> None:
     import subprocess
     import sys
 
     path = tmp_path / "t.sqlite"
     write_taxonomy(path, named("Alpha"), "custom", "t")
-    code = "import sys, omnitax; t = omnitax.open(sys.argv[1]); print(len(t.get('2').name), flush=True); sys.stdin.readline(); print(t.get('2').name)"
-    holders = [subprocess.Popen([sys.executable, "-c", code, str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) for _ in range(2)]
-    try:
-        for holder in holders:
-            assert holder.stdout.readline().strip() == "5"  # both have the file open
-        write_taxonomy(path, named("Beta"), "custom", "u")  # a writer meanwhile
-        tax = omnitax.open(path, "custom:t")
-        assert tax.get("2").name == "Alpha"
-        tax.close()
-        assert sorted(p.name for p in tmp_path.iterdir()) == ["t.sqlite", "t.sqlite-shm", "t.sqlite-wal"]  # the other processes still read: the files stay
-        out, _ = holders[0].communicate("\n", timeout=60)
-        assert out.strip() == "Alpha" and holders[0].returncode == 0
-        out, _ = holders[1].communicate("\n", timeout=60)
-        assert out.strip() == "Alpha" and holders[1].returncode == 0
-    finally:
-        for holder in holders:
-            holder.kill()
-    assert [p.name for p in tmp_path.iterdir()] == ["t.sqlite"]  # the last to close removed them
-    assert [e["label"] for e in omnitax.taxonomies(path)] == ["custom:t", "custom:u"]
+    before = path.read_bytes()
+    killed = subprocess.Popen([sys.executable, "-c", KILLED, str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    assert killed.stdout.readline().strip() == "ready"
+    killed.kill()
+    killed.wait()
+    assert path.read_bytes() == before and sorted(files(tmp_path)) == sorted(["t.sqlite", next(p.name for p in tmp_path.iterdir() if p.name.endswith(".part"))])  # only a part
+    assert [e["label"] for e in omnitax.taxonomies(path)] == ["custom:t"]  # readers are not troubled
+    write_taxonomy(path, named("Beta"), "custom", "u")  # the next write takes the lock (the dead process holds none) and removes the part
+    assert files(tmp_path) == ["t.sqlite"] and [e["label"] for e in omnitax.taxonomies(path)] == ["custom:t", "custom:u"]
 
 
-def test_a_half_read_export_does_not_stop_a_write_and_a_write_does_not_stop_reads(tmp_path: Path, monkeypatch) -> None:
+def test_a_symlinked_path_keeps_pointing_at_the_file_that_is_replaced(tmp_path: Path) -> None:
+    real, link = tmp_path / "ncbi-2026-11.sqlite", tmp_path / "current.sqlite"
+    write_taxonomy(real, named("Alpha"), "custom", "t")
+    link.symlink_to(real.name)
+    write_taxonomy(link, named("Beta"), "custom", "u")
+    assert link.is_symlink() and link.readlink() == Path(real.name) and files(tmp_path) == ["current.sqlite", "ncbi-2026-11.sqlite"]
+    assert [e["label"] for e in omnitax.taxonomies(real)] == ["custom:t", "custom:u"]
+    omnitax.open(link, "custom:t").save(tmp_path / "other.sqlite")
+    assert [e["label"] for e in omnitax.taxonomies(link)] == ["custom:t", "custom:u"]
+
+
+def test_the_mode_of_the_file_that_is_replaced_is_kept(tmp_path: Path) -> None:
+    path = tmp_path / "t.sqlite"
+    write_taxonomy(path, named("Alpha"), "custom", "t")
+    path.chmod(0o640)
+    write_taxonomy(path, named("Beta"), "custom", "u")
+    assert path.stat().st_mode & 0o777 == 0o640
+    path.chmod(0o600)
+    omnitax.open(path, "custom:t").save(path)
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_file_in_wal_mode_is_refused_for_writing_and_says_what_to_do(tmp_path: Path) -> None:
+    path = tmp_path / "t.sqlite"
+    write_taxonomy(path, named("Alpha"), "custom", "t")
+    to_wal(path)  # as 0.1.1 and older left it
+    before = path.read_bytes()
+    with pytest.raises(RuntimeError, match=r"t\.sqlite is in WAL mode.*0\.1\.1 or older.*PRAGMA journal_mode=DELETE"):
+        write_taxonomy(path, named("Beta"), "custom", "u")
+    assert path.read_bytes() == before and files(tmp_path) == ["t.sqlite"]
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=DELETE")  # the remedy
+    write_taxonomy(path, named("Beta"), "custom", "u")
+    assert [e["label"] for e in omnitax.taxonomies(path)] == ["custom:t", "custom:u"] and mode(path) == "delete"
+
+
+def test_a_server_like_reader_holds_no_old_file_after_many_rebuilds(tmp_path: Path) -> None:
     from omnitax.sqlite import SqliteStore
 
+    def held() -> list[str]:  # the deleted files this process still has open
+        found = []
+        for fd in os.listdir("/proc/self/fd"):
+            with contextlib.suppress(OSError):  # (the one that listdir had itself)
+                if (target := os.readlink(f"/proc/self/fd/{fd}")).endswith(" (deleted)") and "t.sqlite" in target:
+                    found.append(target)
+        return found
+
     path = tmp_path / "t.sqlite"
-    write_taxonomy(path, named(*(f"N {i}" for i in range(5000))), "custom", "t")
-    store = SqliteStore(path)
+    write_taxonomy(path, named("Alpha"), "custom", "t")
+    store = SqliteStore(path, "custom:t")
+    for n in range(5):
+        assert store.nodes(["2"])["2"].name and held() == []
+        write_taxonomy(path, named(f"R{n}"), "custom", "t")
+        assert store.nodes(["2"])["2"].name == f"R{n}" and held() == []  # the old inode is released when the store has moved on
     stream = iter(store.rows().nodes)
-    next(stream)  # the export is half read: its connection has the file open
-    done: list = []
-    writer = threading.Thread(target=lambda: (write_taxonomy(path, named("x"), "custom", "u"), done.append(1)))
-    writer.start()
-    writer.join(60)  # (a safety net: a rollback journal makes the writer wait for the reader for a minute and fail)
-    assert done == [1] and len(list(stream)) == 5001 - 1
-    lock = sqlite3.connect(path, isolation_level=None)
-    lock.execute("BEGIN IMMEDIATE")  # a writer in the middle of a long transaction
-    try:
-        assert store.nodes(["2"])["2"].name == "N 0" and len(list(store.subtree("1"))) == 5001  # readers read
-        monkeypatch.setattr("omnitax.dbwrite.BUSY_SECONDS", 0.2)
-        with pytest.raises(RuntimeError, match="being written by another process"):  # a second writer says so after its wait
-            write_taxonomy(path, named("y"), "custom", "w")
-    finally:
-        lock.execute("ROLLBACK")
-        lock.close()
+    next(stream)
+    write_taxonomy(path, named("last"), "custom", "t")
+    assert store.nodes(["2"])["2"].name == "last" and held()  # a stream that is running keeps the file it began on ...
+    list(stream)
+    assert held() == []  # ... and lets it go when it ends
+
+
+def test_a_call_that_began_on_the_old_file_finishes_on_it(tmp_path: Path) -> None:
+    from omnitax.sqlite import FileChanged, SqliteStore
+
+    path = tmp_path / "t.sqlite"
+    write_taxonomy(path, named("Alpha"), "custom", "t")
+    store = SqliteStore(path)
+    stale = store._view()
+    assert stale.search is not None
+    with stale.conn() as db:  # the call has begun: its connection is the old file
+        write_taxonomy(path, named("Beta"), "custom", "t")  # replaced meanwhile
+        assert [h.name for h in stale.search(db, "alpha", None, "prefix", 5, None, None)] == ["Alpha"]  # all of the old file
+    store._view()  # the store has moved on: the old view lets go of its connections
+    stale.close()
+    with pytest.raises(FileChanged), stale.conn():  # a view that has none left does not open the new file under the old ids
+        pass
+    assert [h.name for h in store.search("beta", None, "prefix", 5, None, None)] == ["Beta"]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere")
@@ -400,16 +547,6 @@ def test_a_file_on_a_medium_that_cannot_be_written_is_read(tmp_path: Path) -> No
         os.chmod(path.parent, 0o755)
 
 
-def test_a_failed_vacuum_is_logged_and_the_taxonomy_is_written(tmp_path: Path, monkeypatch, caplog) -> None:
-    path = tmp_path / "t.sqlite"
-    write_taxonomy(path, named("Alpha"), "custom", "t")
-    monkeypatch.setattr("omnitax.dbwrite.VACUUM", f"VACUUM INTO '{tmp_path / 'missing' / 'x.sqlite'}'")  # fails: the directory is not there
-    with caplog.at_level(logging.WARNING, logger="omnitax"):
-        entry = write_taxonomy(path, named("Beta"), "custom", "t")  # a replacement: vacuumed afterwards
-    assert entry["nodes"] == 2 and omnitax.open(path)["2"].name == "Beta"
-    assert any("could not be vacuumed" in r.getMessage() and "the taxonomy is written" in r.getMessage() for r in caplog.records)
-
-
 def test_a_new_file_is_flushed_before_and_after_the_rename_and_has_a_name_of_its_own(tmp_path: Path, monkeypatch) -> None:
     from omnitax.dbwrite import scratch_name
 
@@ -420,32 +557,6 @@ def test_a_new_file_is_flushed_before_and_after_the_rename_and_has_a_name_of_its
     import stat
 
     assert [stat.S_ISREG(m) for m in synced] == [True, False]  # the file, then the directory it is renamed into
-
-
-def test_two_first_builds_of_one_path_lose_nothing_without_a_word(tmp_path: Path) -> None:
-    path, outcomes = tmp_path / "t.sqlite", {}
-    barrier = threading.Barrier(2)
-
-    def build(version: str) -> None:
-        def rows():
-            barrier.wait(10)  # both are in the middle of writing their own aside
-            return named(*(f"N {i}" for i in range(500)))
-
-        try:
-            outcomes[version] = write_taxonomy(path, rows(), "custom", version)["label"]
-        except BaseException as error:
-            outcomes[version] = error
-
-    threads = [threading.Thread(target=build, args=(v,)) for v in ("a", "b")]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert files(tmp_path) == ["t.sqlite"]  # no part is left
-    present = {e["label"] for e in omnitax.taxonomies(path)}
-    failed = [v for v, outcome in outcomes.items() if isinstance(outcome, BaseException)]
-    assert len(failed) == 1 and isinstance(outcomes[failed[0]], FileExistsError) and "made by another build" in str(outcomes[failed[0]])  # the second to arrive says so
-    assert present == {f"custom:{v}" for v in outcomes if v not in failed}  # and the other one is there
 
 
 def test_a_copy_does_not_replace_a_file_that_appeared_and_save_writes_into_it(tmp_path: Path, monkeypatch) -> None:
@@ -585,24 +696,6 @@ def test_a_path_may_hold_characters_that_a_uri_gives_a_meaning(tmp_path: Path) -
     tax.close()
 
 
-# -- a write into the file is not another file ---------------------------------
-
-
-def test_a_write_into_the_file_is_not_another_file_and_a_connection_opened_after_it_is_fine(tmp_path: Path) -> None:
-    from omnitax.sqlite import SqliteStore
-
-    path = tmp_path / "t.sqlite"
-    write_taxonomy(path, named("Alpha"), "custom", "t")
-    store = SqliteStore(path)
-    view = store._view()
-    view.close()  # no idle connection: the next one is opened
-    os.utime(path, ns=(1, 1))  # (what any write of another taxonomy does to the file's times)
-    with view.conn() as db:
-        assert db.execute("SELECT count(*) FROM node").fetchone()[0] == 2
-    write_taxonomy(path, named("Beta"), "custom", "u")
-    assert store._view() is view and store.nodes(["2"])["2"].name == "Alpha"  # the same view: the taxonomy was not touched
-
-
 def test_readers_go_on_while_other_taxonomies_are_written_into_their_file(tmp_path: Path) -> None:
     from omnitax.sqlite import SqliteStore
 
@@ -636,11 +729,11 @@ def test_a_file_that_is_another_one_by_the_time_a_call_or_a_stream_starts_is_rea
     store = SqliteStore(path)
     real, left = _View.conn, [0]
 
-    def conn(self, check=True):  # the first connection that is asked for finds another file
+    def conn(self):  # the first connection that is asked for finds another file
         if left[0]:
             left[0] -= 1
             raise FileChanged("replaced")
-        return real(self, check)
+        return real(self)
 
     monkeypatch.setattr(_View, "conn", conn)
     left[0] = 1
@@ -659,6 +752,7 @@ def test_a_file_that_is_another_one_by_the_time_a_call_or_a_stream_starts_is_rea
 def test_an_error_that_is_not_a_foreign_file_is_said_as_it_is(tmp_path: Path) -> None:
     path = tmp_path / "ro" / "t.sqlite"
     write_taxonomy(path, named("Alpha"), "custom", "t")
+    to_wal(path)  # a file of 0.1.0 or 0.1.1
     (path.parent / "t.sqlite-wal").write_bytes(b"")  # what a reader that could not clean up leaves (a copy of the file may have it): an empty -wal and no -shm
     for f in path.parent.iterdir():
         os.chmod(f, 0o444)
@@ -676,31 +770,3 @@ def test_replacing_a_taxonomy_says_that_the_file_stays_as_it_was_if_the_write_fa
     with caplog.at_level(logging.INFO, logger="omnitax"):
         write_taxonomy(tmp_path / "t.sqlite", named("Beta"), "custom", "t")
     assert any(r.getMessage() == "replacing custom:t (the file stays as it was if the write fails)" for r in caplog.records)
-
-
-def test_a_taxonomy_replaced_after_the_view_was_checked_is_read_again(tmp_path: Path, monkeypatch) -> None:
-    from omnitax.sqlite import FileChanged, SqliteStore
-
-    path = tmp_path / "t.sqlite"
-    write_taxonomy(path, named("Alpha"), "custom", "t")
-    store = SqliteStore(path)
-    stale = store._view()
-    write_taxonomy(path, named("Beta"), "custom", "t")  # the index tables of the view's taxonomy (ft1, ...) are gone
-    with pytest.raises(FileChanged), stale.conn() as db:
-        stale.search(db, "alpha", None, "prefix", 5, None, None)
-    real, views = SqliteStore._view, [stale]
-    monkeypatch.setattr(SqliteStore, "_view", lambda self: views.pop() if views else real(self))  # the replacement comes between the check and the query
-    assert [h.name for h in store.search("beta", None, "prefix", 5, None, None)] == ["Beta"]
-
-
-def test_a_read_sees_one_snapshot_so_a_replacement_in_the_middle_is_never_an_empty_answer(tmp_path: Path) -> None:
-    from omnitax.sqlite import SqliteStore
-
-    path = tmp_path / "t.sqlite"
-    write_taxonomy(path, named("Alpha"), "custom", "t")
-    store = SqliteStore(path)
-    stale = store._view()
-    with stale.conn() as db:  # the call has begun: its snapshot is the file with Alpha
-        write_taxonomy(path, named("Beta"), "custom", "t")  # committed by a writer meanwhile
-        assert [h.name for h in stale.search(db, "alpha", None, "prefix", 5, None, None)] == ["Alpha"]  # still the old file, all of it (not no rows of the old row id)
-    assert [h.name for h in store.search("beta", None, "prefix", 5, None, None)] == ["Beta"]

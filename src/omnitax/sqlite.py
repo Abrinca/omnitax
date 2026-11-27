@@ -1,11 +1,11 @@
 """``SqliteStore``: a taxonomy of a file written by :mod:`omnitax.dbwrite`.
 
-Files are in WAL mode, so a reader never waits for the writer of a build and the writer never waits for a reader (that is what
-lets ``omnitax serve`` go on while a taxonomy is replaced).  A store reads its file (its connections are ``query_only``, and read-write where the file can be written, so that the last one to close leaves no ``-wal`` and ``-shm`` file beside it), in connections it keeps in a small pool (a call
-borrows one, a stream keeps one until it ends: any thread may use any of them).  What a store knows of its taxonomy (its row id, the ids of its name classes
-and link sources, the range of its names, its caches) is a *view* of the file; a call first checks that the file is still the one the view was
-made of (not renamed over, the taxonomy not replaced) and makes a new view if not, or says that the taxonomy is gone: a store never answers from
-another taxonomy.  The fuzzy search is the word and trigram index of the first omnitax,
+A file is never modified (a write makes a new file and renames it over the old one), so what a store reads from an inode is true for as long as it has it.  A store keeps
+connections to its file in a small pool (a call borrows one, a stream keeps one until it ends: any thread may use any of them).  What it knows of its taxonomy (its
+row id, the ids of its name classes and link sources, the range of its names, its caches) is a *view* of the file as an inode; a call first looks whether the path is still
+that inode (device, inode number and modification time: a number can be reused after a file is deleted, the time then differs) and makes a new view if it is
+another file, or says that the taxonomy is gone: a store (and so a server) follows its path to a new file without a restart, and a call or a stream that began on
+the old file finishes on it, which is released when its last connection closes.  The fuzzy search is the word and trigram index of the first omnitax,
 one per taxonomy: each query word is corrected against the vocabulary of all names,
 then the names with those words are ranked by similarity to the whole query.
 """
@@ -38,7 +38,6 @@ CAP_STARTS = 3000  # names that start with a text up to which they are all sorte
 SMALL = 20_000  # nodes of a rank, or names of some classes, up to which searches within them read all of them
 END = "\U0010ffff"  # sorts after every character
 MAX_SEARCH = 100  # most hits of a search
-BUSY_SECONDS = 20  # how long a connection waits for a lock before it gives up (``sqlite3.OperationalError``, "database is locked")
 IDLE_CONNECTIONS = 8  # connections a view keeps for the next call
 _SELECT = "SELECT n.id, n.parent, n.rank, o.name, n.attrs, m.name, m.class"
 _OWN = "LEFT JOIN name o ON o.id = n.name"  # the node's own name
@@ -52,7 +51,7 @@ FUZZY_CUTOFF = 0.7  # lowest similarity of a hit
 FUZZY_SHORT = 6  # words up to this length also try every single-character edit
 SUBSTRING_WORDS = 2000  # vocabulary words a substring search may expand a word to
 _LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789"
-_ERROR, _BUSY, _LOCKED, _READONLY, _NOTADB = 1, 5, 6, 8, 26  # SQLite's primary result codes
+_ERROR, _NOTADB = 1, 26  # SQLite's primary result codes
 
 
 class LayoutError(ValueError):
@@ -72,55 +71,39 @@ class TaxonomyGone(KeyError):
 
 
 class FileChanged(RuntimeError):
-    """The file was replaced while a call was reading it (a retry reads the new one)."""
+    """The path was replaced by another file between a store's look at it and its connection (the call is made again on the new file)."""
 
 
-def is_busy(error: BaseException) -> bool:
-    """Whether ``error`` is SQLite saying the file is locked by another connection."""
-    return isinstance(error, sqlite3.OperationalError) and (getattr(error, "sqlite_errorcode", 0) & 0xFF) in (_BUSY, _LOCKED)
-
-
-def _identity(path: Path) -> tuple[int, int]:
-    """Which file ``path`` is now (a file renamed over it has another).  Not its modification time: a write into the file (of any taxonomy) is no other file."""
+def _identity(path: Path) -> tuple[int, int, int]:
+    """Which file ``path`` is now (device, inode, modification time: a file is never written after it is published, so the time tells a file from another that got the number of a deleted one)."""
     try:
         info = path.stat()
     except OSError as error:
         raise FileNotFoundError(f"taxonomy file {path} not found") from error
     if not stat.S_ISREG(info.st_mode):
         raise IsADirectoryError(f"{path} is not a file: a taxonomy file made by `omnitax build` is expected")
-    return info.st_dev, info.st_ino
+    return info.st_dev, info.st_ino, info.st_mtime_ns
 
 
 def _open(path: Path) -> sqlite3.Connection:
-    """A connection to ``path`` that reads and cannot write (``query_only``).  It is opened read-write where the file and its directory can be written,
-    because only a connection that could write removes the ``-wal`` and ``-shm`` files of a WAL file when it is the last one to close: a read-only
-    one leaves them beside the file.  A file that cannot be written is opened read-only, and one on a medium that cannot be written at all (not even its
-    ``-shm`` file) ``immutable``: it must then be complete, a ``-wal`` file next to it is not read."""
-    uri = path.resolve().as_uri()
-    for mode in ("rw", "ro", "ro&immutable=1"):
-        db = sqlite3.connect(f"{uri}?mode={mode}", uri=True, timeout=BUSY_SECONDS, check_same_thread=False, isolation_level=None)
-        try:
-            db.execute("PRAGMA query_only = ON")
-            version = db.execute("PRAGMA user_version").fetchone()[0]
-            db.execute("SELECT 1 FROM taxonomy LIMIT 1")
-        except sqlite3.Error as error:
-            code = getattr(error, "sqlite_errorcode", 0) & 0xFF
-            if is_busy(error) or code == _READONLY:
-                db.close()
-                if code == _READONLY and mode != "ro&immutable=1":
-                    continue  # (a file or medium that cannot be written: once more, with less)
-                raise
-            if code == _NOTADB or (code == _ERROR and "no such table" in str(error)):
-                version = None  # not an omnitax file
-            else:
-                failure = type(error)(f"{path}: {error}")  # what it is, with the file
-                failure.sqlite_errorcode = getattr(error, "sqlite_errorcode", 0)  # type: ignore[attr-defined]
-                raise failure from error
-        if version != LAYOUT:
+    """A read-only connection to ``path``: a file is never written, only replaced, so nothing locks it and it needs no write access to the file or its directory."""
+    db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False, isolation_level=None)
+    try:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        db.execute("SELECT 1 FROM taxonomy LIMIT 1")
+    except sqlite3.Error as error:
+        code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+        if code == _NOTADB or (code == _ERROR and "no such table" in str(error)):
+            version = None  # not an omnitax file
+        else:
             db.close()
-            raise LayoutError(path, version)
-        return db
-    raise AssertionError("unreachable")  # pragma: no cover
+            failure = type(error)(f"{path}: {error}")  # what it is, with the file
+            failure.sqlite_errorcode = getattr(error, "sqlite_errorcode", 0)  # type: ignore[attr-defined]
+            raise failure from error
+    if version != LAYOUT:
+        db.close()
+        raise LayoutError(path, version)
+    return db
 
 
 _COLUMNS = ("id", "kind", "version", "provenance", "built", "fuzzy", "nodes", "names", "aliases", "links", "ranks", "name_from", "name_to")
@@ -205,7 +188,7 @@ class _View:
         self._lock = threading.Lock()
         _views.add(self)
         weakref.finalize(self, _close_all, self._idle)  # a store that is dropped without close() closes its connections too, so that none is found unclosed
-        with self.conn(check=False) as db:
+        with self.conn() as db:
             found = _entries(db, kind, version)
             if not found:
                 raise TaxonomyGone(f"no taxonomy {f'{kind}:{version}' if version else kind!r} in {path}")
@@ -221,27 +204,19 @@ class _View:
         self._recs: dict[str, Rec] = {}
 
     @contextmanager
-    def conn(self, check: bool = True) -> Iterator[sqlite3.Connection]:
-        """A connection to the file of this view for as long as the ``with`` lasts, in one read transaction (a snapshot of the file: a write that
-        commits meanwhile is not seen).  ``FileChanged`` if the file is another by now, or the taxonomy is not the one the view was made of
-        (its row id is checked in the snapshot, so what is read is what the view says it is)."""
+    def conn(self) -> Iterator[sqlite3.Connection]:
+        """A connection to the file of this view for as long as the ``with`` lasts.  ``FileChanged`` if the path is another file by now (a connection that is
+        open already is of the file of the view)."""
         with self._lock:
             db = self._idle.pop() if self._idle else None
         if db is None:
             db = _open(self.path)
             if _identity(self.path) != self.identity:
                 db.close()
-                raise FileChanged(f"{self.path} was replaced while it was read")
+                raise FileChanged(f"{self.path} was replaced")
         try:
-            db.execute("BEGIN")
-            if check:
-                row = db.execute("SELECT id FROM taxonomy WHERE kind = ? AND version = ?", (self.kind, self.version)).fetchone()
-                if row is None or row[0] != self.id:
-                    raise FileChanged(f"{self.path}: the taxonomy was replaced while it was read")
             yield db
         finally:
-            if db.in_transaction:
-                db.execute("ROLLBACK")
             with self._lock:
                 keep = not self.retired and len(self._idle) < IDLE_CONNECTIONS
                 if keep:
@@ -606,8 +581,7 @@ class _View:
 class SqliteStore:
     """A taxonomy of a file.  Thread safe.  What it says of itself (``ranks``, ``name_classes``, ``fuzzy``, ``provenance``, ``link_sources``, ``meta``) is
     what the file says now; ``kind`` and ``version`` are its name, which a file cannot change (a taxonomy that is gone is a ``KeyError``).
-    A call fails with ``sqlite3.OperationalError`` ("database is locked") when another connection keeps the file locked for :data:`BUSY_SECONDS`,
-    which a WAL file does not do to a reader, and with ``FileNotFoundError`` when the file is gone."""
+    A call fails with ``FileNotFoundError`` when the file is gone.  Nothing can lock a reader out: a file is never written, only replaced."""
 
     def __init__(self, path: str | os.PathLike[str], taxonomy: str | None = None) -> None:
         self.path = Path(path)
@@ -618,8 +592,7 @@ class SqliteStore:
         self._view()
 
     def _view(self) -> _View:
-        """The view of the file as it is now: the current one while the file is the same file, else a new one (``KeyError`` when the taxonomy is gone).
-        That the taxonomy is in the same place is checked by every read (see :meth:`_View.conn`)."""
+        """The view of the file as it is now: the current one while the path is the same file, else a new one (``KeyError`` when the taxonomy is gone)."""
         view = self._v
         if view is not None and _identity(self.path) == view.identity:
             return view
@@ -633,7 +606,7 @@ class SqliteStore:
         return new
 
     def _drop(self, view: _View | None) -> None:
-        """Forget a view that a read found to be of another file or taxonomy: the next call makes a new one."""
+        """Forget a view whose file the path no longer is (a connection was opened in the middle of a replacement): the next call makes a new one."""
         with self._lock:
             if view is not None and self._v is view:
                 self._v = None
@@ -686,35 +659,28 @@ class SqliteStore:
             self._v.close()
 
     def copy_to(self, path: str | os.PathLike[str], fuzzy: bool = False) -> None:
-        """The file of a taxonomy that is alone in it, copied to a new ``path`` page by page (``VACUUM INTO``), aside and then renamed.  ``fuzzy``
-        adds the trigram index to the copy when the taxonomy has none: it is made of the word index's vocabulary, which every file has."""
-        from .dbwrite import publish, scratch_name, trigram_index
+        """The file of a taxonomy that is alone in it, copied to a new ``path`` (``FileExistsError`` if there is one by now) like every file is written, aside and then
+        renamed.  ``fuzzy`` adds the trigram index to the copy when the taxonomy has none: it is made of the
+        word index's vocabulary, which every file has."""
+        import shutil
 
-        view = self._view()
-        target = Path(path)
-        part = scratch_name(target)
+        from .dbwrite import aside, trigram_index
+
+        view, target = self._view(), Path(path).resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            db = _open(self.path)  # (the copy is made by a connection that can clean up after itself, like every reader)
-            try:
-                db.execute("PRAGMA query_only = OFF")  # VACUUM INTO writes: into the new file only
-                db.execute("VACUUM INTO ?", (str(part),))
-            finally:
-                db.close()
-            db = sqlite3.connect(part, isolation_level=None)
-            try:
-                if fuzzy and not view.fuzzy:
+        with aside(target) as part:
+            if target.exists():
+                raise FileExistsError(f"{target} was made by another build while this one ran: its taxonomies are kept and this one is not written (write it again, into that file)")
+            shutil.copyfile(self.path, part)
+            if fuzzy and not view.fuzzy:
+                db = sqlite3.connect(part, isolation_level=None)
+                try:
                     db.execute("BEGIN")
                     trigram_index(db, view.id)
                     db.execute("UPDATE taxonomy SET fuzzy = 1 WHERE id = ?", (view.id,))
                     db.execute("COMMIT")
-                db.execute("PRAGMA journal_mode = WAL")  # as every file of omnitax
-            finally:
-                db.close()
-            publish(part, target)
-        except BaseException:
-            part.unlink(missing_ok=True)
-            raise
+                finally:
+                    db.close()
 
     def nodes(self, ids: Sequence[str]) -> dict[str, Rec]:
         return self._call("nodes", ids)
@@ -752,18 +718,16 @@ class SqliteStore:
 
     def _stream(self, make: Callable[[_View], Iterable[Any]]) -> Iterator[Any]:
         """The items ``make`` gives from the current view, as a stream.  It keeps the store alive (a temporary file of a store lives as long as it does),
-        and when the file turns out to be another one before the first item, it starts again on the new one."""
+        and when the path turns out to be another file before the first item, it starts again on the new one."""
         for attempt in (0, 1):
-            started, view = False, None
+            view = None
             try:
                 view = self._view()
-                for item in make(view):
-                    started = True
-                    yield item
+                yield from make(view)
                 return
             except FileChanged:
                 self._drop(view)
-                if started or attempt:
+                if attempt:
                     raise
 
     def of_rank(self, rank: str) -> Iterator[Rec]:

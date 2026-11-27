@@ -35,7 +35,7 @@ curl --unix-socket "$XDG_RUNTIME_DIR/omnitax.sock" http://localhost/ncbi/nodes -
 
 Bodies are JSON objects of at most 1 MiB. Ids are strings (an integer is accepted and read as its
 string; an id of any length is allowed, a long one just names no node); lists hold at most `max_batch` (1000) entries. Every request runs in a
-thread of its own, never on the event loop, so `/health` answers while the file is busy.
+thread of its own, never on the event loop, so `/health` answers while a request waits for the disk.
 
 ## Taxonomies
 
@@ -88,7 +88,7 @@ export should check the count it expects, e.g. `nodes` in `GET /taxonomies`).
 | `405` | the wrong method |
 | `413` | a body over 1 MiB |
 | `500` | a bug: `{"error": "internal server error"}`, and the traceback in the server's log |
-| `503` | the file cannot be read now: it is locked by another connection for more than 20 seconds (a file of omnitax is in WAL mode, which does not happen to a reader), it is missing, it was replaced while the request ran, or it is not an omnitax file of this version, or SQLite reports another error reading it (the message is SQLite's, with the path). The message says which; `Retry-After: 5`; the Python client retries it (`retries=`) |
+| `503` | the file cannot be read now: it is missing, it is not an omnitax file of this version, or SQLite reports an error reading it (a disk error; the message is SQLite's, with the path). The message says which. Nothing can lock a reader and a rebuild replaces the file between two requests, so a server never answers `503` because a build runs; the Python client retries a `503` (`retries=`) |
 | `429`, `503` | also what a reverse proxy that limits requests sends; the Python client retries them (`retries=`, after `Retry-After`) |
 
 The Python client raises `ClientError` for every status of 400 or more, with the status in `status_code`; a `400` is a `BadRequest`, which is also a

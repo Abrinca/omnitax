@@ -41,7 +41,7 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from . import __version__
-from .sqlite import FileChanged, LayoutError, SqliteStore, TaxonomyGone, is_busy, list_taxonomies, pick
+from .sqlite import FileChanged, LayoutError, SqliteStore, TaxonomyGone, list_taxonomies, pick
 from .store import API_VERSION, to_wire
 
 log = logging.getLogger("uvicorn.error")
@@ -50,8 +50,6 @@ log = logging.getLogger("uvicorn.error")
 MAX_BODY = 1 << 20
 #: Most ids, keys or names per request; the client splits bigger batches.
 MAX_BATCH = 1000
-#: Seconds a client is told to wait after a ``503``.
-RETRY_AFTER = 5
 
 
 class RequestError(Exception):
@@ -62,17 +60,17 @@ class RequestError(Exception):
         self.status = status
 
     def response(self) -> JSONResponse:
-        return JSONResponse({"error": str(self)}, status_code=self.status, headers={"Retry-After": str(RETRY_AFTER)} if self.status == 503 else None)
+        return JSONResponse({"error": str(self)}, status_code=self.status)
 
 
 def _refusal(error: Exception) -> RequestError | None:
     """The response to an error of the stores, or ``None`` for one that is a bug (a ``500``): an argument a store refuses is a ``400``,
-    a file that cannot be read now a ``503`` (locked by something else, missing, replaced during the call, or not of this layout), a taxonomy that is gone a ``404``."""
+    a file that cannot be read now a ``503`` (missing, not of this layout, replaced twice while a call opened its connection, or a disk error), a taxonomy that is gone a ``404``."""
     if isinstance(error, RequestError):
         return error
     if isinstance(error, TaxonomyGone):
         return RequestError(str(error), 404)  # (it was there when the request was routed)
-    if isinstance(error, FileChanged | FileNotFoundError | LayoutError) or is_busy(error):
+    if isinstance(error, FileChanged | FileNotFoundError | LayoutError):
         return RequestError(f"the taxonomy file cannot be read now: {error}", 503)
     if isinstance(error, sqlite3.Error):  # what SQLite says of the file (a disk error, a corrupt file): said as it is
         return RequestError(f"the taxonomy file cannot be read now: {error}", 503)
@@ -245,7 +243,7 @@ async def _stream(make: Callable[[], Iterable[Any]], wire: Callable[[Any], Any])
 
 
 def taxonomy_routes(catalog: Catalog) -> list[Route]:
-    """The routes serving the taxonomies of ``catalog``.  Whatever reads the file runs in a thread, never on the event loop (``/health`` answers while the file is locked)."""
+    """The routes serving the taxonomies of ``catalog``.  Whatever reads the file runs in a thread, never on the event loop (``/health`` answers while a request waits for the disk)."""
 
     def post(name: str, call: Callable[[SqliteStore, dict[str, Any]], Any]) -> Route:
         @answers_errors
