@@ -69,11 +69,11 @@ Each default is the result of one experiment: hidden genomes or species whose an
 
 ### GTDB → NCBI
 
-[`experiments/gtdb_to_ncbi`](https://github.com/Abrinca/omnitax/blob/main/experiments/gtdb_to_ncbi/summary.md) measured weights, thresholds, abstention and `cap` on 901,341 genomes; [`experiments/consensus_rule`](https://github.com/Abrinca/omnitax/blob/main/experiments/consensus_rule/summary.md) compared the majority rule with multitax's `top=`. One headline: leaving a species out at threshold 0.9, the genus is right in 95.0 % of answers and found for 32.7 % of the species without abstention, 97.0 and 56.8 % with it (guard 0.2, `experiments/gtdb_to_ncbi/results/translate_weights.md`). The guard of 0.2 is a judgement: the check on held-out halves of the phyla picks 0.3 on one half and 0.2 on the other, so it does not support it. `cap` stays off here because the gain at the default is small and it hides information.
+[`experiments/gtdb_to_ncbi`](https://github.com/Abrinca/omnitax/blob/main/experiments/gtdb_to_ncbi/summary.md) measured weights, thresholds, abstention and `cap` on 901,341 genomes; [`experiments/consensus_rule`](https://github.com/Abrinca/omnitax/blob/main/experiments/consensus_rule/summary.md) compared the majority rule with multitax's `top=`. One headline: leaving a species out at threshold 0.9, the genus is right in 95.0 % of answers and found for 32.7 % of the species without abstention, 97.0 and 56.8 % with it (guard 0.2, `experiments/gtdb_to_ncbi/results/translate_weights.md`). The guard of 0.2 is a judgement: the check on held-out halves of the phyla picks 0.3 on one half and 0.2 on the other, so it does not support it. `cap` stays off here because the gain at the default is small and it hides information. Main weakness: abstention lowers strict precision leaving a species out (87.06 → 80.01 % against plain voting at the same threshold), and a species that NCBI has no genomes for is rarely answered at the species rank (precision 45.4 %, recall 2.3 %; `experiments/gtdb_to_ncbi/results/translate_weights.md`).
 
 ### NCBI → GTDB
 
-[`experiments/ncbi_to_gtdb`](https://github.com/Abrinca/omnitax/blob/main/experiments/ncbi_to_gtdb/summary.md) measured the other direction. Hiding a genome at threshold 0.9, strict precision is 93.72 % (`experiments/ncbi_to_gtdb/results/ncbi_to_gtdb.md`); no configuration was clearly better on held-out halves, so the plain rule stays.
+[`experiments/ncbi_to_gtdb`](https://github.com/Abrinca/omnitax/blob/main/experiments/ncbi_to_gtdb/summary.md) measured the other direction. Hiding a genome at threshold 0.9, strict precision is 93.72 % (`experiments/ncbi_to_gtdb/results/ncbi_to_gtdb.md`); no configuration was clearly better on held-out halves, so the plain rule stays. Main weakness: only 25.7 % of the answers are at the species rank (56.8 % when the query is a formal NCBI species), because one NCBI species is often spread over several GTDB species; the rest are genus or family answers.
 
 ### GTDB release → release
 
@@ -81,13 +81,7 @@ Each default is the result of one experiment: hidden genomes or species whose an
 
 ### Aliases: the old name now means X
 
-Between releases a name can disappear (a renamed, merged or split group) while its genomes live on. `gtdb:232+aliases:226` ([`build`](../commands/build.md)) derives, from the shared genomes, an **alias** for each name of 226 that 232 no longer has, as NCBI's merged ids work: `gtdb["f__Sedimenticolaceae"]` leads to `f__Chromatiaceae`, `status` says `merged`, and `omnitax diff` shows a merge instead of a deletion. The rule is: the old node gets the node of **its own rank that holds more than 0.7 of its weight** (every species weighs 1), if it has **at least two shared genomes**. This threshold is the alias rule's own, set by its own criterion, not the default of `translate`. Precision by leave-out is 98.59 % or better on each half of 214.1 → 232 and 226 → 232; it is weakest for nodes with exactly two shared genomes (97.71 % for 214.1 → 232), and the summary has the counts. What it never does:
-
-- **A name that exists is never an alias**, even when its genomes now sit elsewhere: `status` says `current`.
-- **A name whose genomes are split, or that has one shared genome, stays unresolved** (`not found`; `diff` says `deleted`).
-- **Releases are never chained**: each older release is derived directly against the one built, and a name that two of them have takes the nearer release's alias. The rule, its threshold, the counts and the files it read are in `Taxonomy.provenance["aliases"]`; the file layout is unchanged.
-
-`export-taxdump` does not write these aliases to `merged.dmp` (GTDB's ids are names, not numbers); that is open.
+`gtdb:232+aliases:226` derives, from the genomes two releases share, an alias for each name of 226 that 232 no longer has, so that `status`, `lookup` and `diff` can say what an old name means now (the rule and what it never does are on the [`build`](../commands/build.md) page). The alias rule has its own threshold (0.7, at least two shared genomes), set by its own criterion in [`experiments/gtdb_release_to_release`](https://github.com/Abrinca/omnitax/blob/main/experiments/gtdb_release_to_release/summary.md); it is not the default of `translate`. Its leave-out precision is 98.59 % or better on each half of 214.1 → 232 and 226 → 232, and weakest for nodes with exactly two shared genomes (97.71 % for 214.1 → 232). `export-taxdump` does not write these aliases to `merged.dmp` (GTDB's ids are names, not numbers); that is open.
 
 ## Where the method comes from
 

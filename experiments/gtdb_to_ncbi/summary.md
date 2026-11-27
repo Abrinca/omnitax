@@ -1,12 +1,14 @@
 # GTDB → NCBI: weights, thresholds, abstention (`gtdb_to_ncbi`)
 
-- **Question.** When a GTDB taxon is translated into NCBI (`gtdb.translate(node, ncbi)`), which settings give the best answer: whether every genome or every GTDB species is one vote, the threshold, and *abstention* (votes from placeholder names such as "Xanthomonadaceae bacterium" do not count against lower ranks)?
+Terms such as *weights*, *abstention*, *yield* and *held-out halves* are explained in the [glossary](../README.md#glossary) and again where they first appear below.
+
+- **Question.** When a GTDB taxon is translated into NCBI (`gtdb.translate(node, ncbi)`), which settings give the best answer: *leaf weights* (each GTDB species is one vote in total, split among its genomes) or *genome weights* (each genome is one vote), the *threshold* (the share of the votes that must be at or below the answer), and *abstention* (votes from placeholder names such as "Xanthomonadaceae bacterium", which only say their family, do not count against lower ranks; the *guard* is the least share of the total weight that must not abstain)?
 - **Why it matters.** Placing novel genomes by their nearest taxon (sylphd does this for GlobDB) and converting abundance tables made with GTDB: without abstention a high threshold collapsed many answers to the class or the phylum.
-- **What is tested.** The hide-a-genome and hide-a-species setup of [`consensus_rule`](../consensus_rule/summary.md), with 96 configurations (weights, threshold 0.5 to 0.9, abstention guard, `cap`: never answer finer than the taxon asked). Every query is also counted in one of two halves of the GTDB phyla, so a choice made on one half can be judged on the other. Smaller checks of the same experiment: a ladder with a kingdom, four real clades, and the nearest NCBI taxon of the 146,310 GlobDB genomes that have no NCBI record.
+- **What is tested.** The hide-a-genome and hide-a-species setup of [`consensus_rule`](../consensus_rule/summary.md), with 96 configurations (weights, threshold 0.5 to 0.9, guard, and `cap`: never answer finer than the taxon asked). The *ladder* is the list of ranks that votes and answers are lifted to; the measured one is GTDB's seven ranks, and a ladder with a kingdom was run too. Every query is also counted in one of two *held-out halves* (the GTDB phyla split in two halves: settings are picked on one and checked on the other). Smaller checks of the same experiment: four real clades, and the nearest NCBI taxon of the 146,310 GlobDB genomes that have no NCBI record.
 - **Ground truth.** As in `consensus_rule`: NCBI's classification of the hidden genome, which exists for these genomes and is withheld to imitate a genome or species NCBI does not have. GlobDB and the four clades have no truth: they only show what the answers are.
-- **Result.** Hiding a species, threshold 0.9, leaf weights: genus precision / recall is 95.0 / 32.7 % without abstention and 97.0 / 56.8 % with it (`results/translate_weights.md`). The gain holds on both halves (genus recall 37.1 → 61.7 % on half A, 26.4 → 49.9 % on half B, `results/translate_weights_heldout.md`). The guard picked on half A is 0.3, on half B and on all genomes 0.2. `cap` raises strict precision from 80.01 to 80.80 %.
-- **Decision.** The default of GTDB → NCBI is abstention with guard 0.2, threshold 0.9, leaf weights, the seven GTDB ranks, and NCBI's uninformative nodes excluded (`consensus.DEFAULTS`). 0.8 is recommended for placing novel genomes. `cap` stays off here: the gain at the default is small and it hides information.
-- **Limits.** Known weak points: the precision score is lenient (a finer answer than a placeholder truth counts as not wrong), and hiding a species the strict score falls from 87.06 to 80.01 % with abstention, which the lenient score cannot judge; the guard 0.2 is a judgement that the held-out check does not support (the halves pick 0.3 and 0.2); every table is in-sample except the half-against-half checks. One pair of dates, bacteria and archaea.
+- **Result.** Hiding a species, threshold 0.9, leaf weights: genus precision / recall is 95.0 / 32.7 % without abstention and 97.0 / 56.8 % with it (`results/translate_weights.md`). The gain holds on both halves (genus recall 37.1 → 61.7 % on half A, 26.4 → 49.9 % on half B, `results/translate_weights_heldout.md`). The guard picked on half A is 0.3, on half B and on the full set 0.2; with a kingdom added to the ladder all three pick 0.3 (`results/kingdom/translate_weights_heldout.md`). `cap` raises strict precision from 80.01 to 80.80 %.
+- **Decision.** The default of GTDB → NCBI is abstention with guard 0.2, threshold 0.9, leaf weights, the seven GTDB ranks, and NCBI's uninformative nodes excluded (`consensus.DEFAULTS`). 0.8 is recommended for placing novel genomes. `cap` stays off here: the gain at the default is small and it hides information. The guard 0.2 is kept because the default ladder is the seven GTDB ranks and the owner has not changed it, not because the check supports it.
+- **Limits.** Known weak points: *precision* here is lenient (a finer answer than a placeholder truth counts as not wrong), and hiding a species the *strict* score (only answers that are an ancestor-or-self of the truth) falls from 87.06 to 80.01 % with abstention, which the lenient score cannot judge; the guard 0.2 is a judgement that the held-out check does not support (with the seven ranks the halves pick 0.3 and 0.2, with a kingdom ladder all three picks are 0.3, so it is even less supported than that); every table is in-sample except the half-against-half checks. One pair of dates, bacteria and archaea.
 
 ## Method, results and decision
 
@@ -115,9 +117,8 @@ Precision here is "not wrong"; a finer answer than a placeholder truth counts as
 * **The guard matters little on average and somewhat for single answers.**  From 0 to 0.2 (leaf weights, thresholds 0.5 to 0.9, leaving a species out) the precision per rank from domain to genus changes by 0.1 point at most and the recall by at most 0.9 points; at the species rank
   precision changes by up to 1.5 points (0.9: 44.5 → 45.4 %).  The share of answers finer than a placeholder truth (*deeper*) falls from 18.9 % to 15.8 %, i.e. fewer answers that a
   handful of informative genomes decided among many placeholders.  A guard of 0.5 costs 3 points of genus recall.  **`min_informative=0.2`** is the library's default for GTDB → NCBI; the held-out check above did not pick it (see there), so it is a judgement, not an optimum.
-* **Threshold and recall.**  Abstention with 0.8 resolves about as deep as the old rule (0.5, a vote per genome) but is much more precise: genus
-  95.6 / 65.8 against 86.9 / 67.8, family 96.7 / 75.3 against 90.5 / 76.1, order 97.2 / 82.0 against 92.1 / 82.7.  With 0.9 it keeps the precision of
-  the default (97 to 98 %) and recovers about half of the recall that the default lost.  0.7 and 0.5 buy recall (genus 71 % and 79 %)
+* **Threshold and recall.**  Abstention with 0.8 resolves about as deep as the old rule (plain voting, threshold 0.5, genome weights) but is much more precise: genus
+  95.6 / 65.8 against 86.9 / 67.8, family 96.7 / 75.3 against 90.5 / 76.1, order 97.2 / 82.0 against 92.1 / 82.7.  With threshold 0.9 and abstention (guard 0.2) the precision is 97.0 to 98.1 % from genus to class, against 95.0 to 97.1 % for plain voting at 0.9 with leaf weights, and the recall is higher: genus 56.8 against 32.7 %, family 68.6 against 42.2 %.  0.7 and 0.5 buy recall (genus 71 % and 79 %)
   with precision of 94.5 % and 90.8 %: the old trade-off, at a higher level.
 * **Leaf weights** still win slightly over genome weights (leaving a species out +0.3 to +1.6 points of precision, leaving a genome out +0.1 to +0.8, up to 0.08 ranks coarser).
 * The species rank stays poor whatever the setting (leaving a species out: precision 26.7 to 51.7 % over the 48 abstention configurations, recall under 7 %, for a species that is new by construction).
@@ -172,7 +173,7 @@ Every rank from phylum down is the same as with GTDB's seven ranks (the rows of 
 | default, kingdom added to the ladder (not measured against a truth) | 14,117 | 9,164 | 17,967 | 23,751 | 26,274 | 27,324 | 26,688 | 1,025 | 0 |
 
 An answer at the order or finer: 81 312 genomes with abstention (0.9, guard 0.2) and 93 311 with 0.8, against 43 082 for plain voting at 0.9 (5 487 species answers, 5 238 of them informal species) and 110 758
-for the old rule (44 027 species, 40 537 of them informal; informal species cannot be an answer under abstention, their votes are lifted).
+for the old rule (threshold 0.5, genome weights, no abstention; 44 027 species, 40 537 of them informal; informal species cannot be an answer under abstention, their votes are lifted).
 
 ### Four real clades
 
@@ -206,10 +207,12 @@ The criterion was fixed before looking (see "How the guard of GTDB → NCBI is d
 | B | 0.2 |
 | all | 0.2 |
 
-Same value on both halves and the full set: **no**; the guard of the default stays unchanged.
+Same value on both halves and the full set: **no**; the guard 0.2 of the GTDB → NCBI default stays unchanged.
 
 
 Half A misses the floor with 0.2 by 0.28 points (strict 79.72 %), so it picks 0.3; half B and the full set pick 0.2.  The picks are not the same, so **the guard stays at 0.2**, and it is *not supported by the held-out check*: a choice between 0.2 and 0.3 hangs on 0.28 points of strict precision, and the other criterion of the held-out report (precision of 95 %, no strict floor) picks the guard 0, abstention without a guard.  What the check supports is abstention itself, with a guard between 0.2 and 0.5 if strict precision matters.  It is kept at 0.2 as the value the earlier tables and tests used; nothing here says it is better than 0.3.
+
+**With a kingdom in the ladder** (`results/kingdom/translate_weights_heldout.md`, the same criterion) the picks are the same on both halves and on the full set: **0.3**, because 0.2 falls below the 80 % strict floor everywhere (half A 79.39 %, half B 79.87 %, full set 79.65 %; 0.3 gives 80.76, 81.71 and 81.26 %).  So the guard 0.2 is even less supported than the seven-rank result above says: with the default ladder the halves disagree, with a kingdom ladder every pick is 0.3.  It stays at 0.2 because the default ladder is `GTDB_RANKS` and the owner has not changed it; ROADMAP.md lists it as open.
 
 ### Cap
 
@@ -238,18 +241,7 @@ Half A misses the floor with 0.2 by 0.28 points (strict 79.72 %), so it picks 0.
 | leaving a genome out | genome t=0.9 f=0.2 | 94.01 | 78.61 | 15.40 | 3.26 | 9.8 | 3.04 | 29.8 |
 | leaving a genome out | genome t=0.9 f=0.2 cap | 94.22 | 79.20 | 15.01 | 3.24 | 8.6 | 3.04 | 29.8 |
 
-At the default (`leaf t=0.9 f=0.2`) it raises strict precision by 0.8 points leaving a species out and by 0.4 leaving a genome out and costs no yield; without abstention it raises strict precision much more (87.06 → 93.81 %, leaving a species out, at 0.9) because it removes the species answers, which are wrong by construction when the species is hidden (answers at the species rank fall from 9.3 % to 0).  It is not the default: the gain at the default is small and `cap` hides information (nothing finer than the node asked), which is the user's choice.  The release table below shows it on seven nodes.
-
-### GTDB 214.1 → 232 for a few nodes (threshold 0.9, real releases)
-
-From `results/clades.md` (`clades.py --releases`); threshold 0.9, no ladder, which is not the default of the pair (see [`gtdb_release_to_release`](../gtdb_release_to_release/summary.md): threshold 0.8 with `cap`).  Only two nodes differ between the four settings:
-
-| 214.1 node | genome weights | leaf weights | genome weights + cap | leaf weights + cap |
-|---|---|---|---|---|
-| g__Pseudomonas | *Pseudomonas aeruginosa* (species) | Pseudomonas (genus) | Pseudomonas (genus) | Pseudomonas (genus) |
-| g__Escherichia | Enterobacteriaceae (family) | Escherichia (genus) | Enterobacteriaceae (family) | Escherichia (genus) |
-
-*Streptomyces*, *Lactobacillus*, *Bacillus*, *Clostridium* (genus) and *Lachnospiraceae* (family) give themselves under all four.  Why *Escherichia* by genome weights lands on the family was not measured.  The cap only changes *Pseudomonas*, whose genome-weighted answer was a species.
+At the default (`leaf t=0.9 f=0.2`) it raises strict precision by 0.8 points leaving a species out and by 0.4 leaving a genome out and costs no yield; without abstention it raises strict precision much more (87.06 → 93.81 %, leaving a species out, at 0.9) because it removes the species answers, which are wrong by construction when the species is hidden (answers at the species rank fall from 9.3 % to 0).  It is not the default: the gain at the default is small and `cap` hides information (nothing finer than the node asked), which is the user's choice.  The [release experiment](../gtdb_release_to_release/summary.md) shows it on seven nodes of GTDB 214.1.
 
 ## Reproduce
 

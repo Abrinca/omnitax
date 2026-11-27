@@ -82,7 +82,10 @@ maintenance of many loaders.
   halves of the phyla); nothing beat the plain rule, so it has no entry in
   `DEFAULTS`. A ladder with a kingdom and `cap` were measured for GTDB → NCBI
   (neither is a default).
-- Not measured: GTDB release → release, eukaryotes and viruses, any SILVA / OTT /
+- Also measured: GTDB release → release (214.1 → 232, 226 → 232, 232 → 226), where
+  threshold 0.8 with `cap` is the default (entered by decision: one half of one pair
+  broke the rule written in advance by 0.01 point), and the alias rule of `+aliases`.
+- Not measured: eukaryotes and viruses, any SILVA / OTT /
   Greengenes2 pair, comparison with gtdb_to_taxdump's `ncbi-gtdb_map.py` as an
   external baseline (multitax's rule is in the benchmark as `top=`).
 - The method and the results are on the translation page of the docs
@@ -92,8 +95,9 @@ maintenance of many loaders.
 
 ### 4. Changing taxonomies
 - Done: `apply` (overlay files or Python data), `subset`/`prune`, taxdump
-  export and import. Missing: release-to-release history in exported
-  merged.dmp / delnodes.dmp, GTDB release-to-release aliases.
+  export and import; `gtdb:V+aliases:W` derives aliases of old GTDB names.
+  Missing: release-to-release history in exported merged.dmp / delnodes.dmp,
+  and GTDB aliases in `merged.dmp`.
 
 ### 5. Reproducibility
 - Done: dated NCBI versions, monthly archive rebuilds, per-file sha256 and

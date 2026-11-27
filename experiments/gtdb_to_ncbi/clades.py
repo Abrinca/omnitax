@@ -53,8 +53,8 @@ NCBI_SETTINGS = (
 )
 RELEASE_NODES = ("g__Pseudomonas", "g__Escherichia", "g__Streptomyces", "g__Lactobacillus", "g__Bacillus", "g__Clostridium", "f__Lachnospiraceae")
 RELEASE_SETTINGS = (
-    ("a genome", {"weight": "genome"}),
-    ("c leaf", {"weight": "leaf"}),
+    ("a genome", {"weight": "genome", "cap": False}),
+    ("c leaf", {"weight": "leaf", "cap": False}),
     ("b genome+cap", {"weight": "genome", "cap": True}),
     ("b+c leaf+cap", {"weight": "leaf", "cap": True}),
 )
@@ -126,7 +126,7 @@ def main() -> None:
         inputs |= {"releases": [str(old), str(new)], "gtdb 214.1 files": dated(old.provenance["files"]), "gtdb 232 files (releases file)": dated(new.provenance["files"])}
         rows = [[node, *(name(old.translate(node, new, threshold=0.9, **opts)) for _, opts in RELEASE_SETTINGS)] for node in RELEASE_NODES]
         md.append(
-            "## GTDB 214.1 into 232, threshold 0.9 (the defaults of an unmeasured pair: plain voting, no ladder)\n\n"
+            "## GTDB 214.1 into 232, threshold 0.9 (weights and `cap` as each column says; no abstention, no ladder)\n\n"
             "Genome weights (a), leaf weights (c), and each with `cap=True` (b: never finer than the source node).\n\n" + table(["214.1 node", *(label for label, _ in RELEASE_SETTINGS)], rows)
         )
     md.append("Inputs:\n\n```json\n" + json.dumps(inputs, indent=1, default=str) + "\n```")

@@ -187,7 +187,7 @@ Genome-set selection and the historical summaries are not part of omnitax yet.
 
 GTDB re-classifies the same genomes on a genome tree: different species (average nucleotide identity), ranks normalised by relative evolutionary divergence, names with letter
 suffixes (`Bacillota_A`), *Shigella* inside *Escherichia*, no kingdom, no placeholders (an unnamed species is `s__Genus spNNNNNN`). The two are not one to one: translate through the genomes
-they share, with a vote ([translation](translation.md)); the defaults were measured on GTDB 232 to NCBI 2026-11, and on nothing else.
+they share, with a vote ([translation](translation.md)); the defaults were measured for GTDB 232 → NCBI 2026-11, NCBI → GTDB and GTDB release → release (bacteria and archaea), and on nothing else.
 
 ```python
 gtdb = omnitax.open("taxonomies.sqlite", "gtdb:232")

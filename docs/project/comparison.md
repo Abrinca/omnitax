@@ -18,7 +18,7 @@ omnitax has not been compared with any of these on speed or accuracy, except for
 
 TaxonKit is the mature tool for NCBI taxonomy work on the command line. It is a single binary with no dependencies, it reads the taxdump files directly, and its README gives most operations as 2 to 10 seconds. It has `lineage`, `reformat` (lineages in chosen ranks), `name2taxid`, `filter`, `lca`, `list`, `taxid-changelog` (what changed between NCBI dumps, including reused taxids), `profile2cami` and `cami-filter`. Use it for shell pipelines and when you want something other people know. [pytaxonkit](https://github.com/bioforensics/pytaxonkit) calls it from Python.
 
-omnitax is a Python library with a SQLite file behind it, and the same API can go through a server. It reads and writes the taxdump format, so it works with TaxonKit's output and the other way round. It has no `taxid-changelog`, no CAMI commands and no `reformat2`; a `diff` between versions is [planned](https://github.com/Abrinca/omnitax/blob/main/ROADMAP.md). It is not a replacement.
+omnitax is a Python library with a SQLite file behind it, and the same API can go through a server. It reads and writes the taxdump format, so it works with TaxonKit's output and the other way round. It has no `taxid-changelog` command (`omnitax diff` compares two versions built into one file; it does not have the changelog's history), no CAMI commands and no `reformat2`. It is not a replacement.
 
 ## ETE
 
@@ -43,7 +43,7 @@ multitax has fewer moving parts and more years of use. It covers translations (G
 
 ## gtdb-taxdump and TaxonKit `create-taxdump`
 
-TaxonKit's `create-taxdump` makes an NCBI-style taxdump from any taxonomy, with ids that are a hash of rank and name, so that they are the same from run to run. gtdb-taxdump is its output for every GTDB release (and ictv-taxdump for ICTV), published as downloads. Given the previous release it also keeps the merged and deleted ids, and a changelog tracks what happened to every taxid. That history is the main thing omnitax does not have: it knows only the release it was given, and writes empty `merged.dmp` and `delnodes.dmp` for GTDB.
+TaxonKit's `create-taxdump` makes an NCBI-style taxdump from any taxonomy, with ids that are a hash of rank and name, so that they are the same from run to run. gtdb-taxdump is its output for every GTDB release (and ictv-taxdump for ICTV), published as downloads. Given the previous release it also keeps the merged and deleted ids, and a changelog tracks what happened to every taxid. That history is the main thing omnitax does not have: it knows only the releases it was given, and writes empty `merged.dmp` and `delnodes.dmp` for GTDB. (`gtdb:232+aliases:226` derives aliases of old names from shared genomes for `status`, `lookup` and `diff`, but they are not written to `merged.dmp`.)
 
 omnitax uses TaxonKit's id recipe. For GTDB r232 the `nodes.dmp`, `names.dmp` and `taxid.map` it writes are byte for byte those of the published gtdb-taxdump (see [Taxdumps](../guides/taxdump.md)). It can also read these dumps as a taxonomy. If you need GTDB taxdumps for Kraken2 or KMCP, download gtdb-taxdump unless you want something that [`create-taxdump`](https://bioinf.shenwei.me/taxonkit/usage/#create-taxdump) does not give you.
 

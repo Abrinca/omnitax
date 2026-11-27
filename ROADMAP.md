@@ -17,7 +17,12 @@ here under "Decided against" so they are not re-proposed.
   least 80 %, to replace 0.2 only if both halves of the phyla and the full set
   agree). Half A picks 0.3, half B and the full set pick 0.2, so 0.2 stays; the
   choice between 0.2 and 0.3 hangs on 0.28 points of strict precision
-  (`experiments/gtdb_to_ncbi/results/translate_weights_heldout.md`). A second NCBI date or
+  (`experiments/gtdb_to_ncbi/results/translate_weights_heldout.md`). With a kingdom in the
+  ladder (`experiments/gtdb_to_ncbi/results/kingdom/translate_weights_heldout.md`) both
+  halves and the full set pick 0.3, because 0.2 falls below the 80 % strict floor
+  (79.39, 79.87 and 79.65 %), so 0.2 is even less supported than this says; it stays
+  because the default ladder is the seven GTDB ranks. Open: decide between 0.2 and
+  0.3 (or a ladder with a kingdom). A second NCBI date or
   GTDB release would show whether a guard between 0.2 and 0.5 is stable.
 - **`cap=True` as a default for GTDB → NCBI?** It is measured now: at the
   default it raises strict precision by 0.8 points leaving a species out and 0.4
@@ -28,7 +33,7 @@ here under "Decided against" so they are not re-proposed.
 - **NCBI → GTDB keeps the fallback** (`experiments/ncbi_to_gtdb`): nothing beat
   it on the held-out halves. What remains from it is that an NCBI species spread over
   several GTDB species is answered high (NCBI *E. coli* gives the family
-  Enterobacteriaceae at 0.9, 87.8 % of species are answered as species): a feature of the
+  Enterobacteriaceae at 0.9; with nothing hidden 87.8 % of species are answered as species, but hiding a genome only 25.7 % of the answers are): a feature of the
   data, shown by `details=True`, not a setting.
 - **The wire format is positional and `API_VERSION` must match exactly.** A
   client refuses a server with another version, and adding a field to a record

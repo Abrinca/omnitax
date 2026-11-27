@@ -83,7 +83,7 @@ The votes of each NCBI species by GTDB node (leaf weights, so a node with many g
 | Helicobacter pylori (210) | 2764 | 422 | Helicobacter pylori_BU 42.2 %; Helicobacter pylori_C 19.5 %; Helicobacter pylori 12.6 % | Helicobacter 100.0 %; CAIJNA01 0.0 % | Helicobacteraceae 100.0 % |
 | Vibrio cholerae (666) | 2212 | 202 | Vibrio cholerae 100.0 %; Vibrio cholerae_D 0.0 %; Arthrobacter_D sp009728235 0.0 % | Vibrio 100.0 %; Arthrobacter_D 0.0 % | Vibrionaceae 100.0 % |
 
-## GTDB 214.1 into 232, threshold 0.9 (the defaults of an unmeasured pair: plain voting, no ladder)
+## GTDB 214.1 into 232, threshold 0.9 (weights and `cap` as each column says; no abstention, no ladder)
 
 Genome weights (a), leaf weights (c), and each with `cap=True` (b: never finer than the source node).
 

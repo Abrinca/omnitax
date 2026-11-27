@@ -40,13 +40,13 @@ stderr, nothing else on one line); wrong options give 2.
   output names the `source` of the link. `omnitax list` shows the sources and their link counts.
   Other kinds with `--kind` ([links](../guides/python-api.md#links-genomes-sequences-other-taxonomies-ids)): `seq` (sequence accessions, with or without a region
   `ACC.start.stop`), or the kind of a taxonomy (`--kind ncbi 562`: the taxonomy's own ids, merged ones reaching their current node, source `identity`; no `--source`, no `--gca-gcf`).
-- **`translate`**: the node of another taxonomy of the same file or server that holds the same genomes: `--to ncbi`. The method, the defaults and the benchmark are on the [translation page](../guides/translation.md). Options:
-  - `--threshold T` (default 0.9) or `--top SHARE` (multitax's rule; not both).
-  - `--min-informative F|off` (default 0.2 for GTDB → NCBI, off for every other conversion): abstention of votes above a node. `--top` has none.
+- **`translate`**: the node of another taxonomy of the same file or server that holds the same genomes: `--to ncbi`. The method and the table of the defaults of each conversion are on the [translation page](../guides/translation.md#defaults) (`Taxonomy.defaults_for` in Python); the options below say "the conversion's" and do not repeat them. Options:
+  - `--threshold T` (default: the conversion's) or `--top SHARE` (multitax's rule; not both).
+  - `--min-informative F|off` (default: the conversion's): abstention of votes above a node. `--top` has none.
   - `--weight leaf|genome` (default `leaf`): every source leaf votes once, or every genome.
-  - `--cap`: never answer finer than the source node.
-  - `--ranks RANK,...|gtdb|none`: lift the answer to the closest of these ranks, and (with abstention) lift informal species to them; `gtdb` is `domain,phylum,class,order,family,genus,species`; `none` turns the ladder off. Default: `gtdb` for GTDB → NCBI, no ladder for every other conversion.
-  - `--exclude ID,...|uninformative|none` (repeatable): ids of the taxonomy translated into whose members do not vote; `uninformative` is that taxonomy's own list (NCBI: unclassified, other, environmental samples); `none` excludes nothing. Default: `uninformative` for GTDB → NCBI, nothing for every other conversion.
+  - `--cap` / `--no-cap` (default: the conversion's): never answer finer than the source node.
+  - `--ranks RANK,...|gtdb|none`: lift the answer to the closest of these ranks, and, when abstention is on, lift every vote to them (a vote with none of those ranks above it is not counted); `gtdb` is `domain,phylum,class,order,family,genus,species`; `none` turns the ladder off. Default: the conversion's.
+  - `--exclude ID,...|uninformative|none` (repeatable): ids of the taxonomy translated into whose members do not vote; `uninformative` is that taxonomy's own list (NCBI: unclassified, other, environmental samples); `none` excludes nothing. Default: the conversion's.
   - `--formal`: skip informally named species when lifting the answer.
   - `--details`: adds `support` (the weight at or below the answer) and `total` (the weight that counted).
   - `--gca-gcf`, `--via KIND`, `--source`, `--to-source`: which keys join the two taxonomies, and which link sources count.

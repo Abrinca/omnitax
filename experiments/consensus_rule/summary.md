@@ -1,12 +1,14 @@
 # Which rule turns many NCBI names into one? (`consensus_rule`)
 
+Terms such as *weights*, *abstention*, *yield* and *held-out halves* are explained in the [glossary](../README.md#glossary) and again where they first appear below.
+
 - **Question.** When a group of genomes is named by GTDB and you want its NCBI name, which rule for combining the NCBI names of its genomes gives the best answer: omnitax's majority rule (`threshold=t`: the deepest taxon that more than a share `t` of the genomes belong to) or multitax's `top=p` (keep the most common names until they cover a share `p`, then take their lowest common ancestor)?
 - **Why it matters.** Whenever you convert a GTDB taxon, or a genome that only GTDB knows, into an NCBI name: the rule decides whether you get `Escherichia` or only `Bacteria`, and how often the name is wrong.
-- **What is tested.** A genome, or a whole GTDB species, is hidden. The rule is applied to the NCBI names of the rest of its GTDB species (then of its genus, family and so on, until a rule gives an answer) and the answer is compared with the hidden genome's own NCBI taxon. Twelve rules are compared on the same queries.
+- **What is tested.** Two ways of hiding. *Hide one genome* (leave-one-genome-out): the rule is applied to the NCBI names of the other genomes of its GTDB species, then of its genus, family and so on, until a rule gives an answer. *Hide a whole GTDB species* (leave-one-species-out): the species is new, so the prediction starts from its genus. Either way the answer is compared with the hidden genome's own NCBI taxon. In this experiment every genome votes with weight 1 (*genome weights*); `translate` itself defaults to *leaf weights* (each GTDB species is one vote in total, split among its genomes), so these numbers match the `genome` rows of [`gtdb_to_ncbi`](../gtdb_to_ncbi/summary.md), not its defaults. Twelve rules are compared on the same queries.
 - **Ground truth.** NCBI's own classification of the hidden genome, from the 901,341 genomes that GTDB r232 links to an NCBI taxid (NCBI taxdump 2026-11-26). For a genome that is in both databases you could simply look this up. The method is for the genome or species that has no NCBI record, which is why it is simulated with ones that do: the answer is known and is withheld.
-- **Result.** Hiding a species (`results/consensus.md`): `threshold=0.95` is as precise as `top=0.9` (96.28 against 96.24 % not wrong) and resolves deeper (yield 1.99 against 1.66; yield is the mean rank of correct answers, 0 for wrong ones); `threshold=0.9` gives 95.64 % at yield 2.34, `threshold=0.5` gives 85.25 % at 3.59.
+- **Result.** Hiding a species, genome weights (`results/consensus.md`): `threshold=0.95` is as precise as `top=0.9` (96.28 against 96.24 % not wrong) and resolves deeper (yield 1.99 against 1.66; *yield* is the mean rank index of the answers, 0 = domain to 6 = species, counted as 0 when the answer is wrong or missing); `threshold=0.9` gives 95.64 % at yield 2.34, `threshold=0.5` gives 85.25 % at 3.59.
 - **Decision.** The majority rule stays, `top=` stays available for comparison, and the default threshold is 0.9 (naming, precision first): going from 0.8 to 0.9 gains 1.7 points of precision for 0.38 of yield.
-- **Limits.** Precision counts an answer finer than a placeholder truth (an NCBI species such as "Xanthomonadaceae bacterium" that only says its family) as not wrong, so it is lenient; the strict column is in the file. The species rank is poor whatever the rule. One pair of dates, bacteria and archaea only; the choice of 0.9 is read off the same data it is judged on.
+- **Limits.** The rule comparison was made at genome weights, not at the leaf weights that `translate` uses. "Precision" counts an answer finer than a placeholder truth (an NCBI species such as "Xanthomonadaceae bacterium" that only says its family) as not wrong, so it is lenient; the *strict* column, which counts only answers that are an ancestor-or-self of the truth, is in the file. The species rank is poor whatever the rule. One pair of dates, bacteria and archaea only; the choice of 0.9 is read off the same data it is judged on.
 
 ## Method, results and decision
 
@@ -19,6 +21,7 @@ most common nodes until they cover `p` of the weight, then take their LCA).
 * Data: NCBI taxdump 2026-11 and GTDB r232 (901 341 genome to NCBI taxid links).  Each taxid is lifted to
   the nearest ancestor-or-self with a standard rank (domain … species).  5 916 genomes under NCBI's
   uninformative subtrees (`tax.uninformative`) never vote and are never a truth; 895 425 genomes remain.
+* **Weights**: every genome votes with weight 1 (`weight="genome"`), and the rules are evaluated on the same queries at that weight.  `translate` defaults to leaf weights (each GTDB species one vote in total), which this experiment did not use; the `genome` rows of [`gtdb_to_ncbi`](../gtdb_to_ncbi/summary.md) are the same kind of vote.
 * Every rule is evaluated on the same queries, always lifted to a standard rank, and walks GTDB clades
   upward (species, genus, family, …) until the rule returns a node with a standard rank, like a nearest-taxon walk.
 * **Leave-one-genome-out**: hide a genome, predict from the rest of its GTDB species (then genus, …).
@@ -99,7 +102,7 @@ Precision / recall (%) at each rank, leaving a species out (all rules and both s
   right only 79 % of the time even with the species' relatives present (leave-one-genome-out, `threshold=0.9`, per-rank tables), so `formal=True` (or genus as the lowest answer)
   is advisable for naming (`formal=True`, leaving a species out at 0.9: 96.8 % not wrong, 92.8 % strictly correct against 95.6 / 86.2).
 * **Placeholders**: counting votes on informal species and on ancestors against every lower rank costs recall and precision alike, see abstention in [`gtdb_to_ncbi`](../gtdb_to_ncbi/summary.md).
-* Excluding NCBI's uninformative subtrees from the members changes precision by at most 0.15 points (last table of `results/consensus.md`); it is not needed for accuracy.
+* Excluding NCBI's uninformative subtrees from the members changes precision by at most 0.15 points ("Without excluding uninformative members" in `results/consensus.md`); it is not needed for accuracy.
 
 ## Reproduce
 

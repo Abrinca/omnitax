@@ -46,11 +46,11 @@ Look for the ids you hold in the output, not at the totals.
 
 An id that was reused *between* the two versions and is a node in both, with another name, is a `renamed` one: two versions cannot tell the difference. Take versions that are close together to see more, and the taxid-changelog for the whole history.
 
-## What it costs, and what the reused ids are
+## What it costs
 
 Between NCBI 2025-06-01 and 2026-11-01 (about 2.7 and 3.0 million nodes, built into one file from the archive's own dumps) `omnitax diff --summary` took 12.7 s and a peak of 104 MB of memory. The two streams of nodes, which come in the order of their ids, are merged like two sorted files, so no node is kept; only the ids that are in one version and not the other, and the nodes whose parent changed, are collected, 5,000 at a time, to ask the other version what they are. The output is the same from a file, from two files (`--new-db`) and through a server; through a server it is slower, as every batch is a request.
 
-For nearly all of the 123,787 `reused_deleted` ids of that pair no earlier dump shows the id as a node: NCBI listed it as deleted and it later became a node. About 1 in 100 were live nodes in an earlier dump (most under the name they have now), and these matter if you stored the id; the 95 `reused_merged` ids are taxa that were synonymised and are accepted again. The counts of every kind of change, the series of dumps, what the search cannot show and examples are in the [experiment `ncbi_reused_ids`](https://github.com/Abrinca/omnitax/blob/main/experiments/ncbi_reused_ids/summary.md).
+Most `reused_deleted` ids were never a node before; about 1 in 100 were, and matter if you stored the id. The counts and the analysis are in the [experiment `ncbi_reused_ids`](https://github.com/Abrinca/omnitax/blob/main/experiments/ncbi_reused_ids/summary.md).
 
 For GTDB 226 against 232 the subsets of the test data have changes of three kinds: new ids, deleted ids and parent changes (a family that was dissolved: its genera moved to another one); see `tests/test_status_diff.py`.
 

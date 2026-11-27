@@ -1,12 +1,14 @@
 # NCBI → GTDB (`ncbi_to_gtdb`)
 
+Terms such as *weights*, *abstention*, *yield* and *held-out halves* are explained in the [glossary](../README.md#glossary) and again where they first appear below.
+
 - **Question.** When an NCBI taxon is translated into GTDB, how often is the answer right, and do the settings that suit GTDB → NCBI suit this direction?
 - **Why it matters.** Tables made with NCBI names (a genus in an abundance table) that you want in GTDB names. One NCBI species is often spread over several GTDB species, so a high threshold answers at the genus or the family.
-- **What is tested.** The hide-a-genome and hide-a-species setup in the other direction, 32 configurations, with the halves of the phyla and the decision rule written down before the held-out halves were looked at.
+- **What is tested.** One genome is hidden (its link to GTDB is left out) and its NCBI taxon is asked for, then its ancestors until an answer comes; or a whole NCBI species is hidden. 32 configurations vary the weights (*leaf*: each source species is one vote in total; *genome*: each genome is one vote), the threshold (0.5, 0.7, 0.8, 0.9), the *ladder* (the list of ranks that votes and answers are lifted to; GTDB's seven ranks or none) and `cap` (never answer finer than the taxon asked). The *held-out halves* (the phyla split in two halves: a configuration is picked on one and checked on the other) and the decision rule were written down before the halves were looked at.
 - **Ground truth.** GTDB's classification of the hidden genome in r232, which is complete for every genome. For a genome that GTDB contains you would look it up; the method is for an NCBI taxon with no genomes behind it, or a genome GTDB does not have.
-- **Result.** Hiding a genome, threshold 0.9, leaf weights: strict precision 93.72 %, and 87.8 % of NCBI species are answered at the species rank (`results/ncbi_to_gtdb.md`). Picked on one half and judged on the other, the best configuration reaches 93.90 and 95.10 % strict precision against 92.52 and 94.45 % for the plain rule, with a yield no higher (3.70 against 3.75, 4.51 against 4.52; `results/ncbi_to_gtdb_heldout.md`).
-- **Decision.** Nothing is entered in `DEFAULTS` for NCBI → GTDB: the pick failed the rule (strict precision of at least 95 % and a yield 0.1 above the plain rule on each half). The plain rule (threshold 0.9, leaf weights, no abstention, no ladder, no `cap`) stays.
-- **Limits.** The strict score is the one used; the lenient one is 1 to 3 points higher because GTDB splits species with suffixes (`_A`, `_B`), and the strict score counts those as wrong. Votes include genomes under NCBI's uninformative nodes. One pair of dates, bacteria and archaea.
+- **Result.** Hiding a genome, threshold 0.9, leaf weights: strict precision 93.72 %, and 25.7 % of the answers are at the species rank (56.8 % when the query is a formal NCBI species), the rest at the genus or higher, because one NCBI species is often spread over several GTDB species. With nothing hidden (asking for each NCBI species as `translate` would), 87.8 % of the 24,423 species are answered at the species rank (`results/ncbi_to_gtdb.md`). Picked on one half and judged on the other, the best configuration reaches 93.90 and 95.10 % strict precision against 92.52 and 94.45 % for the plain rule, with a *yield* (mean rank index of the answers, 0 = domain to 6 = species, 0 when wrong) no higher: 3.70 against 3.75, 4.51 against 4.52 (`results/ncbi_to_gtdb_heldout.md`).
+- **Decision.** NCBI → GTDB keeps the plain rule (threshold 0.9, leaf weights, no abstention, no ladder, no `cap`), and nothing is entered in `DEFAULTS` for it: the pick failed the rule (strict precision of at least 95 % and a yield 0.1 above the plain rule on each half).
+- **Limits.** *Strict* precision counts only an answer that is an ancestor-or-self of the truth; the lenient one, which ignores GTDB's suffixes (`_A`, `_B`), is 1 to 3 points higher. Votes include genomes under NCBI's uninformative subtrees ("environmental samples", "unclassified X"), and nodes under them are not asked as queries; what the library does when such a node is the source is not measured. One pair of dates, bacteria and archaea.
 
 ## Method, results and decision
 
@@ -95,7 +97,7 @@ By the rank of the query node (leave-one-genome-out; `informal species` are quer
 * **The ladder changes nothing** (93.71 against 93.72 %): GTDB's nodes all have a rank, so `ranks=GTDB_RANKS` only matters where the answer would be the root, in 0.2 to 0.4 % of the family, order and class nodes.  **Abstention changes nothing** (it never fires).
 * **`cap` helps modestly where it can act.**  Leaving a genome out it raises strict precision from 93.72 to 94.65 % and costs 0.03 yield (answers at the species rank fall from 25.7 to 22.7 %: they come from the walk's genus clade, where a species answer is finer than the node asked).  Leaving a species out it raises it from 93.69 to 97.17 %, but that is by construction: the hidden species cannot be an answer, so every species answer was wrong and the cap removes them.
 * **Lenient against strict**: the GTDB suffix splits explain 1 to 3 points of error (formal species queries: strict 92.46, lenient 95.08 %), the rest is real.  *Helicobacter pylori* is the clearest case: its genomes sit in `s__Helicobacter pylori`, `_BU`, `_C` and more.
-* **Formal species queries are harder than informal ones** (strict 92.46 against 94.38 % at 0.9): an informal species is a bin with a few relatives, a formal species can be spread over GTDB species.  The *E. coli* case of `results/clades.md` is the extreme: 72.3 % of its leaf weight is in `s__Escherichia coli`, 24.8 % in `s__ECMA0423 sp047199055` (a second genus), so 0.9 answers the family Enterobacteriaceae and 0.5 answers *Escherichia coli*, which is wrong for a quarter of its genomes.
+* **Formal species queries are harder than informal ones** (strict 92.46 against 94.38 % at 0.9): an informal species is a bin with a few relatives, a formal species can be spread over GTDB species.  The *E. coli* case of [`gtdb_to_ncbi/results/clades.md`](../gtdb_to_ncbi/results/clades.md) is the extreme: 72.3 % of its leaf weight is in `s__Escherichia coli`, 24.8 % in `s__ECMA0423 sp047199055` (a second genus), so 0.9 answers the family Enterobacteriaceae and 0.5 answers *Escherichia coli*, which is wrong for a quarter of its genomes.
 
 **Held out** (half A: Pseudomonadota, Actinomycetota; half B: Bacillota, Bacteroidota; the same halves as for GTDB → NCBI).  The criterion was fixed before looking, see above.
 
@@ -110,7 +112,7 @@ By the rank of the query node (leave-one-genome-out; `informal species` are quer
 ### The decision rule
 
 1. Both halves and the full set pick the same configuration: **no** (half A: `leaf t=0.9 ranks cap`, half B: `leaf t=0.9 cap`, all: `leaf t=0.9 cap`).
-2. On each held-out half the pick has a strict precision of at least 95 % and a yield at least 0.1 above the fallback's: **no**.
+2. On each held-out half the pick has a strict precision of at least 95 % and a yield at least 0.1 above the fallback's (threshold 0.9, leaf weights, plain voting, no ladder, no cap): **no**.
 3. So the default of (ncbi, gtdb) is **the fallback (nothing is entered)**.
 
 
@@ -128,7 +130,7 @@ The picks differ only by the ladder, which changes nothing, so the substance is 
 | leaf t=0.9 | 87.8 | 9.9 | 1.1 | 0.3 | 0.3 | 0.2 | 0.5 | 0.0 | 0.0 |
 | leaf t=0.9 cap | 87.8 | 9.9 | 1.1 | 0.3 | 0.3 | 0.2 | 0.5 | 0.0 | 0.0 |
 
-Under the fallback 87.8 % of the species queries are answered at the species rank, 9.9 % at the genus, 1.1 % at the family and 1.3 % higher.  For the other ranks of query (`results/ncbi_to_gtdb.md`, "Nothing hidden"): genus nodes are answered at the genus or finer for 74.5 %, family nodes at the family or finer for 76.5 %.
+Under the fallback (threshold 0.9, leaf weights, plain voting) 87.8 % of the species queries are answered at the species rank, 9.9 % at the genus, 1.1 % at the family and 1.3 % higher.  For the other ranks of query (`results/ncbi_to_gtdb.md`, "Nothing hidden"): genus nodes are answered at the genus or finer for 74.5 %, family nodes at the family or finer for 76.5 %.
 
 ## Reproduce
 

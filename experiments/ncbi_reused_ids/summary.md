@@ -1,11 +1,13 @@
 # `omnitax diff` on NCBI, and what its reused ids are (`ncbi_reused_ids`)
 
-- **Question.** What does `omnitax diff` find between two NCBI releases, how fast, and what are the ids it reports as *reused* (an id that was deleted in the old release and is a live node again in the new)?
+Terms such as *weights*, *abstention*, *yield* and *held-out halves* are explained in the [glossary](../README.md#glossary) and again where they first appear below.
+
+- **Question.** What does `omnitax diff` find between two NCBI releases, how fast, and what are the ids it reports as *reused*: an id that was deleted in the old release (`delnodes.dmp`) and is a live node again in the new one (`reused_deleted`), or one that was merged into another node in the old release (`merged.dmp`) and is a live node again (`reused_merged`)?
 - **Why it matters.** If you stored NCBI taxids in a table and update the database, an id that is still a node is not necessarily the same organism: a reused id can mean something different from what it meant when you stored it.
 - **What is tested.** `diff_ncbi.py` builds NCBI 2025-06-01 and 2026-11-01 into one file and runs `omnitax diff --summary`. `reused_ids.py` looks at every reused id in the archive's dumps back to 2018 and in the taxid-changelog: was it a live node earlier, and under which name?
 - **Ground truth.** None to score: nothing here is a prediction. The numbers are counts from NCBI's own archived dumps and changelog. A lookup in the archive would answer for one id; `diff` has to work on the two releases alone, in one pass.
 - **Result.** `results/diff_ncbi.json`: 123,787 reused deleted ids, 95 reused merged ids and 239,690 new nodes; the diff took 12.7 s and a peak of 104 MB. `results/reused_ids.md`: of the 123,787, 985 were live nodes in at least one half-yearly dump from 2018-12-01 to 2025-01-01 and 122,802 in none.
-- **Decision.** `diff` reports reused ids on lines of their own (`reused_deleted`, `reused_merged`) instead of counting them as new nodes.
+- **Decision.** `diff` labels reused ids separately (`reused_deleted`, `reused_merged`) instead of counting them as `new`.
 - **Limits.** NCBI only, two release dates. The results say whether an id was live before and under which name, not whether the organism now behind it is related to the old one.
 
 ## Method, results and decision
@@ -29,7 +31,7 @@ NCBI 2025-06-01 (2,668,746 nodes, 761,857 merged and deleted ids) against NCBI 2
 | `reused_merged` | 95 |
 | `reused_deleted` | 123,787 |
 
-These are in `results/diff_ncbi.json`, made by `diff_ncbi.py`, with the URL, size and sha256 of the dumps. The two streams of nodes, which come in the order of their ids, are merged like two sorted files, so no node is kept; only the ids that are in one version and not the other, and the nodes whose parent changed, are collected, 5,000 at a time, to ask the other version what they are. The output is the same from a file, from two files (`--new-db`) and through a server; through a server it is slower, as every batch is a request.
+These are in `results/diff_ncbi.json`, made by `diff_ncbi.py`, with the URL, size and sha256 of the dumps. How `diff` reads the two versions without keeping them is in [`diff`](../../docs/commands/diff.md#what-it-costs).
 
 ### What the reused ids are
 

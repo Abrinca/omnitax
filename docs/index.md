@@ -32,7 +32,7 @@ gtdb.translate("g__Escherichia", ncbi)     # the NCBI node that holds the same g
 
 - **Taxonomies.** NCBI (the current dump, or any monthly archive since 2018-12), GTDB releases 80 to 232, SILVA, Greengenes2, Open Tree, custom tables, and taxdump files (gtdb-taxdump, ictv-taxdump, TaxonKit output). SILVA, Greengenes2 and Open Tree load the real files but have had little more checking than that.
 - **Questions.** Lineages with rank slots, LCA, consensus, exact and fuzzy name search, subsets, edits, export as a taxdump or a table.
-- **Translation.** NCBI ↔ GTDB through shared genome accessions. Only GTDB 232 → NCBI has been measured. See [Translation between taxonomies](guides/translation.md).
+- **Translation.** NCBI ↔ GTDB through shared genome accessions. Measured, for bacteria and archaea: GTDB 232 → NCBI, NCBI → GTDB and one GTDB release into another. See [Translation between taxonomies](guides/translation.md).
 - **Edits that survive updates.** Your own taxa as an [overlay](guides/overlays.md).
 - **Backends.** A file, a [server](commands/serve.md) with a [documented HTTP API](reference/http-api.md), and a [command line](commands/build.md).
 

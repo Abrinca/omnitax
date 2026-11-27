@@ -393,6 +393,18 @@ class TestFileErrors:
             cli.main(["list", "nonsense"])
         assert "did you mean" not in capsys.readouterr().err  # only for a file that exists
 
+    def test_translate_help_does_not_hard_code_what_depends_on_the_conversion(self, capsys) -> None:
+        with pytest.raises(SystemExit):
+            cli.main(["translate", "--help"])
+        out = " ".join(capsys.readouterr().out.split())
+        for option in ("--threshold", "--min-informative", "--cap", "--ranks", "--exclude"):
+            text = out.split("options:", 1)[1].split(f" {option}", 1)[1]
+            text = text.split(" --", 1)[0] if option != "--cap" else text.split(" --ranks", 1)[0]  # up to the next option
+            assert "the conversion's default" in text and not any(w in text for w in ("0.9", "0.2", "0.8", "gtdb to"))
+        with pytest.raises(SystemExit):
+            cli.main(["build", "--help"])
+        assert "+aliases:VERSION" in " ".join(capsys.readouterr().out.split())
+
     def test_help_leads_with_db_and_says_it_reads_a_local_file(self, capsys) -> None:
         for command in ("list", "lookup", "translate", "export-taxdump", "annotate"):
             with pytest.raises(SystemExit):
