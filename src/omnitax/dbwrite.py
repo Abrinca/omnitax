@@ -29,7 +29,7 @@ from . import __version__
 from .links import checked_links, split_key
 from .names import normalize
 from .schema import INDEXES, LAYOUT, TABLES, TRIGRAM_INDEX, WORD_INDEX
-from .sqlite import CHUNK, _entries, _open
+from .sqlite import CHUNK, _entries, _open, check_file
 from .store import GTDB_RANKS, MAX_ALIAS_HOPS, Link, Rows
 
 log = logging.getLogger("omnitax")  # the library adds no handler; the command line does
@@ -97,7 +97,6 @@ _NODE_ORDER = f"NOT {_DIGITS}, CASE WHEN {_DIGITS} THEN CAST(s.node AS INTEGER) 
 _STANDARD = ",".join(f"'{r}'" for r in GTDB_RANKS)
 BATCH = 50_000
 EXAMPLES = 5  # how many ids a message names
-WAIT_SECONDS = 600  # how long a write waits for another write of the same path (a build of NCBI takes a few minutes)
 
 
 def scratch_name(path: Path) -> Path:
@@ -105,34 +104,68 @@ def scratch_name(path: Path) -> Path:
     return path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.part")
 
 
+def _alive(part: Path) -> bool:
+    """Whether the process whose PID is in the name of a ``.part`` (``FILE.PID.RANDOM.part``) is running."""
+    try:
+        os.kill(int(part.name.split(".")[-3]), 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, ValueError, IndexError):
+        pass
+    return True
+
+
+def _state(path: Path) -> tuple | None:
+    """What identifies the file at ``path`` as it is (``None``: there is none)."""
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
 @contextlib.contextmanager
 def aside(path: Path) -> Iterator[Path]:
     """The ``.part`` file to write a new ``path`` into, for as long as the ``with`` lasts.  Writes into one directory take turns (an exclusive ``flock`` on the
-    directory, which leaves no file behind and is gone with the process: the second waits for the first, up to :data:`WAIT_SECONDS`, and then builds on what it published).
-    When the block ends without an error the part is flushed, given the mode of the file it replaces and renamed over ``path``; after an error (also a kill)
-    ``path`` is as it was.  ``path`` is the real one (the caller resolves a symlink: the rename must replace the file that it points at)."""
+    directory, which leaves no file behind and is gone with the process: a second writer says that it waits, waits, and then builds on what the first published;
+    where the file system has no ``flock`` the writes are not serialised, and a warning says so).  ``path`` is refused (``StaleFile``) when SQLite would not
+    leave it as it is (see :func:`omnitax.sqlite.check_file`), before the part is made and again before the rename, and so is a ``path`` that another program
+    changed during the build.  When the block ends without an error the part is flushed, given the mode of the file it replaces and renamed over ``path``;
+    after an error (also a kill) ``path`` is as it was.  ``path`` is the real one (the caller resolves a symlink: the rename must replace the file that it points at)."""
+    check_file(path)  # (first: a file that is refused is refused in a directory that cannot be written too)
+    if not os.access(path.parent, os.W_OK):
+        raise PermissionError(f"directory {path.parent} is not writable: a build writes a new file there and renames it over {path.name}")
     directory = os.open(path.parent, os.O_RDONLY)
     try:
-        deadline = time.monotonic() + WAIT_SECONDS
+        waited = False
         while True:
             try:
                 fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                if time.monotonic() > deadline:
-                    raise RuntimeError(f"{path} is being written by another process (waited {WAIT_SECONDS} s): the writes into a directory take turns") from None
+                if not waited:
+                    log.warning("waiting for another omnitax build in %s", path.parent)
+                    waited = True
                 time.sleep(0.05)
-        for stale in path.parent.glob(glob.escape(path.name) + ".*.part"):  # (a part is the work of a writer that holds the lock: those here are of a killed one)
-            stale.unlink(missing_ok=True)
-        part = scratch_name(path)
+            except OSError as error:  # no flock here (some network file systems)
+                log.warning("cannot lock %s (%s): concurrent builds into it are not serialised", path.parent, error)
+                break
+        for stale in path.parent.glob(glob.escape(path.name) + ".*.part"):  # (the part of a writer that was killed; one of a running writer has its PID in its name)
+            if not _alive(stale):
+                stale.unlink(missing_ok=True)
+        check_file(path)
+        before, part = _state(path), scratch_name(path)
         try:
             yield part
+            check_file(path)
+            if _state(path) != before:
+                raise RuntimeError(f"{path} was changed by another program during the build: it is left as it is, and nothing of this build is written")
             descriptor = os.open(part, os.O_RDONLY)
             try:
                 os.fsync(descriptor)
             finally:
                 os.close(descriptor)
-            if path.exists():
+            if before:
                 part.chmod(stat.S_IMODE(path.stat().st_mode))  # (the owner cannot be given to a file without privileges: it is the writer's)
             os.replace(part, path)
             os.fsync(directory)
@@ -369,11 +402,7 @@ def _summarize(db: sqlite3.Connection, tid: int, provenance: Mapping[str, object
 
 
 def _copy_of(path: Path, part: Path) -> None:
-    """``part`` as a copy of the omnitax file ``path`` (``LayoutError`` for another file).  A file in WAL mode (0.1.1 and older made them) is refused: a copy of
-    its main file lacks what is in its ``-wal``."""
-    with open(path, "rb") as file:
-        if file.read(100)[18:20] == b"\x02\x02":
-            raise RuntimeError(f"{path} is in WAL mode: it was built by omnitax 0.1.1 or older, which a build here does not write into. Rebuild it, or run `sqlite3 {path} \"PRAGMA journal_mode=DELETE\"` once and build again")
+    """``part`` as a copy of the omnitax file ``path`` (``LayoutError`` for another file, ``StaleFile`` for one that is not at rest)."""
     _open(path).close()
     shutil.copyfile(path, part)
 

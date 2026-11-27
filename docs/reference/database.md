@@ -23,17 +23,22 @@ its next call with no restart; calls and streams that began earlier finish on th
 
 A **writer** (`write_taxonomy`, behind `omnitax build` and `Taxonomy.save`):
 
-- **takes turns**: the writes into one directory take an exclusive `flock` on the directory (it leaves no file behind and ends with the process), so the second waits for the first (up to
-  10 minutes, then "is being written by another process") and then builds on the file the first one published: two builds of one path both land;
+- **takes turns**: the writes into one directory take an exclusive `flock` on the directory (it leaves no file behind and ends with the process). A second writer logs a warning
+  ("waiting for another omnitax build in DIR"), waits for as long as it takes, and then builds on the file the first one published: two builds of one path both land. The lock is held for the whole build,
+  so builds into one directory take turns even for different files. Where the file system has no `flock` (some network file systems) a warning says that concurrent builds into the directory are not serialised and the build goes on;
 - **copies, writes, renames**: the part is flushed (`fsync`), given the mode of the file it replaces, renamed over `FILE`, and the directory is flushed. The owner of the new file is the writer's
   (it cannot be kept without privileges). A path that is a symlink is resolved first, so `current.sqlite -> ncbi-2026-11.sqlite` keeps pointing at the file that was replaced;
-- **is killed**: `FILE` is as it was; a `.part` may remain, and the next write into that path removes it;
-- **needs room** for a second copy of the file unless the file system shares blocks. A taxonomy of the same `kind:version` is deleted and the new one written in the same transaction,
-  so the new one reuses its pages: the file does not grow when a taxonomy is rebuilt, and does not shrink either.
+- **is killed**: `FILE` is as it was; a `.part` may remain, and the next write into that path removes it unless the process in its name is alive;
+- **refuses a file that is not at rest** (see below), and a file that another program changed during the build (the copy is not renamed over it);
+- **needs room** for a second copy of the file unless the file system shares blocks. On the private copy the old taxonomy of the same `kind:version` is deleted first (in a transaction of its own, with the journal off: a journal would keep all its pages in memory), then the new one is written in one transaction, which reuses its pages: the file does not grow when a taxonomy is rebuilt, and does not shrink either.
 
-**Files of 0.1.1 and older** are in WAL mode at rest. They are read as before (SQLite's own rules: a WAL file in a directory that cannot be written may not be readable), and a write into one is refused with the
-name of the file and what to do: rebuild it, or run `sqlite3 FILE "PRAGMA journal_mode=DELETE"` once. Files of this version are read by 0.1.0 and 0.1.1, also behind their servers, which follow the new
-file by its inode.
+**Files that are not at rest are refused, for reading and for writing**, with a message that names the file and says what to do. SQLite would otherwise do something to them that nobody asked for:
+a file in **WAL mode** (its header says so: the format version bytes at offset 18 and 19 are 2; 0.1.1 and older made all their files so), a **`-journal`** beside the file (a write that was interrupted),
+or a non-empty **`-wal`** beside a file that is not in WAL mode (it belongs to another file, and SQLite would replay its pages into this one; this is what is left when a WAL file is deleted and rebuilt
+under the same name). One command converts a file of 0.1.1 or older once, without the `sqlite3` program, checkpoints its `-wal` and leaves one file:
+`python -c "import sqlite3,sys; sqlite3.connect(sys.argv[1]).execute('PRAGMA journal_mode=DELETE')" FILE`. For a path with no file but a stale `-wal`, delete the side files. An empty `-wal` and a `-shm`
+beside a file at rest are ignored by SQLite and by omnitax. The check looks at the names and the header only, so it creates nothing. Files of this version are read by 0.1.0 and 0.1.1, also behind their servers,
+which follow the new file by its inode.
 
 ## Tables
 

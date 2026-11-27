@@ -57,7 +57,7 @@ def connect(
 ) -> Taxonomy:
     """A taxonomy from a file (``db``), a server on a URL or a Unix socket; none given: what the
     environment says (see :func:`resolve_address`).  ``taxonomy`` (default ``$OMNITAX_TAXONOMY``)
-    names it as in :func:`open`.  ``retries`` is how often a 429 or 503 is retried after its ``Retry-After``.  ``headers`` are sent with every request to a server (see :class:`omnitax.client.Client`), and ``prefix`` is the path the server's routes are mounted under (``"/taxonomy"``)."""
+    names it as in :func:`open`.  ``retries`` is how often a 429 or 503 is retried (after its ``Retry-After`` if it has one).  ``headers`` are sent with every request to a server (see :class:`omnitax.client.Client`), and ``prefix`` is the path the server's routes are mounted under (``"/taxonomy"``)."""
     kind, where = resolve_address(url, socket, db)
     taxonomy = taxonomy or os.environ.get("OMNITAX_TAXONOMY") or None
     if kind == "db":

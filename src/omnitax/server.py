@@ -41,7 +41,7 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from . import __version__
-from .sqlite import FileChanged, LayoutError, SqliteStore, TaxonomyGone, list_taxonomies, pick
+from .sqlite import FileChanged, LayoutError, SqliteStore, StaleFile, TaxonomyGone, _identity, list_taxonomies, pick
 from .store import API_VERSION, to_wire
 
 log = logging.getLogger("uvicorn.error")
@@ -65,12 +65,12 @@ class RequestError(Exception):
 
 def _refusal(error: Exception) -> RequestError | None:
     """The response to an error of the stores, or ``None`` for one that is a bug (a ``500``): an argument a store refuses is a ``400``,
-    a file that cannot be read now a ``503`` (missing, not of this layout, replaced twice while a call opened its connection, or a disk error), a taxonomy that is gone a ``404``."""
+    a file that cannot be read now a ``503`` (missing, not of this layout, in WAL mode or with a side file beside it, replaced twice while a call opened its connection, or a disk error), a taxonomy that is gone a ``404``."""
     if isinstance(error, RequestError):
         return error
     if isinstance(error, TaxonomyGone):
         return RequestError(str(error), 404)  # (it was there when the request was routed)
-    if isinstance(error, FileChanged | FileNotFoundError | LayoutError):
+    if isinstance(error, FileChanged | FileNotFoundError | LayoutError | StaleFile):
         return RequestError(f"the taxonomy file cannot be read now: {error}", 503)
     if isinstance(error, sqlite3.Error):  # what SQLite says of the file (a disk error, a corrupt file): said as it is
         return RequestError(f"the taxonomy file cannot be read now: {error}", 503)
@@ -140,6 +140,7 @@ class Catalog:
         self._stores: dict[str, SqliteStore] = {}
         self._lock = threading.Lock()
         self.list()  # fails now when the file is missing or not an omnitax file
+        self._seen = _identity(self.path)
 
     def list(self) -> list[dict[str, Any]]:
         return list_taxonomies(self.path)
@@ -151,6 +152,10 @@ class Catalog:
         except KeyError as error:
             raise RequestError(error.args[0], 404) from None
         with self._lock:
+            if (now := _identity(self.path)) != self._seen:  # a build replaced the file: every store lets go of the old one now, not at its next request (an idle one would pin it)
+                self._seen = now
+                for store in self._stores.values():
+                    store.close()
             for gone in [name for name in self._stores if name not in {e["label"] for e in entries}]:
                 self._stores.pop(gone).close()
             if found not in self._stores:

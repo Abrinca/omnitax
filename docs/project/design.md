@@ -463,7 +463,7 @@ taxonomy for `children`.
 Writes: a file is never written in place.  A write takes an exclusive `flock` on the directory (no file is left: writes into one directory take turns, the next one builds on what the first published), makes a part
 `FILE.PID.RANDOM.part` (a copy of the file with `shutil.copyfile`; nothing for a new file; a file in WAL mode, which 0.1.1 and older made, is refused: a copy of it lacks its `-wal`), writes one transaction per taxonomy into it, replacing an existing `kind:version` inside it, without syncs and with the journal in memory, flushes it (`fsync`),
 gives it the mode of the file it replaces, renames it over the path (a symlink is resolved first) and flushes the directory.  A file at rest is an ordinary rollback-journal file: no `-wal`, `-shm`, `-journal`; a
-write that is killed leaves the file as it was and at most a part and an empty lock, which the next write removes.  The replaced taxonomy's pages are reused by the new one in the same transaction, so no `VACUUM`.
+write that is killed leaves the file as it was and at most a part, which the next write removes (unless its process is alive).  The old taxonomy is deleted first on the private copy, in a transaction of its own with the journal off, and its pages are reused by the new one, so no `VACUUM`.
 (See the [database reference](../reference/database.md#reading-and-writing-a-file-is-replaced-never-modified).)  The secondary indexes are created after the bulk insert of a new file.
 
 ## Server
@@ -477,7 +477,7 @@ which can be mounted anywhere without shared names.  Endpoints mirror the store 
 `/ancestors`, `/children`, `/names`, `/search`, `/links` (a kind and bases), `/links_under` (`GET /{taxonomy}/links_under?id=`, NDJSON like `subtree`, so any size) and
 `GET /{taxonomy}/meta`, `GET /{taxonomy}/rank/{rank}` and `GET /{taxonomy}/rows/{nodes,names,aliases,links}` as NDJSON (four independent streams, because
 `Rows` has four independent iterables; `--no-export` refuses them).  Algorithms run in the client.  The status of a stream is sent with its first chunk: a file that cannot be read at the start is a `503`; a
-failure later just ends the response (see [Errors](../reference/http-api.md#errors) for the statuses: an unknown taxonomy is a `404`, a file that is missing, locked, replaced or of another layout a `503` that the client retries).
+failure later just ends the response (see [Errors](../reference/http-api.md#errors) for the statuses: an unknown taxonomy is a `404`, a file that is missing, replaced twice in one call, of another layout, in WAL mode or with a `-wal` or `-journal` beside it a `503` that the client retries).
 
 `ancestors` answers `{lineages: {id: [ids]}, nodes: {id: record}}`: every node once, since lineages
 share most of theirs.  `ancestors(ids, attrs=True)` takes a hint: algorithms that only need

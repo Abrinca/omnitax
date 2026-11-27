@@ -6,7 +6,7 @@ omnitax lookup    ID_OR_NAME...                   [WHERE]
 omnitax lineage   ID... [--standard]              [WHERE]
 omnitax search    TEXT [--match exact|prefix|substring|fuzzy] [--rank RANK] [--class CLASS]... [--within ID] [--limit N]   [WHERE]
 omnitax link      KEY... [--kind KIND] [--gca-gcf] [--source LABEL]...   [WHERE]
-omnitax translate ID... --to NAME [--weight leaf|genome] [--cap] [--gca-gcf] [--source LABEL]... [--to-source LABEL]... [--via KIND]... [--ranks RANKS|gtdb] [--exclude IDS|uninformative]... [--formal] [--details] [--threshold T | --top P] [--min-informative F|off]  [WHERE]
+omnitax translate ID... --to NAME [--weight leaf|genome] [--gca-gcf] [--source LABEL]... [--to-source LABEL]... [--via KIND]... [--cap | --no-cap] [--ranks RANKS|gtdb] [--exclude IDS|uninformative]... [--formal] [--details] [--threshold T | --top P] [--min-informative F|off]  [WHERE]
 ```
 
 Questions about taxonomies in a file made by [`build`](build.md) (no server needed) or on a running

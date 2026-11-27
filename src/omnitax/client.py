@@ -20,7 +20,7 @@ import httpx
 
 from . import __version__
 
-#: Statuses that mean "try again shortly" (busy, or a proxy that limits requests).
+#: Statuses that are retried (a proxy that limits requests, or an unavailable file): after the ``Retry-After`` the response gives, if it gives one.
 RETRY_STATUSES = frozenset({429, 503})
 
 #: Longest wait between two attempts, in seconds.
@@ -85,7 +85,7 @@ class Client:
     """A small synchronous JSON client for the server at ``url`` (``http://host:port``, optionally
     with a path prefix; ``https://`` certificates are verified) or on a Unix ``socket``: give
     exactly one.  ``timeout`` is the read timeout in seconds (default: none, a big batch can be
-    slow); ``retries`` is how often a 429 or 503 is retried after its ``Retry-After``.  ``prefix`` is the path the routes are mounted under (``/taxonomy``): on a URL it comes after the URL's own path
+    slow); ``retries`` is how often a 429 or 503 is retried (after its ``Retry-After`` if it has one).  ``prefix`` is the path the routes are mounted under (``/taxonomy``): on a URL it comes after the URL's own path
     (``https://host/api`` with ``/taxonomy`` is ``https://host/api/taxonomy``), on a socket after nothing.  ``headers`` are sent with
     every request (streams and retries too), replacing a default of the same name (``User-Agent``; names are
     case-insensitive).  They are for whatever sits in front of the server (a token, proxy credentials); omnitax does

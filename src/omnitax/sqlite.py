@@ -74,6 +74,38 @@ class FileChanged(RuntimeError):
     """The path was replaced by another file between a store's look at it and its connection (the call is made again on the new file)."""
 
 
+class StaleFile(RuntimeError):
+    """A file that omnitax does not read or write because SQLite would do something to it that nobody asked for (see :func:`check_file`)."""
+
+
+#: What to do with a file in WAL mode or with a hot journal: one command, which needs no ``sqlite3`` program (it checkpoints a ``-wal`` and removes the side files).
+CONVERT = """python -c "import sqlite3,sys; sqlite3.connect(sys.argv[1]).execute('PRAGMA journal_mode=DELETE')" """
+
+
+def check_file(path: Path) -> None:
+    """Refuse (``StaleFile``, with what to do) a ``path`` that SQLite would not leave as it is: a file in WAL mode (its header says so: the format version bytes at
+    offset 18 and 19 are 2; 0.1.1 and older made them), a ``-journal`` beside it (a write that was interrupted) or a non-empty ``-wal`` beside it: opened read-write,
+    SQLite rolls a journal back or replays a ``-wal`` into the file, and a ``-wal`` that belongs to another file than the one now at the path would put its pages
+    into this one.  An empty ``-wal`` and a ``-shm`` are ignored by SQLite (they are what a reader leaves).  Only a look at the names and the header: nothing is
+    opened with SQLite, so nothing is created beside the file."""
+    wal, journal = path.with_name(path.name + "-wal"), path.with_name(path.name + "-journal")
+    try:
+        with open(path, "rb") as file:
+            header = file.read(20)
+    except FileNotFoundError:
+        header = None
+    left = journal if journal.exists() else wal if wal.exists() and wal.stat().st_size else None
+    if header is None:
+        if left:
+            raise StaleFile(f"there is no file {path}, but {left} is beside it (left by omnitax 0.1.1 or older, or by another program): delete {wal}, {path.name + '-shm'} and {journal} and try again")
+    elif header[18:20] == b"\x02\x02":
+        raise StaleFile(f"{path} is in WAL mode: it was built by omnitax 0.1.1 or older, which this version does not read or write into. Convert it once (this checkpoints its -wal file and leaves one file): {CONVERT.strip()} {path}")
+    elif left == journal:
+        raise StaleFile(f"{left} is beside {path}: a write into it was interrupted (omnitax 0.1.1 or older, or another program). Roll it back once: {CONVERT.strip()} {path}")
+    elif left:
+        raise StaleFile(f"{left} is beside {path}, which is not in WAL mode: it was left by omnitax 0.1.1 or older, or by another program, and SQLite would replay it into this file. If {path} is complete as it is, delete {left} and {path.name + '-shm'}")
+
+
 def _identity(path: Path) -> tuple[int, int, int]:
     """Which file ``path`` is now (device, inode, modification time: a file is never written after it is published, so the time tells a file from another that got the number of a deleted one)."""
     try:
@@ -87,6 +119,7 @@ def _identity(path: Path) -> tuple[int, int, int]:
 
 def _open(path: Path) -> sqlite3.Connection:
     """A read-only connection to ``path``: a file is never written, only replaced, so nothing locks it and it needs no write access to the file or its directory."""
+    check_file(path)
     db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False, isolation_level=None)
     try:
         version = db.execute("PRAGMA user_version").fetchone()[0]
@@ -654,9 +687,8 @@ class SqliteStore:
         return self._view().meta
 
     def close(self) -> None:
-        """Close the connections that are idle (a stream that is running keeps its own; a later call opens new ones)."""
-        if self._v is not None:
-            self._v.close()
+        """Let go of the file: close the connections that are idle (a stream that is running keeps its own and ends with it; a later call opens a new view)."""
+        self._drop(self._v)
 
     def copy_to(self, path: str | os.PathLike[str], fuzzy: bool = False) -> None:
         """The file of a taxonomy that is alone in it, copied to a new ``path`` (``FileExistsError`` if there is one by now) like every file is written, aside and then
