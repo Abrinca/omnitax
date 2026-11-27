@@ -6,6 +6,10 @@ All notable changes to `omnitax` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-27
+
+Files built with 0.1.1 or older must be converted once (the error message gives the command), and two translation defaults changed. Clients and servers of 0.1.x work with this version.
+
 ### Changed
 
 - **A file is never modified in place.** Every write (a new file, a taxonomy added to a file or replaced in it, `save()`) copies the file aside, writes into the copy, flushes it and renames it over the path. A file at rest is an ordinary SQLite file with no `-wal`, `-shm` or `-journal` beside it; readers are never locked out, and a half-read export does not delay a build. A write into an existing file needs room for a second copy unless the file system shares blocks. WAL, the busy handling and the server's 503-for-busy with `Retry-After` are gone.
