@@ -1,0 +1,818 @@
+{
+ "summary": {
+  "old": "2025-06-01",
+  "new": "2026-11-01",
+  "reused_from_deleted": 123787,
+  "reused_from_merged": 95,
+  "new_ids": 239690,
+  "live_in_some_earlier_dump": 985,
+  "never_live_in_the_dumps_checked": 122802,
+  "never_live_and_in_delnodes_of_the_first_dump": 69977,
+  "live_earlier_with_the_same_name_in_every_dump_where_live": 927,
+  "live_earlier_with_another_name_in_every_dump_where_live": 27,
+  "id_range_of_the_ever_live": [
+   11653,
+   3163360
+  ],
+  "id_range_of_the_never_live": [
+   310,
+   3434339
+  ],
+  "first_live_by_dump": {
+   "2018-12-01": 177,
+   "2019-07-01": 52,
+   "2020-01-01": 244,
+   "2020-07-01": 107,
+   "2021-01-01": 86,
+   "2021-07-01": 71,
+   "2022-01-01": 109,
+   "2022-07-01": 47,
+   "2023-01-01": 43,
+   "2023-07-01": 12,
+   "2024-01-01": 21,
+   "2024-07-01": 12,
+   "2025-01-01": 4
+  },
+  "taxid_changelog": {
+   "never_live_ids_by_time_in_delnodes_until_they_are_a_node": {
+    "not yet in the changelog (it ends 2026-05)": 85736,
+    "13 to 60 months": 14682,
+    "4 to 12 months": 12867,
+    "more than 60 months": 1818,
+    "1 month": 6040,
+    "2 to 3 months": 1400
+   },
+   "ids_in_the_changelog": 123787,
+   "live_in_some_version_of_the_changelog_up_to_old": 1244,
+   "never_live_in_any_version_of_the_changelog_up_to_old": 122543,
+   "first_version_of_the_changelog": "2013-02-21",
+   "of_those_deleted_already_in_the_first_version": 48622,
+   "of_those_first_deleted_later_without_ever_being_a_node_there": 73921,
+   "of_those_without_any_row_up_to_old": 0
+  }
+ },
+ "reused_merged": [
+  {
+   "id": "4962",
+   "merged_into": "604195",
+   "name_of_that_node_then": "Cyberlindnera",
+   "name_now": "Williopsis"
+  },
+  {
+   "id": "6121",
+   "merged_into": "6120",
+   "name_of_that_node_then": "Heteractis sp.",
+   "name_now": "Radianthus sp."
+  },
+  {
+   "id": "7552",
+   "merged_into": "2250572",
+   "name_of_that_node_then": "Lithobius maqinensis",
+   "name_now": "Lithobius forficatus"
+  },
+  {
+   "id": "31167",
+   "merged_into": "3279321",
+   "name_of_that_node_then": "Hormiphora cucumis",
+   "name_now": "Beroe cucumis"
+  },
+  {
+   "id": "34359",
+   "merged_into": "4919",
+   "name_of_that_node_then": "Pichia",
+   "name_now": "Hansenula"
+  },
+  {
+   "id": "34581",
+   "merged_into": "1912890",
+   "name_of_that_node_then": "Tritia",
+   "name_now": "Ilyanassa"
+  },
+  {
+   "id": "35320",
+   "merged_into": "3052452",
+   "name_of_that_node_then": "Orthobunyavirus turlockense",
+   "name_now": "Turlock virus"
+  },
+  {
+   "id": "36030",
+   "merged_into": "1194211",
+   "name_of_that_node_then": "Wickerhamomyces subpelliculosus",
+   "name_now": "Hansenula subpelliculosa"
+  },
+  {
+   "id": "45146",
+   "merged_into": "389665",
+   "name_of_that_node_then": "Nemania diffusa",
+   "name_now": "Herpotrichia diffusa"
+  },
+  {
+   "id": "47640",
+   "merged_into": "34587",
+   "name_of_that_node_then": "Katharina tunicata",
+   "name_now": "Katharina sp."
+  },
+  {
+   "id": "61401",
+   "merged_into": "146712",
+   "name_of_that_node_then": "Puma",
+   "name_now": "Herpailurus"
+  },
+  {
+   "id": "62006",
+   "merged_into": "174156",
+   "name_of_that_node_then": "Narceus annularis",
+   "name_now": "Glomeris marginata"
+  },
+  {
+   "id": "68427",
+   "merged_into": "39609",
+   "name_of_that_node_then": "Chiromantis",
+   "name_now": "Chiromantis"
+  },
+  {
+   "id": "71918",
+   "merged_into": "2074862",
+   "name_of_that_node_then": "Rhodocollybia maculata",
+   "name_now": "Rhodocollybia maculata"
+  },
+  {
+   "id": "97401",
+   "merged_into": "53446",
+   "name_of_that_node_then": "Streptomyces cinnamoneus",
+   "name_now": "Streptomyces sapporonensis"
+  },
+  {
+   "id": "98969",
+   "merged_into": "41011",
+   "name_of_that_node_then": "Tineoidea",
+   "name_now": "Gracillarioidea"
+  },
+  {
+   "id": "113627",
+   "merged_into": "124036",
+   "name_of_that_node_then": "Berkeleyomyces basicola",
+   "name_now": "Thielavia basicola"
+  },
+  {
+   "id": "139099",
+   "merged_into": "409239",
+   "name_of_that_node_then": "Aegerita",
+   "name_now": "Bulbillomyces"
+  },
+  {
+   "id": "145566",
+   "merged_into": "3210435",
+   "name_of_that_node_then": "Phoenicobius oblongus",
+   "name_now": "Megalobulimus oblongus"
+  },
+  {
+   "id": "145640",
+   "merged_into": "928741",
+   "name_of_that_node_then": "Cochlostoma elegans",
+   "name_now": "Pomatias elegans"
+  },
+  {
+   "id": "168776",
+   "merged_into": "168775",
+   "name_of_that_node_then": "Physalia physalis",
+   "name_now": "Physalia megalista"
+  },
+  {
+   "id": "172958",
+   "merged_into": "269642",
+   "name_of_that_node_then": "Hydropuntia secunda",
+   "name_now": "Gracilaria secunda"
+  },
+  {
+   "id": "174728",
+   "merged_into": "3148514",
+   "name_of_that_node_then": "Potamites ocellatus",
+   "name_now": "Potamites ecpleopus"
+  },
+  {
+   "id": "176837",
+   "merged_into": "1982001",
+   "name_of_that_node_then": "Hebeloma nauseosum",
+   "name_now": "Russula nauseosa"
+  },
+  {
+   "id": "186656",
+   "merged_into": "2074862",
+   "name_of_that_node_then": "Rhodocollybia maculata",
+   "name_now": "Gomphidius maculatus"
+  },
+  {
+   "id": "280526",
+   "merged_into": "171330",
+   "name_of_that_node_then": "Amalophyllon divaricatum",
+   "name_now": "Amalophyllon ecuadoranum"
+  },
+  {
+   "id": "295696",
+   "merged_into": "111406",
+   "name_of_that_node_then": "Oreina elongata",
+   "name_now": "Tillus elongatus"
+  },
+  {
+   "id": "313519",
+   "merged_into": "41503",
+   "name_of_that_node_then": "Centaurea",
+   "name_now": "Crocodilium"
+  },
+  {
+   "id": "317370",
+   "merged_into": "3372841",
+   "name_of_that_node_then": "Ranoidea papua",
+   "name_now": "Nyctimystes papua"
+  },
+  {
+   "id": "317553",
+   "merged_into": "2932787",
+   "name_of_that_node_then": "Tegorhynchus",
+   "name_now": "Illiosentis"
+  },
+  {
+   "id": "319663",
+   "merged_into": "175406",
+   "name_of_that_node_then": "Teline rosmarinifolia",
+   "name_now": "Genista linifolia"
+  },
+  {
+   "id": "334440",
+   "merged_into": "3281232",
+   "name_of_that_node_then": "Cladiella tuberculosa",
+   "name_now": "Palythoa tuberculosa"
+  },
+  {
+   "id": "351730",
+   "merged_into": "486202",
+   "name_of_that_node_then": "Danafungia horrida",
+   "name_now": "Danafungia danai"
+  },
+  {
+   "id": "375149",
+   "merged_into": "297730",
+   "name_of_that_node_then": "Stelligera rigida",
+   "name_now": "Verongula rigida"
+  },
+  {
+   "id": "377361",
+   "merged_into": "260129",
+   "name_of_that_node_then": "Acca",
+   "name_now": "Feijoa"
+  },
+  {
+   "id": "379940",
+   "merged_into": "73184",
+   "name_of_that_node_then": "Pelargonium caffrum",
+   "name_now": "Geranium afrum"
+  },
+  {
+   "id": "406276",
+   "merged_into": "52652",
+   "name_of_that_node_then": "Aphyosemion",
+   "name_now": "Diapteron"
+  },
+  {
+   "id": "411359",
+   "merged_into": "322019",
+   "name_of_that_node_then": "Chlorovirus heliozoae",
+   "name_now": "Acanthocystis turfacea chlorella virus 1"
+  },
+  {
+   "id": "451456",
+   "merged_into": "451455",
+   "name_of_that_node_then": "Neocallimastigomycetes",
+   "name_now": "Neocallimastigomycota"
+  },
+  {
+   "id": "451824",
+   "merged_into": "1264859",
+   "name_of_that_node_then": "Entomophthoromycotina",
+   "name_now": "Entomophthoromycotina"
+  },
+  {
+   "id": "479602",
+   "merged_into": "335742",
+   "name_of_that_node_then": "Bothropoma",
+   "name_now": "Neocollonia"
+  },
+  {
+   "id": "496414",
+   "merged_into": "117858",
+   "name_of_that_node_then": "Dipturus",
+   "name_now": "Zearaja"
+  },
+  {
+   "id": "508948",
+   "merged_into": "500099",
+   "name_of_that_node_then": "Drupa",
+   "name_now": "Ricinella"
+  },
+  {
+   "id": "516904",
+   "merged_into": "1550550",
+   "name_of_that_node_then": "Parthenope longimanus",
+   "name_now": "Carcinoplax longimana"
+  },
+  {
+   "id": "596334",
+   "merged_into": "2493799",
+   "name_of_that_node_then": "Marasmius wettsteinii",
+   "name_now": "Marasmiellus tenerrimus"
+  },
+  {
+   "id": "597952",
+   "merged_into": "597951",
+   "name_of_that_node_then": "Amegilla albigena",
+   "name_now": "Amegilla albigenella"
+  },
+  {
+   "id": "597955",
+   "merged_into": "597956",
+   "name_of_that_node_then": "Amegilla andresi",
+   "name_now": "Amegilla amymone"
+  },
+  {
+   "id": "611707",
+   "merged_into": "3052444",
+   "name_of_that_node_then": "Orthobunyavirus tacaiumaense",
+   "name_now": "Tacaiuma virus"
+  },
+  {
+   "id": "619326",
+   "merged_into": "1332040",
+   "name_of_that_node_then": "Neourostylopsis flavicana",
+   "name_now": "Metaurostylopsis eigneri"
+  },
+  {
+   "id": "715377",
+   "merged_into": "1499505",
+   "name_of_that_node_then": "Orthezia urticae",
+   "name_now": "Aphis urticata"
+  },
+  {
+   "id": "942655",
+   "merged_into": "469328",
+   "name_of_that_node_then": "Callyspongia ramosa",
+   "name_now": "Raspailia ramosa"
+  },
+  {
+   "id": "992344",
+   "merged_into": "3372073",
+   "name_of_that_node_then": "Limnonectes liui",
+   "name_now": "Limnonectes limborgi"
+  },
+  {
+   "id": "1001065",
+   "merged_into": "130139",
+   "name_of_that_node_then": "Mammillaria",
+   "name_now": "Cochemiea"
+  },
+  {
+   "id": "1134030",
+   "merged_into": "120029",
+   "name_of_that_node_then": "Scolecofusarium ciliatum",
+   "name_now": "Volutellonectria ciliata"
+  },
+  {
+   "id": "1245232",
+   "merged_into": "199113",
+   "name_of_that_node_then": "Primulina subulata var. guilinensis",
+   "name_now": "Primulina gueilinensis"
+  },
+  {
+   "id": "1304151",
+   "merged_into": "1214574",
+   "name_of_that_node_then": "Diaporthe phoenicicola",
+   "name_now": "Diaporthe arecae"
+  },
+  {
+   "id": "1304240",
+   "merged_into": "856731",
+   "name_of_that_node_then": "Salinisphaera orenii",
+   "name_now": "Salinisphaera orenii subsp. halophila"
+  },
+  {
+   "id": "1319981",
+   "merged_into": "3371589",
+   "name_of_that_node_then": "Chiromantis senapatiensis",
+   "name_now": "Feihyla hansenae"
+  },
+  {
+   "id": "1394178",
+   "merged_into": "3103817",
+   "name_of_that_node_then": "Actinomadura welshii",
+   "name_now": "Actinomadura madurae LIID-AJ290"
+  },
+  {
+   "id": "1421204",
+   "merged_into": "3246657",
+   "name_of_that_node_then": "Eucithara turricula",
+   "name_now": "Propebela turricula"
+  },
+  {
+   "id": "1586252",
+   "merged_into": "1284353",
+   "name_of_that_node_then": "Helenozyma baotianmanensis",
+   "name_now": "Helenozyma baotianmanensis"
+  },
+  {
+   "id": "1659924",
+   "merged_into": "2569430",
+   "name_of_that_node_then": "Alopecosa moesta",
+   "name_now": "Clubiona moesta"
+  },
+  {
+   "id": "1678226",
+   "merged_into": "3052395",
+   "name_of_that_node_then": "Orthobunyavirus guajaraense",
+   "name_now": "Guajara virus"
+  },
+  {
+   "id": "1765646",
+   "merged_into": "448051",
+   "name_of_that_node_then": "Cytospora schulzeri",
+   "name_now": "Cytospora parasitica"
+  },
+  {
+   "id": "1819305",
+   "merged_into": "3052449",
+   "name_of_that_node_then": "Orthobunyavirus thimiriense",
+   "name_now": "Thimiri virus"
+  },
+  {
+   "id": "1884862",
+   "merged_into": "1911688",
+   "name_of_that_node_then": "Cyberlindnera sp.",
+   "name_now": "Williopsis sp."
+  },
+  {
+   "id": "1888695",
+   "merged_into": "1555500",
+   "name_of_that_node_then": "Antennodes setifera",
+   "name_now": "Antepirrhoe semiatrata"
+  },
+  {
+   "id": "1891262",
+   "merged_into": "3196541",
+   "name_of_that_node_then": "Labyrinthus plicatus",
+   "name_now": "Stenomelania plicaria"
+  },
+  {
+   "id": "1911708",
+   "merged_into": "1916385",
+   "name_of_that_node_then": "Leucheria suaveolens",
+   "name_now": "Leucheria hahnii"
+  },
+  {
+   "id": "1955088",
+   "merged_into": "2040742",
+   "name_of_that_node_then": "Crocicreas sp.",
+   "name_now": "Cyathicula sp."
+  },
+  {
+   "id": "2109638",
+   "merged_into": "1794739",
+   "name_of_that_node_then": "Porcellanaster",
+   "name_now": "Caulaster"
+  },
+  {
+   "id": "2508942",
+   "merged_into": "1385994",
+   "name_of_that_node_then": "Discina ancilis",
+   "name_now": "Discina perlata"
+  },
+  {
+   "id": "2544870",
+   "merged_into": "143297",
+   "name_of_that_node_then": "Unio crassus",
+   "name_now": "Unio nanus"
+  },
+  {
+   "id": "2545472",
+   "merged_into": "620023",
+   "name_of_that_node_then": "Buccinulum lineatum",
+   "name_now": "Hinea lineata"
+  },
+  {
+   "id": "2651918",
+   "merged_into": "3071318",
+   "name_of_that_node_then": "Vibrio phage XacF13",
+   "name_now": "Xanthomonas phage XaF13"
+  },
+  {
+   "id": "2804792",
+   "merged_into": "2079626",
+   "name_of_that_node_then": "Acroricnus peronatus",
+   "name_now": "Exetastes peronatus"
+  },
+  {
+   "id": "2913465",
+   "merged_into": "2003340",
+   "name_of_that_node_then": "Agonita chinensis",
+   "name_now": "Dactylispa chinensis"
+  },
+  {
+   "id": "2950568",
+   "merged_into": "3218773",
+   "name_of_that_node_then": "Smaragdia pulcherrima",
+   "name_now": "Smaragdia souverbiana"
+  },
+  {
+   "id": "2951298",
+   "merged_into": "3187613",
+   "name_of_that_node_then": "Euglandina truncata",
+   "name_now": "Retusa truncatula"
+  },
+  {
+   "id": "3020061",
+   "merged_into": "3414734",
+   "name_of_that_node_then": "Trechispora pileata",
+   "name_now": "Trechispora bisterigmata"
+  },
+  {
+   "id": "3042048",
+   "merged_into": "1794740",
+   "name_of_that_node_then": "Porcellanaster ceruleus",
+   "name_now": "Caulaster pedunculatus"
+  },
+  {
+   "id": "3102695",
+   "merged_into": "2109368",
+   "name_of_that_node_then": "Pourthiaea arguta",
+   "name_now": "Pourthiaea magnoliifolia"
+  },
+  {
+   "id": "3109157",
+   "merged_into": "2754583",
+   "name_of_that_node_then": "Pholiotina microspora",
+   "name_now": "Pholiotina micropora"
+  },
+  {
+   "id": "3111421",
+   "merged_into": "3179563",
+   "name_of_that_node_then": "Cochlitoma zuluensis",
+   "name_now": "Cochlitoma churchilliana"
+  },
+  {
+   "id": "3112315",
+   "merged_into": "1594235",
+   "name_of_that_node_then": "Aphelia viburniana",
+   "name_now": "Aphelia viburnana"
+  },
+  {
+   "id": "3133091",
+   "merged_into": "706562",
+   "name_of_that_node_then": "[Lactobacillus] rogosae",
+   "name_now": "Lachnospira rogosae (ex Hitch et al. 2025)"
+  },
+  {
+   "id": "3137376",
+   "merged_into": "3250069",
+   "name_of_that_node_then": "Minnivola pyxidata",
+   "name_now": "Anomiostrea coralliophila"
+  },
+  {
+   "id": "3193233",
+   "merged_into": "870545",
+   "name_of_that_node_then": "Hemicycla modesta",
+   "name_now": "Helicostyla modesta"
+  },
+  {
+   "id": "3223197",
+   "merged_into": "649012",
+   "name_of_that_node_then": "Bostryx sordidus",
+   "name_now": "Trachia sordida"
+  },
+  {
+   "id": "3230375",
+   "merged_into": "2840582",
+   "name_of_that_node_then": "Sakamotonia",
+   "name_now": "Candidatus Copromonas (nom. illeg.)"
+  },
+  {
+   "id": "3248887",
+   "merged_into": "3248888",
+   "name_of_that_node_then": "Ascarosepion tullbergi",
+   "name_now": "Ascarosepion rozella"
+  },
+  {
+   "id": "3350584",
+   "merged_into": "1266903",
+   "name_of_that_node_then": "Acanthocyclops americanus",
+   "name_now": "Acanthocyclops americanus americanus"
+  },
+  {
+   "id": "3350586",
+   "merged_into": "415614",
+   "name_of_that_node_then": "Acanthocyclops robustus",
+   "name_now": "Acanthocyclops robustus robustus"
+  },
+  {
+   "id": "3351171",
+   "merged_into": "298422",
+   "name_of_that_node_then": "Acanthocyclops viridis",
+   "name_now": "Acanthocyclops viridis viridis"
+  },
+  {
+   "id": "3353856",
+   "merged_into": "1628151",
+   "name_of_that_node_then": "Coptodon camerunensis",
+   "name_now": "Coptodon cameronensis"
+  }
+ ],
+ "per_dump": [
+  {
+   "dump": "2018-12-01",
+   "live": 177,
+   "in_delnodes": 70010,
+   "in_merged": 2,
+   "not_mentioned": 53598
+  },
+  {
+   "dump": "2019-07-01",
+   "live": 209,
+   "in_delnodes": 73031,
+   "in_merged": 2,
+   "not_mentioned": 50545
+  },
+  {
+   "dump": "2020-01-01",
+   "live": 443,
+   "in_delnodes": 76075,
+   "in_merged": 2,
+   "not_mentioned": 47267
+  },
+  {
+   "dump": "2020-07-01",
+   "live": 456,
+   "in_delnodes": 77452,
+   "in_merged": 2,
+   "not_mentioned": 45877
+  },
+  {
+   "dump": "2021-01-01",
+   "live": 483,
+   "in_delnodes": 80088,
+   "in_merged": 2,
+   "not_mentioned": 43214
+  },
+  {
+   "dump": "2021-07-01",
+   "live": 477,
+   "in_delnodes": 84012,
+   "in_merged": 2,
+   "not_mentioned": 39296
+  },
+  {
+   "dump": "2022-01-01",
+   "live": 449,
+   "in_delnodes": 86053,
+   "in_merged": 2,
+   "not_mentioned": 37283
+  },
+  {
+   "dump": "2022-07-01",
+   "live": 349,
+   "in_delnodes": 88509,
+   "in_merged": 2,
+   "not_mentioned": 34927
+  },
+  {
+   "dump": "2023-01-01",
+   "live": 287,
+   "in_delnodes": 89382,
+   "in_merged": 2,
+   "not_mentioned": 34116
+  },
+  {
+   "dump": "2023-07-01",
+   "live": 242,
+   "in_delnodes": 90489,
+   "in_merged": 2,
+   "not_mentioned": 33054
+  },
+  {
+   "dump": "2024-01-01",
+   "live": 187,
+   "in_delnodes": 92910,
+   "in_merged": 2,
+   "not_mentioned": 30688
+  },
+  {
+   "dump": "2024-07-01",
+   "live": 125,
+   "in_delnodes": 97145,
+   "in_merged": 2,
+   "not_mentioned": 26515
+  },
+  {
+   "dump": "2025-01-01",
+   "live": 70,
+   "in_delnodes": 106787,
+   "in_merged": 2,
+   "not_mentioned": 16928
+  }
+ ],
+ "provenance": [
+  {
+   "dump": "2018-12-01",
+   "url": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/new_taxdump_2018-12-01.zip",
+   "size": 100421550,
+   "sha256": "2d4a517e25935ce7e7e784e4a5b421bc8e20aeaf69fe4535281c0fd3d5e30f18"
+  },
+  {
+   "dump": "2019-07-01",
+   "url": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/new_taxdump_2019-07-01.zip",
+   "size": 104704775,
+   "sha256": "e9bfe20ba14f76a29f8c5fea398bb6784873af0fbe93d81ce17142d82153cc47"
+  },
+  {
+   "dump": "2020-01-01",
+   "url": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/new_taxdump_2020-01-01.zip",
+   "size": 110229485,
+   "sha256": "7d0241da60c96eebd3e332205de38426cb1c6c2a16aed6814024696041baf97d"
+  },
+  {
+   "dump": "2020-07-01",
+   "url": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/new_taxdump_2020-07-01.zip",
+   "size": 113211662,
+   "sha256": "301ad30cf0ad83c8efd165fd1beeb51189cfeb95a9f66b1ee7ee4505e1bd879d"
+  },
+  {
+   "dump": "2021-01-01",
+   "url": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/new_taxdump_2021-01-01.zip",
+   "size": 115980055,
+   "sha256": "d249681f51d056d7982bd43a512e3d79c9bdda7cb61d0cf802a578edfe7dd4fb"
+  },
+  {
+   "dump": "2021-07-01",
+   "url": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/new_taxdump_2021-07-01.zip",
+   "size": 118723910,
+   "sha256": "3e93ca25d76e0bb4af3f10f17dba3a564af638ce61401a057228803d45eab161"
+  },
+  {
+   "dump": "2022-01-01",
+   "url": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/new_taxdump_2022-01-01.zip",
+   "size": 121687424,
+   "sha256": "10aba88c719b94345173f2279acc22188ccbc061d75b9fab82e562af37563d6b"
+  },
+  {
+   "dump": "2022-07-01",
+   "url": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/new_taxdump_2022-07-01.zip",
+   "size": 124419468,
+   "sha256": "ea2ec2b4ba22138aef7afff7e05ced2931fa9b518f21ebf49cbecbf268fea521"
+  },
+  {
+   "dump": "2023-01-01",
+   "url": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/new_taxdump_2023-01-01.zip",
+   "size": 127771408,
+   "sha256": "55692a507a8d02e1435c51cd85ed53fddb43a042744d0d593f14a026af65f1c4"
+  },
+  {
+   "dump": "2023-07-01",
+   "url": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/new_taxdump_2023-07-01.zip",
+   "size": 129474392,
+   "sha256": "442f3eaa00666cffc5f74d9855d5ac2d5b8b55cf87bc7542e87322830bbf2038"
+  },
+  {
+   "dump": "2024-01-01",
+   "url": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/new_taxdump_2024-01-01.zip",
+   "size": 133704381,
+   "sha256": "912f3caf41c5a048afc37ab9567fa6833582bc4e5f25192e811ecae66b0b12b4"
+  },
+  {
+   "dump": "2024-07-01",
+   "url": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/new_taxdump_2024-07-01.zip",
+   "size": 136526374,
+   "sha256": "b0576575bf3d2d8a0e3bb989662ebb5c98ac5a45f8df36410de4674e90bd7d0c"
+  },
+  {
+   "dump": "2025-01-01",
+   "url": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/new_taxdump_2025-01-01.zip",
+   "size": 139761991,
+   "sha256": "7ff98c656906c805f89ad0c1baa001a39d9d48b0e7291777f4adfafbc009f3ca"
+  },
+  {
+   "dump": "2025-06-01",
+   "url": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/new_taxdump_2025-06-01.zip",
+   "size": 142678635,
+   "sha256": "cdcd8ac1270f5bc66221159f17eb0c0e20f3ed9c362d5cd490a49cebcaf28222"
+  },
+  {
+   "dump": "2026-11-01",
+   "url": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/new_taxdump_2026-11-01.zip",
+   "size": 162607233,
+   "sha256": "ae32b0d92638d015bd58ac3691caa1bcabe3c30f2a9b64ea5348c384b6951bb0"
+  },
+  {
+   "url": "https://github.com/shenwei356/taxid-changelog/releases/download/v2026.05/taxid-changelog.csv.gz",
+   "size": 226603358,
+   "sha256": "34d08d8e068a5e926d67a12bb5a45a693d6a030e006f41478831f1dd0a2f8d4d",
+   "first_version": "2013-02-21",
+   "last_version": "2026-05-01"
+  }
+ ]
+}

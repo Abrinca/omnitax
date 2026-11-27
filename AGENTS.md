@@ -35,6 +35,7 @@ Reference docs as needed: `docs/reference/database.md` (SQLite schema),
 | `links.py`, `names.py` | link-key matching rules, name normalisation |
 | `overlay.py` | `apply()` / overlay files: validation and editing |
 | `taxdump.py` | taxdump export (TaxonKit id recipe) |
+| `diff.py` | `diff(old, new)`: changes between two versions (merge of two sorted node streams; reused ids) |
 | `annotate.py`, `cli.py`, `api.py`, `paths.py`, `_download.py` | CLI, `open`/`connect`, helpers |
 
 There is no in-memory store: a taxonomy without a path lives in a temporary

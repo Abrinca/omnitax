@@ -469,6 +469,8 @@ The subsets are redistributed under the licences of their sources: attribution f
 * `gtdb/gtdb-taxdump-r232-slice.tar.gz` is the real gtdb-taxdump R232 (`nodes.dmp`, `names.dmp`, `taxid.map`) restricted to the genomes above and their ancestors: the taxids that
   `Taxonomy.write_taxdump` has to reproduce for the same taxa.
 * The NCBI dump keeps the modification time of the real one (the dump's date is the version of the taxonomy); the assembly summaries are the whole rows, plain text once unzipped.
+* `ncbi/taxonkit-reformat-v0.20.0.tsv.gz` is TaxonKit v0.20.0's `reformat -I 1 -F -T -P -f "{{d}};{{p}};{{c}};{{o}};{{f}};{{g}};{{s}}"` of every node of the NCBI subset (id, tab, text), run on `omnitax export-taxdump` of it;
+  `scripts/make_taxonkit_fixture.py --taxonkit PATH` makes it. `tests/test_real_data.py` compares `lineage_string(fill=True)` with it. It is not made by `make_test_data.py`.
 * SILVA's `taxmap` files are not here: omnitax does not read them yet.
 """)
 

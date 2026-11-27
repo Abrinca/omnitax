@@ -34,14 +34,21 @@ The attributes of `nodes.dmp` (division, genetic codes, `hidden`, `specified_spe
 Genome accessions come from the **assembly summaries** (the taxid of each assembly), not from `accession2taxid`, which omnitax does not read
 ([below](#7-accessions-accession2taxid-and-assembly-summaries)).
 
-## 2. Taxids change: merged and deleted
+## 2. Taxids change: merged, deleted and reused
 
 A taxid is *merged* into another when two taxa are synonymised, and *deleted* when a taxon is removed. A table keyed by taxids that is older than your taxonomy
-refers to ids that no longer exist.
+refers to ids that no longer exist. `get`, `many` and `[]` follow a merged id to its node without saying so, and give nothing for a deleted id and for one that
+never existed; `status` tells the four cases apart, for a batch of ids:
 
 ```python
-ncbi.get("662101")           # an old id: the node it was merged into (the current one, 562)
-ncbi.many(["562", "gone"])   # one batch; unknown and deleted ids give None
+ncbi.get("13137")              # the node 13137 was merged into: Taxon('28248', 'unidentified marine eubacterium', 'species')
+ncbi.get("115")                # None
+for s in ncbi.status(["562", "13137", "115", "nope"]):
+    print(s.id, s.status)      # 562 current, 13137 merged, 115 deleted, nope not found
+```
+
+```bash
+omnitax annotate counts.tsv --column taxid --add id,status      # the same for a table; stderr counts the merged and the deleted ids
 ```
 
 Every store resolves merged ids the same way (through chains of merges, at most 100 steps), under the id you asked for. The genome links of a taxonomy are
@@ -52,15 +59,30 @@ resolved when it is built: a link on a merged id is moved to the current node, o
 1637691 was deleted in 2015-04, reused in 2015-05 for *Escherichia* sp. MAR and merged into 562 in 2015-11. The changelog's author found the reused deleted ids he checked
 went to the same taxon, but a merged id that is a live taxon in a later dump is a different thing from the same id in an old snapshot.
 What omnitax does: **an id that is a node is that node**; only ids that are not nodes are looked up in `merged.dmp`. So an old table whose ids were
-reused is read, silently, as the new taxon, and resolving old ids through the merged table alone is not always safe. The way to find out is to compare two dated
-versions: build both into one file (`omnitax build ncbi:2019-01-01 ncbi:2026-11-01`) and compare the names and lineages of your ids:
+reused is read, silently, as the new taxon, and resolving old ids through the merged table alone is not always safe.
 
-```python
-old, new = omnitax.open("taxonomies.sqlite", "ncbi:2019-01-01"), omnitax.open("taxonomies.sqlite", "ncbi:2026-11-01")
-changed = [i for i in ids if (a := old.get(i)) and (b := new.get(i)) and a.name != b.name]   # the same id, another taxon (or a renamed one)
+[`omnitax diff`](../commands/diff.md) compares two versions and lists the ids that the older one has as merged or deleted and the newer one has as nodes. Build the two versions into one file (the monthly archives go back to 2018-12-01):
+
+```bash
+omnitax build -o taxonomies.sqlite ncbi:2025-06-01 ncbi:2026-11-01
+omnitax diff --db taxonomies.sqlite -t ncbi:2025-06-01 ncbi:2026-11-01 --summary
 ```
 
-A `diff` of two versions of one taxonomy is not in omnitax yet.
+What those ids are is not what the name `REUSE_DEL` suggests. Between the dumps of 2025-06-01 and 2026-11-01, 123,787 ids went from `delnodes.dmp` to nodes. For nearly all of them (122,543 by the taxid-changelog, which has every dump from 2013 to 2026-05, monthly since 2014-08, of which the script looks at those up to 2025-06-01; 122,802 by a half-yearly series of dumps) no dump shows the id as a node before: it was listed as deleted and later became a node, so these are not taxa that were public, deleted and came back. Why NCBI lists such ids as deleted first is not documented; the readme says only "nodes that existed but were deleted".
+About 1 in 100 (1,244 by the changelog, 985 by the half-yearly dumps, which see fewer) were live nodes in an earlier dump, were deleted and are back, and these matter if you stored the id; most of them have the name they had before. The numbers, and what they cannot show (an id that was live for less than a month, an id deleted before 2013), are in [`benchmarks/results/reused_ids.md`](https://github.com/Abrinca/omnitax/blob/main/benchmarks/results/reused_ids.md).
+For an id that was a node when your table was made, `diff` against that version is what shows a changed meaning: a reused id that is a node in both versions appears as a rename.
+Ids that were merged and are nodes again (95 in the same pair) are the other kind: taxa that were synonymised and are accepted again (*Cochemiea*, once merged into *Mammillaria*).
+
+To ask about your own ids, put two versions side by side. An id that the older version lists as merged or deleted and the newer one has as a node is reused since then:
+
+```python
+old, new = omnitax.open("taxonomies.sqlite", "ncbi:2025-06-01"), omnitax.open("taxonomies.sqlite", "ncbi:2026-11-01")
+ids = ["1001065", "562"]
+reused = [a.id for a, b in zip(old.status(ids), new.status(ids)) if a.status in ("merged", "deleted") and b.status == "current"]   # ['1001065']
+```
+
+For a table made with a version, `annotate --add name` against that version and against the newer one gives what the ids meant then and what they mean now; the lines where the two differ are the ids to look at.
+A [renamed](../commands/diff.md#the-changes) node is no reuse, and two versions cannot tell an id that was reused in between from a rename: take close versions, or the taxid-changelog.
 
 ## 3. Placeholders: informal species
 

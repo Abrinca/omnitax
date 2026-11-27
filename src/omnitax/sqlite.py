@@ -1,7 +1,7 @@
 """``SqliteStore``: a taxonomy of a file written by :mod:`omnitax.dbwrite`.
 
 Files are in WAL mode, so a reader never waits for the writer of a build and the writer never waits for a reader (that is what
-lets ``omnitax serve`` go on while a taxonomy is replaced).  A store opens its file read-only, in connections it keeps in a small pool (a call
+lets ``omnitax serve`` go on while a taxonomy is replaced).  A store reads its file (its connections are ``query_only``, and read-write where the file can be written, so that the last one to close leaves no ``-wal`` and ``-shm`` file beside it), in connections it keeps in a small pool (a call
 borrows one, a stream keeps one until it ends: any thread may use any of them).  What a store knows of its taxonomy (its row id, the ids of its name classes
 and link sources, the range of its names, its caches) is a *view* of the file; a call first checks that the file is still the one the view was
 made of (not renamed over, the taxonomy not replaced) and makes a new view if not, or says that the taxonomy is gone: a store never answers from
@@ -92,11 +92,13 @@ def _identity(path: Path) -> tuple[int, int]:
 
 
 def _open(path: Path) -> sqlite3.Connection:
-    """A read-only connection to ``path``.  A file in WAL mode on a medium that cannot be written (not even its ``-shm`` file) is
-    opened ``immutable``: it must then be complete, a ``-wal`` file next to it is not read."""
-    uri = path.resolve().as_uri() + "?mode=ro"
-    for options in ("", "&immutable=1"):
-        db = sqlite3.connect(uri + options, uri=True, timeout=BUSY_SECONDS, check_same_thread=False, isolation_level=None)
+    """A connection to ``path`` that reads and cannot write (``query_only``).  It is opened read-write where the file and its directory can be written,
+    because only a connection that could write removes the ``-wal`` and ``-shm`` files of a WAL file when it is the last one to close: a read-only
+    one leaves them beside the file.  A file that cannot be written is opened read-only, and one on a medium that cannot be written at all (not even its
+    ``-shm`` file) ``immutable``: it must then be complete, a ``-wal`` file next to it is not read."""
+    uri = path.resolve().as_uri()
+    for mode in ("rw", "ro", "ro&immutable=1"):
+        db = sqlite3.connect(f"{uri}?mode={mode}", uri=True, timeout=BUSY_SECONDS, check_same_thread=False, isolation_level=None)
         try:
             db.execute("PRAGMA query_only = ON")
             version = db.execute("PRAGMA user_version").fetchone()[0]
@@ -105,8 +107,8 @@ def _open(path: Path) -> sqlite3.Connection:
             code = getattr(error, "sqlite_errorcode", 0) & 0xFF
             if is_busy(error) or code == _READONLY:
                 db.close()
-                if code == _READONLY and not options:
-                    continue  # (WAL on a medium that cannot be written: once more, immutable)
+                if code == _READONLY and mode != "ro&immutable=1":
+                    continue  # (a file or medium that cannot be written: once more, with less)
                 raise
             if code == _NOTADB or (code == _ERROR and "no such table" in str(error)):
                 version = None  # not an omnitax file
@@ -319,6 +321,9 @@ class _View:
                 break
         return found
 
+    def aliases(self, db: sqlite3.Connection, ids: Sequence[str]) -> dict[str, str | None]:
+        return dict(self._in(db, "SELECT old, new FROM alias WHERE taxonomy = ? AND old IN ({marks})", set(ids)))
+
     def ancestors(self, db: sqlite3.Connection, ids: Sequence[str], attrs: bool = True) -> dict[str, list[Rec]]:
         start = self.nodes(db, ids)
         known = {rec.id: rec for rec in start.values()}
@@ -409,7 +414,7 @@ class _View:
             return self.stream(sql, (self.id,))
 
         return Rows(
-            (self._rec(r) for r in query("SELECT n.id, n.parent, n.rank, o.name, n.attrs FROM node n LEFT JOIN name o ON o.id = n.name WHERE n.taxonomy = ?")),
+            (self._rec(r) for r in query("SELECT n.id, n.parent, n.rank, o.name, n.attrs FROM node n LEFT JOIN name o ON o.id = n.name WHERE n.taxonomy = ? ORDER BY n.id")),
             ((node, name, self._class_name[cls]) for node, name, cls in query(f"SELECT node, name, class FROM name WHERE taxonomy = ? AND class != {self._class_id.get('name', -1)} ORDER BY id")),
             query("SELECT old, new FROM alias WHERE taxonomy = ?"),
             (Link(k, n, o, self._source_label[s], self.link_sources[self._source_label[s]].kind, json.loads(d) if d else None) for k, n, o, s, d in query(f"SELECT key, node, name, source, {self._LINK_ATTRS} FROM link WHERE taxonomy = ? ORDER BY seq")),
@@ -690,8 +695,9 @@ class SqliteStore:
         part = scratch_name(target)
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
-            db = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=BUSY_SECONDS)
+            db = _open(self.path)  # (the copy is made by a connection that can clean up after itself, like every reader)
             try:
+                db.execute("PRAGMA query_only = OFF")  # VACUUM INTO writes: into the new file only
                 db.execute("VACUUM INTO ?", (str(part),))
             finally:
                 db.close()
@@ -712,6 +718,9 @@ class SqliteStore:
 
     def nodes(self, ids: Sequence[str]) -> dict[str, Rec]:
         return self._call("nodes", ids)
+
+    def aliases(self, ids: Sequence[str]) -> dict[str, str | None]:
+        return self._call("aliases", ids)
 
     def ancestors(self, ids: Sequence[str], attrs: bool = True) -> dict[str, list[Rec]]:
         return self._call("ancestors", ids, attrs)

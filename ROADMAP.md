@@ -7,8 +7,6 @@ here under "Decided against" so they are not re-proposed.
 ## After the first release
 
 - **Platform scope: Linux only until omnitax is near-complete** (see "Later: other platforms").
-- **sylphd switch** – sylphd pins omnitax by path today (expected commit in
-  a comment); it can move to a real pin on PyPI.
 - **A versioning and deprecation policy** before 1.0.
 
 ## Open decisions and checks from the first release
@@ -40,14 +38,6 @@ here under "Decided against" so they are not re-proposed.
   and a file of another layout is refused; the only path is to rebuild
   (NCBI about 90 s, plus the downloads). A `omnitax migrate` is possible for
   simple changes, not worth it while layouts change.
-- **Readers leave `-wal` and `-shm` side files** beside a file they opened. They
-  hold nothing that is not in the file, but they surprise people who copy the
-  file; closing the last reader could checkpoint and remove them.
-- **`--source-url gtdb-links=`** is not supported (the metadata of `+gtdb:` can
-  only be given as `--file gtdb-links=`). Either support it or keep the error.
-- **NCBI archive dates are validated only at download time.** The nearest-dates
-  error comes from the download; a date is not checked earlier (for example when
-  the specs are parsed, before anything is fetched).
 
 ## Taxonomies and translation
 
@@ -77,15 +67,10 @@ here under "Decided against" so they are not re-proposed.
 
 ## Reproducibility
 
-- **`omnitax diff OLD NEW`** – changelog between two versions of one kind in
-  the same file (new, deleted, merged, renamed, rank/lineage changes and
-  *reused* taxids). NCBI reuses deleted and merged taxids (taxid-changelog:
-  REUSE_DEL / REUSE_MER), so resolving an old taxid through merged.dmp can
-  silently land on a different taxon. Would let `annotate` / `many()` warn
-  instead. ~100 lines over two stores.
-- **Status codes in lookups and `annotate`** – report merged / deleted /
-  not found / reused explicitly (TaxonKit `lineage -c` style) instead of
-  resolving silently.
+- **A status that says "reused since OLD"** – `Taxonomy.status` tells current, merged, deleted
+  and not found, and `omnitax diff` lists reused ids between two versions; they are not
+  joined (the docs give the recipe: merged or deleted in the old version, current in the
+  new). `lookup` and `lineage` do not tell deleted from unknown ids.
 - **Reproducible RefSeq genome sets** – "complete, reference/representative
   bacterial RefSeq as of DATE" as one query. The assembly-summary columns
   are stored on genome links already; missing: the `_historical` summaries
@@ -111,9 +96,6 @@ here under "Decided against" so they are not re-proposed.
 
 ## Small features
 
-- `lineage_string(fill=True)` – fill empty ranks with
-  `unclassified <nearest named ancestor>` (TaxonKit `reformat2`; sylphd had
-  its own version).
 - `omnitax annotate` extras as they come up.
 
 ## Decided against

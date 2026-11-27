@@ -25,7 +25,7 @@ The format is the one of the `custom` loader: tab-separated files with a header 
 : one node id per line: nodes whose members say nothing (NCBI's *unclassified* and *environmental samples*): they are added to the taxonomy's `uninformative` list (`tax.uninformative`, the `exclude=` of `consensus` and `translate`; NCBI's loader writes its three). A taxonomy that has none gets yours; a removed node leaves the list.
 
 `parent_name` is a guard: the name the parent had **when you wrote the row**. If it is not the parent's name any more (NCBI reuses taxids: see
-[NCBI taxonomy without pitfalls](ncbi-taxonomy.md#2-taxids-change-merged-and-deleted)), the overlay is rejected.
+[NCBI taxonomy without pitfalls](ncbi-taxonomy.md#2-taxids-change-merged-deleted-and-reused)), the overlay is rejected.
 
 ## Your ids
 

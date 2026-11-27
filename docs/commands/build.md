@@ -14,7 +14,7 @@ A `SPEC` is `kind[:version][+modifier]...`. **Each taxonomy is one spec**, and i
 
 | SPEC | Source |
 |---|---|
-| `ncbi`, `ncbi:2026-11-26` | NCBI `new_taxdump`: the current dump, which is named by its date (`ncbi:2026-11-26`, from the dates of the files inside it), or the dump of a date: NCBI's monthly archive (`taxdump_archive/`, the first of every month from 2018-12-01, 96 files) or the day of the current dump. Any other date is an error that names the nearest dates |
+| `ncbi`, `ncbi:2026-11-26` | NCBI `new_taxdump`: the current dump, which is named by its date (`ncbi:2026-11-26`, from the dates of the files inside it), or the dump of a date: NCBI's monthly archive (`taxdump_archive/`, the first of every month from 2018-12-01, 96 files) or the day of the current dump. Any other date is an error that names the nearest dates; every date is checked before the first download (a date before 2018-12-01, in the future or not a date without any request; the others against the archive's listing, one small request, none when `--file ncbi=` is given) |
 | `gtdb`, `gtdb:226`, ... | GTDB releases 232 (default), 226, 220, 214.1, 207, 202, 95, 89, 86.2, 83, 80 |
 | `silva:ssu_138.2`, `silva:lsu_138.2` | SILVA taxonomy |
 | `greengenes`, `greengenes:2022.10` | Greengenes 2024.09 (default) and 2022.10 |
@@ -31,8 +31,8 @@ files; with `--file`, pass them too).
 | Option | Default | Meaning |
 |---|---|---|
 | `-o`, `--output FILE` | required | the SQLite file |
-| `--file KIND=PATH` | download | a local file instead of a download; repeatable (`--file gtdb=bac120.tsv.gz --file gtdb=ar53.tsv.gz`). Plain, `.gz`, tarballs and directories (the files directly in them) work; two files of one name are an error. `KIND` is the kind of a SPEC (`ncbi`, `gtdb`, `custom`, `taxdump`, ...), or `gtdb-links` for the GTDB metadata of `ncbi+gtdb:VERSION`. Without `KIND=`, or with a kind that no SPEC has, it is an error (nothing is downloaded) |
-| `--source-url KIND=URL` | the default | download from this URL instead of the default; repeatable; `KIND` as for `--file` (the GTDB metadata of `+gtdb:` can only be given with `--file gtdb-links=`) |
+| `--file KIND=PATH` | download | a local file instead of a download; repeatable (`--file gtdb=bac120.tsv.gz --file gtdb=ar53.tsv.gz`). Plain, `.gz`, tarballs and directories (the files directly in them) work; two files of one name are an error. `KIND` is the kind of a SPEC (`ncbi`, `gtdb`, `custom`, `taxdump`, ...), or `gtdb-links` for the GTDB metadata of `ncbi+gtdb:VERSION` (the bacteria and the archaea file). Without `KIND=`, or with a kind that no SPEC has, it is an error (nothing is downloaded) |
+| `--source-url KIND=URL` | the default | download from this URL instead of the default; repeatable, one per file (`--source-url gtdb-links=URL --source-url gtdb-links=URL`: the bacteria and the archaea metadata file); `KIND` as for `--file`, and a kind is given `--file` or `--source-url`, not both. The version of the SPEC is then only a label (`ncbi+gtdb:mine`), and every URL is recorded in the provenance like a default one |
 | `--overlay DIR\|FILE` | none | apply an overlay to every SPEC, in the order given; repeatable ([Adding your own taxa](../guides/overlays.md)) |
 | `--cache-dir DIR` | temporary | keep downloads there and reuse them (delete a file to refresh it) |
 | `--no-fuzzy` | off | skip the trigram index, which fuzzy and substring search need (about 5 % of an NCBI file); the word index (word starts, abbreviations) stays |
@@ -47,7 +47,7 @@ new taxonomy, never half of one.
 Wrong input is an error (exit status 1, nothing written), not an empty taxonomy: a file the SPEC needs that is missing (the metadata
 files of `+representatives`), a `custom` row with fewer columns than `--columns` names (the message has file and line: often a wrong
 `--sep`), a file that is not UTF-8 text, a build that reads no nodes, or no genomes where the SPEC asked for them (`+assemblies`,
-`+gtdb:VERSION`, `+representatives`). Every SPEC, version and `--file`/`--source-url` is checked before the first download.
+`+gtdb:VERSION`, `+representatives`). Every SPEC, version (an NCBI date too) and `--file`/`--source-url` is checked before the first download.
 
 A download goes to `NAME.part` and is resumed after an interruption only when the server says the file is still the same
 (`If-Range`, with the `ETag` or `Last-Modified` kept in `NAME.part.validator`), else it starts over. Connection errors and `5xx`
@@ -57,6 +57,7 @@ answers are tried again up to three times. Files are saved as the server sends t
 omnitax build -o taxonomies.sqlite ncbi gtdb:232 silva
 omnitax build -o taxonomies.sqlite --file custom=tree.tsv custom:mytree
 omnitax build -o taxonomies.sqlite --file gtdb=bac120.tsv.gz --file gtdb=ar53.tsv.gz gtdb:232
+omnitax build -o taxonomies.sqlite ncbi:2024-01-01   # the monthly archive
 ```
 
 ## Genomes and translation
@@ -67,7 +68,7 @@ NCBI's assembly summaries name its taxid. Two modifiers of `ncbi` add them as ge
 - `ncbi+assemblies`: NCBI's RefSeq and GenBank assembly summaries (about 4.6 million genome links, with their
   organism names; streamed, not stored unless `--cache-dir` is given).
 - `ncbi+gtdb:232`: the NCBI taxid of every genome of GTDB 232, from GTDB's metadata files (two
-  downloads, 296 MB for release 232 (the [table](#gtdb-releases) below has the others); `--file gtdb-links=PATH` for local copies). It is much smaller than the
+  downloads, 296 MB for release 232 (the [table](#gtdb-releases) below has the others); `--file gtdb-links=PATH` for local copies, `--source-url gtdb-links=URL` for your own mirror). It is much smaller than the
   assembly summaries, and it covers exactly the genomes GTDB knows.
 
 Genome links often carry **old taxids**: real assembly summaries and GTDB metadata name taxids that NCBI has merged into

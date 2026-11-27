@@ -304,6 +304,63 @@ def test_files_are_wal_files_and_leave_nothing_beside_them_when_nobody_has_them_
         db.close()
 
 
+def test_readers_leave_no_side_files_when_the_last_of_them_closes(tmp_path: Path) -> None:
+    path = tmp_path / "t.sqlite"
+    write_taxonomy(path, named("Alpha"), "custom", "t")
+    assert omnitax.taxonomies(path)[0]["nodes"] == 2 and [p.name for p in tmp_path.iterdir()] == ["t.sqlite"]
+    first, second = omnitax.open(path), omnitax.open(path)
+    assert first.get("2").name == "Alpha" and second.get("2").name == "Alpha" and len(list(first.of_rank("no rank"))) >= 1
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["t.sqlite", "t.sqlite-shm", "t.sqlite-wal"]  # in use: the readers need them
+    first.close()
+    assert second.get("2").name == "Alpha"  # one closes, the other reads on
+    second.close()
+    assert [p.name for p in tmp_path.iterdir()] == ["t.sqlite"]
+    omnitax.open(path).save(tmp_path / "copy.sqlite")  # a copy is made through a reader too (dropped: its finalizer closes it)
+    import gc
+
+    gc.collect()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["copy.sqlite", "t.sqlite"]
+
+
+def test_a_reader_cannot_write(tmp_path: Path) -> None:
+    from omnitax.sqlite import _open
+
+    path = tmp_path / "t.sqlite"
+    write_taxonomy(path, named("Alpha"), "custom", "t")
+    db = _open(path)  # opened read-write to be able to clean up, but it is a reader
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        db.execute("DELETE FROM node")
+    db.close()
+    assert omnitax.taxonomies(path)[0]["nodes"] == 2
+
+
+def test_two_processes_read_one_file_and_a_build_goes_on_meanwhile(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    path = tmp_path / "t.sqlite"
+    write_taxonomy(path, named("Alpha"), "custom", "t")
+    code = "import sys, omnitax; t = omnitax.open(sys.argv[1]); print(len(t.get('2').name), flush=True); sys.stdin.readline(); print(t.get('2').name)"
+    holders = [subprocess.Popen([sys.executable, "-c", code, str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) for _ in range(2)]
+    try:
+        for holder in holders:
+            assert holder.stdout.readline().strip() == "5"  # both have the file open
+        write_taxonomy(path, named("Beta"), "custom", "u")  # a writer meanwhile
+        tax = omnitax.open(path, "custom:t")
+        assert tax.get("2").name == "Alpha"
+        tax.close()
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["t.sqlite", "t.sqlite-shm", "t.sqlite-wal"]  # the other processes still read: the files stay
+        out, _ = holders[0].communicate("\n", timeout=60)
+        assert out.strip() == "Alpha" and holders[0].returncode == 0
+        out, _ = holders[1].communicate("\n", timeout=60)
+        assert out.strip() == "Alpha" and holders[1].returncode == 0
+    finally:
+        for holder in holders:
+            holder.kill()
+    assert [p.name for p in tmp_path.iterdir()] == ["t.sqlite"]  # the last to close removed them
+    assert [e["label"] for e in omnitax.taxonomies(path)] == ["custom:t", "custom:u"]
+
+
 def test_a_half_read_export_does_not_stop_a_write_and_a_write_does_not_stop_reads(tmp_path: Path, monkeypatch) -> None:
     from omnitax.sqlite import SqliteStore
 
@@ -602,9 +659,7 @@ def test_a_file_that_is_another_one_by_the_time_a_call_or_a_stream_starts_is_rea
 def test_an_error_that_is_not_a_foreign_file_is_said_as_it_is(tmp_path: Path) -> None:
     path = tmp_path / "ro" / "t.sqlite"
     write_taxonomy(path, named("Alpha"), "custom", "t")
-    tax = omnitax.open(path)  # leaves -wal and -shm
-    tax.close()
-    (path.parent / "t.sqlite-shm").unlink()
+    (path.parent / "t.sqlite-wal").write_bytes(b"")  # what a reader that could not clean up leaves (a copy of the file may have it): an empty -wal and no -shm
     for f in path.parent.iterdir():
         os.chmod(f, 0o444)
     os.chmod(path.parent, 0o555)  # an empty -wal and no -shm, and nowhere to make one

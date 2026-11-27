@@ -26,6 +26,7 @@ nav = [
     { "build" = "commands/build.md" },
     { "query" = "commands/query.md" },
     { "annotate" = "commands/annotate.md" },
+    { "diff" = "commands/diff.md" },
     { "serve" = "commands/serve.md" },
   ] },
   { "Reference" = [

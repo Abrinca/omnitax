@@ -21,6 +21,7 @@ curl --unix-socket "$XDG_RUNTIME_DIR/omnitax.sock" http://localhost/ncbi/nodes -
 | `GET /taxonomies` | the taxonomies served, the server's batch limit and the API version |
 | `POST /{taxonomy}/nodes` | nodes by id |
 | `POST /{taxonomy}/ancestors` | lineages |
+| `POST /{taxonomy}/aliases` | the alias rows of ids: merged into what, or deleted (new in 0.1.1) |
 | `POST /{taxonomy}/children` | children |
 | `POST /{taxonomy}/names` | names and synonyms |
 | `POST /{taxonomy}/by_name` | the nodes that many names name exactly |
@@ -55,6 +56,7 @@ node, under the id you asked for.
 |---|---|---|
 | `nodes` | `{"ids": [...]}` | `{"nodes": {id: record}}` |
 | `ancestors` | `{"ids": [...], "attrs": true}` | `{"lineages": {id: [id, ...root first]}, "nodes": {id: record}}`: every node once, since lineages share most of theirs. `"attrs": false` leaves the records' `attrs` out (`null`); clients send it when they only need ids, as for a consensus (about 5 times smaller on NCBI) |
+| `aliases` | `{"ids": [...]}` | `{"aliases": {id: id or null}}`: the alias rows of the ids as they are stored, not followed: the id it was merged into, `null` for a deleted id. Ids that are no alias are left out. Added in 0.1.1: a server of 0.1.0 answers `404`, and the client says so. It is what tells a deleted id from an unknown one (`nodes` leaves out both) |
 | `children` | `{"ids": [...]}` | `{"children": {id: [record]}}`; ids without children are left out |
 | `names` | `{"ids": [...]}` | `{"names": {id: [[name, class], ...]}}`; the node's own name first, class `"name"` |
 | `search` | `{"text": "escherichia c", "rank": null, "match": "prefix", "limit": 10, "classes": null, "within": null}` | `{"hits": [[id, parent, rank, name, attrs, matched name, name class], ...]}`: a record followed by the name that matched and its class; best first, one hit per node. What matches and how it is ranked is in the [Python guide](../guides/python-api.md#taxa); `within` is the id of a node (the answer is its subtree, itself included; a merged id is followed to the current node; an id that is not a node is a `400`), `classes` is a list of name classes to look in (`null` or an empty list: all for `"exact"`, all but `authority` otherwise), `limit` is 1 to 100 (more is a `400`, not cut), `text` is at most 200 characters (the only string with a limit), empty text gives no hits. A `rank` or class the taxonomy does not have, and fuzzy search on a taxonomy saved without its index, are a `400`. These rules are those of the store the server wraps (`SqliteStore.search`), so a client gets the same answer or the same error (a `ValueError`) from a file and from a server |

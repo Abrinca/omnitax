@@ -32,6 +32,10 @@ MAX_QUERY = 200
 EMPTY: Mapping[str, object] = MappingProxyType({})
 
 
+class Unsupported(RuntimeError):
+    """What a store cannot answer: a server too old for the call (see :class:`~omnitax.remote.RemoteStore`)."""
+
+
 class Rec(NamedTuple):
     """One node.  ``parent`` is ``None`` for a root; ``attrs`` are taxonomy specific."""
 
@@ -119,6 +123,11 @@ class Store(Protocol):
 
     def nodes(self, ids: Sequence[str]) -> dict[str, Rec]: ...
 
+    def aliases(self, ids: Sequence[str]) -> dict[str, str | None]:
+        """The alias rows of ``ids``, as stored and not followed: ``old -> new``, ``None`` for a deleted id.  Ids that are no alias are left out
+        (an id can be an alias and a node at once: a reused one)."""
+        ...
+
     def ancestors(self, ids: Sequence[str], attrs: bool = True) -> dict[str, list[Rec]]:
         """Lineage of each id, root first, the node itself last.  ``attrs=False`` says the
         caller will not read ``Rec.attrs``: a store may leave them out (a remote one saves bytes)."""
@@ -163,7 +172,7 @@ class Store(Protocol):
         ...
 
     def rows(self) -> Rows:
-        """Everything, for export and copying edits."""
+        """Everything, for export and copying edits.  The nodes come in the order of their ids (as strings; :func:`omnitax.diff.diff` merges two such streams)."""
         ...
 
     def close(self) -> None: ...

@@ -31,7 +31,7 @@ omnitax serve taxonomies.sqlite --tcp 127.0.0.1:8765
 The file is in WAL mode, so `build` or `Taxonomy.save` may write into it while the server runs: readers go on (a request that began before the
 commit answers from the file as it was) and the writer is not held up by a client that reads an export slowly. A file that cannot be read at all at that
 moment (missing, not of this layout, locked) is a `503` with `Retry-After`, never a hang or a `500`; `/health` does not read the file and always answers.
-Keep the file on a local disk (not NFS), and see [the database](../reference/database.md#concurrency-and-the-side-files) for the `-wal` and `-shm` files beside it.
+Keep the file on a local disk (not NFS), and see [the database](../reference/database.md#concurrency-and-the-side-files) for the `-wal` and `-shm` files beside it while the server runs (they are gone when it has stopped).
 Serving from a read-only volume works (the file is then opened `immutable`).
 
 ## Mounting into your own app

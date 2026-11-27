@@ -97,9 +97,9 @@ maintenance of many loaders.
 
 ### 5. Reproducibility
 - Done: dated NCBI versions, monthly archive rebuilds, per-file sha256 and
-  publisher md5, omnitax version in each file.
-- Missing: `omnitax diff` (and detection of reused NCBI taxids),
-  rebuilding a file from its recorded provenance with checksum
+  publisher md5, omnitax version in each file, `omnitax diff` between two
+  versions (with reused ids) and the status of an id (merged, deleted).
+- Missing: rebuilding a file from its recorded provenance with checksum
   verification, reproducible RefSeq genome sets (historical assembly
   summaries), archives for SILVA / OTT versions.
 

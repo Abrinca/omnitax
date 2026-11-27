@@ -477,3 +477,14 @@ The picks differ only by the ladder, which changes nothing, so the substance is 
 | leaf t=0.9 cap | 87.8 | 9.9 | 1.1 | 0.3 | 0.3 | 0.2 | 0.5 | 0.0 | 0.0 |
 
 Under the fallback 87.8 % of the species queries are answered at the species rank, 9.9 % at the genus, 1.1 % at the family and 1.3 % higher.  For the other ranks of query (`results/ncbi_to_gtdb.md`, "Nothing hidden"): genus nodes are answered at the genus or finer for 74.5 %, family nodes at the family or finer for 76.5 %.
+
+## `diff_ncbi.py` and `reused_ids.py`: `omnitax diff` on NCBI, and what its reused ids are
+
+Both read NCBI's monthly archive (`new_taxdump_YYYY-MM-01.zip`); `reused_ids.py` downloads it (about 1.9 GB for the series) and the [taxid-changelog](https://github.com/shenwei356/taxid-changelog) into the cache directory, `diff_ncbi.py` then builds the two dumps into one file and runs `omnitax diff --summary` on it.
+
+```bash
+uv run python benchmarks/reused_ids.py --cache-dir scratch/cache-archive
+uv run python benchmarks/diff_ncbi.py --cache-dir scratch/cache-archive --work-dir scratch/diff-work
+```
+
+Results: `results/reused_ids.md` and `.json`, `results/diff_ncbi.json`, with the URL, size and sha256 of every file read. The docs of [`diff`](../docs/commands/diff.md) quote them.

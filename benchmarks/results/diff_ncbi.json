@@ -1,0 +1,38 @@
+{
+ "old": "2025-06-01",
+ "new": "2026-11-01",
+ "nodes": {
+  "ncbi:2025-06-01": 2668746,
+  "ncbi:2026-11-01": 3024931
+ },
+ "aliases": {
+  "ncbi:2025-06-01": 761857,
+  "ncbi:2026-11-01": 877522
+ },
+ "counts": {
+  "new": 239690,
+  "deleted": 328,
+  "merged": 7059,
+  "renamed": 13794,
+  "rank": 7798,
+  "parent": 19896,
+  "reused_merged": 95,
+  "reused_deleted": 123787
+ },
+ "diff_seconds": 12.7,
+ "diff_peak_memory_mb": 104,
+ "provenance": [
+  {
+   "dump": "2025-06-01",
+   "url": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/new_taxdump_2025-06-01.zip",
+   "size": 142678635,
+   "sha256": "cdcd8ac1270f5bc66221159f17eb0c0e20f3ed9c362d5cd490a49cebcaf28222"
+  },
+  {
+   "dump": "2026-11-01",
+   "url": "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump_archive/new_taxdump_2026-11-01.zip",
+   "size": 162607233,
+   "sha256": "ae32b0d92638d015bd58ac3691caa1bcabe3c30f2a9b64ea5348c384b6951bb0"
+  }
+ ]
+}

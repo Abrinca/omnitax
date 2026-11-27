@@ -20,8 +20,8 @@ stderr, nothing else on one line); wrong options give 2.
   entries as JSON: for each file its URL or path, size, sha256 and whether it matched the publisher's checksum
   (see [provenance](build.md#provenance)).
 - **`lookup`**: each argument is an id (an old, merged id gives the current node) or an exact name,
-  synonyms included. Columns: `id`, `name`, `rank`, `parent`.
-- **`lineage`**: the lineage of each id, root first: `query`, `id`, `name`, `rank`. `--standard` gives
+  synonyms included. Columns: `id`, `name`, `rank`, `parent`. For a merged id a line on stderr says so (`omnitax: merged: 13137 is now 28248`); the table and the exit status are as for any other id. To tell deleted ids from unknown ones, use [`annotate --add status`](annotate.md).
+- **`lineage`**: the lineage of each id, root first: `query`, `id`, `name`, `rank` (for a merged id the `query` is the id you asked and the lines are those of the node it leads to; stderr says so, as for `lookup`). `--standard` gives
   one line per standard rank (domain to species), empty where the lineage has none.
 - **`search`**: autocomplete: names that equal `TEXT` and, by `--match`, that start with it or have a word that does (`prefix`,
   the default: `sapiens` finds *Homo sapiens*, `e. coli` *Escherichia coli*), contain it (`substring`) or resemble it

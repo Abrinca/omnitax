@@ -68,7 +68,7 @@ The tests use small files in the real formats (`tests/data/`): a hand-written NC
 | `consensus.py` | the voting: `votes_of`, `decide`, `Placement`, the per-conversion `DEFAULTS` (pure functions over lineages) |
 | `store.py` | `Rec`, `Rows`, `Link`, the `Store` protocol, the wire codec |
 | `links.py`, `names.py` | the key rules and `match_link`; name normalisation |
-| `sqlite.py`, `remote.py` | the two stores (`sqlite.py`: `SqliteStore` with an internal `_View` of one taxonomy of one file and its pool of idle read-only connections, `LayoutError`, `FileChanged`, and listing taxonomies of a file) |
+| `sqlite.py`, `remote.py` | the two stores (`sqlite.py`: `SqliteStore` with an internal `_View` of one taxonomy of one file and its pool of idle reader connections, `LayoutError`, `FileChanged`, and listing taxonomies of a file) |
 | `schema.py`, `dbwrite.py` | the DDL and the layout number derived from it; `write_taxonomy` (and name ranking, tree numbering) |
 | `loaders.py` | file formats, default versions and URLs, `load` |
 | `api.py` | `open`, `connect`, `taxonomies`, address resolution |

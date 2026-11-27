@@ -16,9 +16,10 @@ Biological taxonomies (NCBI, GTDB and a few more) as Python objects, in one SQLi
 
 - Loaders for NCBI (current, or any monthly archive since 2018-12), GTDB 80 to 232, SILVA, Greengenes2, Open Tree, custom tables, and taxdump files (gtdb-taxdump, ictv-taxdump, TaxonKit output). SILVA, Greengenes2 and Open Tree load the real files but have had little more checking than that.
 - Lineages, ranks, LCA, consensus, exact and fuzzy name search, subsets and edits, export as a taxdump or a table.
+- The status of an id (current, merged, deleted, not found), and what changed between two versions of a taxonomy, reused NCBI taxids included.
 - Translation between NCBI and GTDB through shared genome accessions. Only GTDB 232 → NCBI has been measured; see [Translation](https://abrinca.github.io/omnitax/guides/translation/).
 - Your own taxa as an overlay, a few files applied to each rebuild.
-- A server, a client, and a command line (`build`, `list`, `lookup`, `lineage`, `search`, `translate`, `link`, `annotate`, `export-taxdump`, `serve`).
+- A server, a client, and a command line (`build`, `list`, `lookup`, `lineage`, `search`, `translate`, `link`, `annotate`, `diff`, `export-taxdump`, `serve`).
 
 ## What does not work yet
 

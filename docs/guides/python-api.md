@@ -52,6 +52,7 @@ t.closest(ranks=["species", "genus"], formal=True)   # nearest one; formal skips
 t.leaves(), t.descendants()
 t.names                              # [(name, class)]: its own name, then synonyms, common names, ...
 ncbi.many(["562", "12", "nope"])     # one batch; merged ids give the current node, unknown gives None
+ncbi.status(["562", "12", "nope"])   # one batch: what each id is (see below)
 ncbi.lookup(["Homo sapiens", "Morus"])   # {name: [Taxon, ...]}: the nodes each name names exactly (Morus: several)
 ncbi.of_rank("genus")                # every node of a rank, streamed
 ncbi.meta["genetic_codes"][str(t.attrs["genetic_code"])]   # tables about the taxonomy (NCBI: divisions, genetic codes)
@@ -60,6 +61,36 @@ ncbi.meta["genetic_codes"][str(t.attrs["genetic_code"])]   # tables about the ta
 Merged and deleted ids are aliases: `ncbi["12"].id == "74109"` (12 was merged into another node).
 
 **`omnitax.GTDB_RANKS`** is GTDB's seven ranks (`domain` ... `species`), which also define the `d__...;s__` format of `lineage_string()`. It is *not* a universal ladder: it has no kingdom (eukaryotes have one, and so do NCBI's prokaryotes since 2024). Every function that needs ranks takes `ranks=`, so pass your own ladder. The only places that fall back to `GTDB_RANKS` are `cap=True` and `lineage_string`.
+
+### What an id is: `status`
+
+`many`, `get` and `[]` follow a merged id to its node without saying so, and give nothing for an id that is deleted or never existed. `status` says which it is, for a batch of ids (two requests at most, the second only when some id is no node):
+
+```python
+for s in ncbi.status(["562", "13137", "115", "nope"]):
+    print(s)
+# Status(id='562', status='current', taxon=Taxon('562', 'Escherichia coli', 'species'))
+# Status(id='13137', status='merged', taxon=Taxon('28248', 'unidentified marine eubacterium', 'species'))
+# Status(id='115', status='deleted', taxon=None)
+# Status(id='nope', status='not found', taxon=None)
+```
+
+`status` is `current` (the id is a node), `merged` (an old id; `taxon` is the node it leads to, through chains of merges), `deleted` (the taxonomy lists it as deleted, or as merged into something that is gone) or `not found`. An id that is both a node and an alias (NCBI reuses ids, see [below](#what-changed-between-two-versions-diff)) is `current`: the node wins, as it does in `many`. The result is a list of `Status(id, status, taxon)` tuples in the order asked. It works on a file and on a [server](#connecting) alike; a server of 0.1.0 has no way to list deleted ids, and `status` then raises an `omnitax.Unsupported` error that says so (it is an `omnitax.remote.OlderServer`, a `ClientError` too: that class needs the client's `httpx`, so it is not exported from `omnitax`); `get`, `many` and `annotate` without the `status` column work against it as before (the client asks once, remembers that the route is missing, and does not ask again).
+
+### What changed between two versions: `diff`
+
+`old.diff(new)` streams the changes from one version of a taxonomy to a newer one, from one file or server or two. Neither version is loaded into Python objects, so it works at NCBI's size (see [`diff`](../commands/diff.md) for the numbers and the exact meaning of each change):
+
+```python
+old = omnitax.open("taxonomies.sqlite", "ncbi:2025-06-01")
+new = omnitax.open("taxonomies.sqlite", "ncbi:2026-11-01")
+from collections import Counter
+Counter(c.change for c in old.diff(new))     # Counter({'new': 239690, 'reused_deleted': 123787, 'parent': 19896, 'renamed': 13794, ...})
+first = next(c for c in old.diff(new) if c.change == "reused_merged")
+first.id, first.old.name, first.new.name     # ('1001065', 'Mammillaria', 'Cochemiea'): what it led to in OLD, what it is in NEW
+```
+
+`omnitax.Status` and `omnitax.Change` are the two result types. A `Change` has `change` (`new`, `deleted`, `merged`, `renamed`, `rank`, `parent`, `reused_merged` or `reused_deleted`), `id`, `old` and `new` (the `Rec` of the node in each version, or `None`), `into` (the id merged into) and `row()` (the line `omnitax diff` writes). To ask whether given ids were reused, use `status` on both versions: an id is reused when `old.status` says `merged` or `deleted` and `new.status` says `current`.
 
 ### Search
 
@@ -202,9 +233,12 @@ def place(gtdb_taxon, ncbi, gtdb):
 ```python
 ncbi["562"].lineage_string()          # "d__Bacteria;p__Pseudomonadota;...;g__Escherichia;s__Escherichia coli"
 ncbi["562"].lineage_string(ranks=["genus", "species"], sep="|", prefixes=False)   # "Escherichia|Escherichia coli"
+ncbi["1200751"].lineage_string(fill=True)   # "...;f__Oscillospiraceae;g__unclassified Oscillospiraceae genus;s__Ruminococcaceae bacterium P7"
 ```
 
 GTDB's format: one name per rank of `ranks` (default `GTDB_RANKS`), root first, a missing rank empty (`g__`), the prefix the first letter of the rank. The loaders parse such strings, so GTDB lineage strings round-trip. `write(path, ["id", "lineage_string"])` writes the column.
+
+`fill=True` (off by default; also `write(..., fill=True)`, `annotate(..., fill=True)` and `omnitax annotate --fill`) names the empty ranks before the last named one `unclassified NAME RANK`, NAME being the nearest named rank above (the first node below the root for a gap at the top): a species of an uncultured archaeon without phylum gets `p__unclassified Archaea phylum`, and the prefix is added as for any name. Ranks after the last named one stay empty: a genus is not an unclassified species. This is the text of TaxonKit v0.20.0's `reformat -F -T -P` for the seven standard ranks, checked on all 461 nodes of the real NCBI subset in `tests/data/real` (the TaxonKit output is kept there), with two differences: an empty rank keeps its prefix (`g__`; TaxonKit writes nothing), and a node with no named standard rank below the top of its lineage (the realm Riboviria, the kingdom Orthornavirae) gets nothing, where TaxonKit writes `d__unclassified Viruses domain`. With other `ranks` the same rule applies on that ladder, and NAME is the nearest named rank *of the ladder* (TaxonKit takes it from all its own ranks), so there the text can differ from TaxonKit's.
 
 ## Annotating a table
 
@@ -218,7 +252,7 @@ for row in annotate(ncbi, rows, column=1, by="id", add=("name", "genus", "lineag
     print(row)      # ['sample1', '562', 'Escherichia coli', 'Escherichia', 'd__Bacteria;p__Pseudomonadota;...']
 ```
 
-`by` is `"id"`, `"name"` (exact, as `lookup`) or `"link"` (keys of `kind=`, genome accessions by default, with `sources=` and `gca_gcf=`). A value that names nothing, or several taxa (`ambiguous="empty"`, or `"first"` for the best), gives empty cells, and the count is logged.
+`by` is `"id"` (the column `status` is added with `add=("status",)`), `"name"` (exact, as `lookup`) or `"link"` (keys of `kind=`, genome accessions by default, with `sources=` and `gca_gcf=`). A value that names nothing, or several taxa (`ambiguous="empty"`, or `"first"` for the best), gives empty cells, and the count is logged.
 
 ## Copies and exports
 

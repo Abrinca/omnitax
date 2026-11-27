@@ -138,6 +138,35 @@ def test_a_genome_whose_taxid_was_merged_is_at_the_current_node(ncbi_linked) -> 
     assert all(ncbi_linked.link(g.key, sources="gtdb:232").taxon.id == merged[g.node] for g in rows[:10])
 
 
+def test_ncbi_lineage_strings_can_be_filled(ncbi) -> None:
+    """Real NCBI lineages have gaps (no phylum above an uncultured archaeon, no genus above a species of a family)."""
+    assert ncbi["1200751"].lineage_string(fill=True) == "d__Bacteria;p__Bacillota;c__Clostridia;o__Eubacteriales;f__Oscillospiraceae;g__unclassified Oscillospiraceae genus;s__Ruminococcaceae bacterium P7"
+    assert ncbi["115547"].lineage_string(fill=True) == "d__Archaea;" + ";".join(f"{rank[0]}__unclassified Archaea {rank}" for rank in GTDB_RANKS[1:6]) + ";s__uncultured archaeon"
+    assert ncbi["1200751"].lineage_string() == "d__Bacteria;p__Bacillota;c__Clostridia;o__Eubacteriales;f__Oscillospiraceae;g__;s__Ruminococcaceae bacterium P7"
+    assert ncbi["2"].lineage_string(fill=True) == "d__Bacteria;p__;c__;o__;f__;g__;s__"  # the ranks after the last named one are not its gaps
+    assert ncbi["1200751"].lineage_string(prefixes=False, fill=True).split(";")[5] == "unclassified Oscillospiraceae genus"
+
+
+def test_fill_is_the_text_of_taxonkit_for_every_node_but_two(ncbi) -> None:
+    """``tests/data/real/ncbi/taxonkit-reformat-v0.20.0.tsv.gz`` is TaxonKit v0.20.0's ``reformat -F -T -P`` of every node of the subset (see the README there).
+    Ours is the same text, but that an empty rank keeps its prefix (``g__``, TaxonKit writes nothing), and but for the realm Riboviria and the kingdom Orthornavirae,
+    which have no named standard rank and which TaxonKit gives ``d__unclassified Viruses domain`` (``lineage_string`` is empty there: see its docstring)."""
+    import re
+
+    with gzip.open(REAL / "ncbi" / "taxonkit-reformat-v0.20.0.tsv.gz", "rt") as f:
+        expected = dict(line.rstrip("\n").split("\t") for line in f)
+    assert len(expected) == 461 == sum(1 for _ in ncbi.store.rows().nodes)
+    different = {}
+    for id, text in expected.items():
+        ours = ";".join(re.sub(r"^[a-z]__$", "", part) for part in ncbi[id].lineage_string(fill=True).split(";"))
+        if ours != text:
+            different[id] = (ours, text)
+    assert different == {
+        "2559587": (";;;;;;", "d__unclassified Viruses domain;;;;;;"),
+        "2732396": (";;;;;;", "d__unclassified Viruses domain;;;;;;"),
+    }
+
+
 # -- GTDB ---------------------------------------------------------------------------------
 
 

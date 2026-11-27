@@ -249,23 +249,51 @@ def ncbi_dates() -> tuple[str, ...]:
     """The dates of the dumps in NCBI's monthly archive (the first of each month from 2018-12-01)."""
     import httpx
 
-    response = httpx.get(NCBI_ARCHIVE, follow_redirects=True, timeout=60)
-    response.raise_for_status()
+    from ._download import DownloadError
+
+    try:
+        response = httpx.get(NCBI_ARCHIVE, follow_redirects=True, timeout=60)
+        response.raise_for_status()
+    except httpx.HTTPError as error:
+        raise DownloadError(f"could not read the list of NCBI's archive dumps at {NCBI_ARCHIVE}: {error}") from error
     return tuple(sorted(set(re.findall(r"new_taxdump_(\d{4}-\d{2}-\d{2})\.zip", response.text))))
+
+
+NCBI_ARCHIVE_FROM = "2018-12-01"  # the first dump of the archive
+
+
+def _ncbi_date(version: str | None) -> str | None:
+    """The date asked for (``None``: the current dump), refused without any request when it cannot be a dump: not a date, before the archive
+    begins, or after today."""
+    if version is None or version == "current":
+        return None
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", version):
+            raise ValueError
+        datetime.date.fromisoformat(version)
+    except ValueError:
+        raise ValueError(f"ncbi version {version!r}: a date (YYYY-MM-DD) or current") from None
+    if version < NCBI_ARCHIVE_FROM:
+        raise ValueError(f"no NCBI dump of {version}: the archive begins on {NCBI_ARCHIVE_FROM}")
+    if version > datetime.datetime.now(datetime.UTC).date().isoformat():
+        raise ValueError(f"no NCBI dump of {version}: that day has not come")
+    return version
 
 
 def _ncbi_urls(version: str | None) -> list[str]:
     """The dump of ``version``: the current one (none, or ``current``), or the one of a date, which is in the archive or
-    is the day of the current dump."""
+    is the day of the current dump (every other date is an error that names the nearest ones).  It asks the archive's listing, and the
+    current dump's date when the listing has not the date."""
     import httpx
 
-    if version in (None, "current"):
+    if (version := _ncbi_date(version)) is None:
         return [NCBI_TAXDUMP]
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", version):
-        raise ValueError(f"ncbi version {version!r}: a date (YYYY-MM-DD) or current")
     if version in (dates := ncbi_dates()):
         return [f"{NCBI_ARCHIVE}new_taxdump_{version}.zip"]
-    modified = httpx.head(NCBI_TAXDUMP, follow_redirects=True, timeout=30).headers.get("Last-Modified")
+    try:
+        modified = httpx.head(NCBI_TAXDUMP, follow_redirects=True, timeout=30).headers.get("Last-Modified")
+    except httpx.HTTPError as error:
+        raise ValueError(f"no NCBI dump of {version} in the archive, and the date of the current dump could not be read: {error}") from error
     today = parsedate_to_datetime(modified).astimezone(datetime.UTC).date().isoformat() if modified else None
     if version == today:
         return [NCBI_TAXDUMP]
@@ -444,19 +472,22 @@ def _gtdb(files: Files, representatives: bool = False) -> Rows:
 
 
 def gtdb_links(
-    version: str | None = None, files: Sequence[str | Path] = (), cache_dir: str | Path | None = None, progress: Callable | None = None, record: Record = lambda _: None
+    version: str | None = None, files: Sequence[str | Path] = (), cache_dir: str | Path | None = None, progress: Callable | None = None, record: Record = lambda _: None,
+    urls: Sequence[str] = (),
 ) -> Iterator[Link]:
     """The genome links ``(genome accession, NCBI taxid, organism name)`` of GTDB's metadata files (large
     downloads), source ``gtdb:VERSION``.  The taxids are those of the release, a snapshot that may be
-    behind NCBI's own links.
+    behind NCBI's own links.  ``files`` or ``urls`` (the bacteria and the archaea file, say) replace the release's own files; ``version`` is then a label.
 
     Give them to ``load("ncbi", assemblies=...)`` or ``ncbi.with_links(...)`` and GTDB
     and NCBI translate into each other through the genomes."""
     version = version or next(iter(_GTDB))
-    if not files and version not in _GTDB:
+    if files and urls:
+        raise ValueError("give files or urls, not both")
+    if not (files or urls) and version not in _GTDB:
         raise ValueError(f"gtdb version {version!r}; choose from {', '.join(_GTDB)}")
     with tempfile.TemporaryDirectory() as tmp:
-        bundle = Files(_local(files, record) if files else _download_all(_gtdb_urls(version, metadata=True), cache_dir, progress, tmp, record))
+        bundle = Files(_local(files, record) if files else _download_all(urls or _gtdb_urls(version, metadata=True), cache_dir, progress, tmp, record))
         for accession, taxid, organism in _metadata(bundle, bundle.names(), "accession", "ncbi_taxid", "ncbi_organism_name"):
             if taxid and taxid.isdigit():  # "none", "n/a" and empty mean no NCBI genome
                 yield Link(accession, taxid, organism, f"gtdb:{version}")
@@ -556,26 +587,28 @@ def parse_spec(spec: str) -> tuple[str, str | None, dict[str, Any]]:
 def check_spec(spec: str, own: Iterable[str] = ()) -> None:
     """Refuse a spec that cannot be built, before anything is read or downloaded: an unknown kind, modifier or version (also that of ``+gtdb:``),
     or a kind that has no download (``custom``, ``taxdump``) and no files or URLs of its own.  ``own``: the kinds that have files or URLs given
-    (their version is a label then).  NCBI dates are checked against the archive when the dump is fetched."""
+    (their version is a label then; ``gtdb-links`` is the kind of the GTDB metadata of ``+gtdb:``).  Nothing is requested here: an NCBI date is
+    refused when it cannot be a dump (a bad date, before the archive, in the future), and :func:`check_specs` then asks the archive."""
     kind, version, options = parse_spec(spec)
     if kind not in SPECS:
         raise ValueError(f"unknown kind {kind!r}; choose from {', '.join(SPECS)}")
     found = SPECS[kind]
+    if (linked := options.get("gtdb_links")) and linked not in _GTDB and "gtdb-links" not in own:
+        raise ValueError(f"gtdb version {linked!r} (of {spec}); choose from {', '.join(_GTDB)}")
     if kind in own:
         return
     if found.urls is None:
         raise ValueError(f"{spec}: {kind} has no download: give its file with --file {kind}=PATH")
     if found.versions and version and version not in found.versions:
         raise ValueError(f"{kind} version {version!r}; choose from {', '.join(found.versions)}")
-    if kind == "ncbi" and version not in (None, "current") and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", version):
-        raise ValueError(f"ncbi version {version!r}: a date (YYYY-MM-DD) or current")
-    if (linked := options.get("gtdb_links")) and linked not in _GTDB:
-        raise ValueError(f"gtdb version {linked!r} (of {spec}); choose from {', '.join(_GTDB)}")
+    if kind == "ncbi":
+        _ncbi_date(version)
 
 
 def check_specs(specs: Sequence[str], own: Iterable[str] = ()) -> None:
     """Refuse specs that cannot be built (see :func:`check_spec`) and specs that make the same taxonomy (the same kind and version, the default version resolved): the second would replace the first in a file,
-    so ``ncbi+assemblies`` and ``ncbi+gtdb:232`` must be one spec, ``ncbi+assemblies+gtdb:232``.  Nothing is read or downloaded."""
+    so ``ncbi+assemblies`` and ``ncbi+gtdb:232`` must be one spec, ``ncbi+assemblies+gtdb:232``.  Nothing is downloaded; what is decided offline is decided first, then
+    the NCBI dates that are not those of the current dump are looked up in the archive's listing (one small request, none for ``--file`` or ``--source-url``)."""
     own = set(own)
     for spec in specs:
         check_spec(spec, own)
@@ -590,6 +623,10 @@ def check_specs(specs: Sequence[str], own: Iterable[str] = ()) -> None:
             modifiers = [m for s in same for m in s.split("+")[1:]]
             combined = "+".join([min(heads, key=len), *dict.fromkeys(modifiers)])
             raise ValueError(f"{kind}{':' + version if version else ''} is given {len(same)} times ({', '.join(same)}): each taxonomy is one spec, and the modifiers combine with +; did you mean {combined}?")
+    if "ncbi" not in own:
+        for kind, version in seen:
+            if kind == "ncbi" and version != "current":
+                _ncbi_urls(version)  # the archive has it, or it is the day of the current dump
 
 
 def _expect(items: Iterable, what: str) -> Iterator:
@@ -621,7 +658,7 @@ def _dump_date(version: str | None, date: str | None) -> str | None:
     return version
 
 
-def _where(kind: str, version: str | None, files: Sequence[str | Path] | None, urls: Sequence[str] | None, options: dict, link_files: bool) -> tuple[Spec, str | None, list[str]]:
+def _where(kind: str, version: str | None, files: Sequence[str | Path] | None, urls: Sequence[str] | None, options: dict, link_own: bool) -> tuple[Spec, str | None, list[str]]:
     """The spec of ``kind``, the version and the URLs to download (none for local ``files``); everything that can be wrong is refused here, before a download."""
     if kind not in SPECS:
         raise ValueError(f"unknown kind {kind!r}; choose from {', '.join(SPECS)}")
@@ -643,7 +680,7 @@ def _where(kind: str, version: str | None, files: Sequence[str | Path] | None, u
             urls += _gtdb_urls(version, metadata=True)
     if options.get("representatives") and urls and not any("metadata" in url.rsplit("/", 1)[-1] for url in urls):
         raise ValueError("gtdb+representatives needs the metadata files too: add their URLs (names with 'metadata') to the source URLs")
-    if (linked := options.get("gtdb_links")) and not link_files and linked not in _GTDB:
+    if (linked := options.get("gtdb_links")) and not link_own and linked not in _GTDB:
         raise ValueError(f"gtdb version {linked!r}; choose from {', '.join(_GTDB)}")
     return spec, version, list(urls)
 
@@ -658,17 +695,20 @@ def source(
     cache_dir: str | Path | None = None,
     progress: Callable[[str, int, int | None], None] | None = None,
     link_files: Sequence[str | Path] = (),
+    link_urls: Sequence[str] = (),
     overlay: Sequence[str | Path] | None = None,
     **options: Any,
 ) -> Iterator[tuple[Rows, str | None, dict]]:
     """``(rows, version, provenance)`` of a taxonomy; the rows are streams over files that live
     (when downloaded without ``cache_dir``) until the block ends.  Arguments as in :func:`load`;
-    ``link_files`` are local metadata files for ``gtdb_links``.  ``overlay``: overlays (directories or files, see :mod:`omnitax.overlay`) applied in turn, their files recorded with ``"role": "overlay"``.  ``provenance`` is ``{"files": [...]}``, one
+    ``link_files`` or ``link_urls`` are the metadata files for ``gtdb_links`` (local, or to download).  ``overlay``: overlays (directories or files, see :mod:`omnitax.overlay`) applied in turn, their files recorded with ``"role": "overlay"``.  ``provenance`` is ``{"files": [...]}``, one
     ``{"source", "size", "sha256", "verified"}`` for each file of the tree (the URL, or the path of a local file;
     ``verified``: ``"md5"`` when a download matched the checksum its publisher gives), and under ``"link_sources"``
     the files of each source of links by label.  Streams add theirs when they are read to the end, so
     the dict is complete once the rows have been consumed."""
-    spec, version, urls = _where(kind, version, files, urls, options, bool(link_files))
+    if link_files and link_urls:
+        raise ValueError("give link_files or link_urls, not both")
+    spec, version, urls = _where(kind, version, files, urls, options, bool(link_files or link_urls))
     provenance: dict = {"files": [], "link_sources": {}}
     record = provenance["files"].append
 
@@ -679,7 +719,7 @@ def source(
     if assemblies := options.pop("assemblies", None):
         genomes.append(_expect(ncbi_assemblies(cache_dir, sink("ncbi-assemblies")), "+assemblies: the assembly summaries have no genomes") if assemblies is True else assemblies)
     if gtdb_version := options.pop("gtdb_links", None):
-        genomes.append(_expect(gtdb_links(gtdb_version, link_files, cache_dir, progress, sink(f"gtdb:{gtdb_version}")), f"+gtdb:{gtdb_version}: the metadata files give no genomes with an NCBI taxid"))
+        genomes.append(_expect(gtdb_links(gtdb_version, link_files, cache_dir, progress, sink(f"gtdb:{gtdb_version}"), link_urls), f"+gtdb:{gtdb_version}: the metadata files give no genomes with an NCBI taxid"))
     if genomes:
         options["assemblies"] = chain(*genomes)
     with tempfile.TemporaryDirectory() as tmp:

@@ -184,6 +184,10 @@ def _ancestors(store: SqliteStore, body: dict[str, Any]) -> Any:
     }
 
 
+def _aliases(store: SqliteStore, body: dict[str, Any]) -> Any:
+    return {"aliases": store.aliases(_strings(body, "ids"))}
+
+
 def _children(store: SqliteStore, body: dict[str, Any]) -> Any:
     return {"children": {i: [to_wire(r) for r in recs] for i, recs in store.children(_strings(body, "ids")).items()}}
 
@@ -303,6 +307,7 @@ def taxonomy_routes(catalog: Catalog) -> list[Route]:
         Route("/{taxonomy}/meta", meta, methods=["GET"]),
         post("nodes", _nodes),
         post("ancestors", _ancestors),
+        post("aliases", _aliases),
         post("children", _children),
         post("names", _names),
         post("search", _search),
@@ -324,7 +329,7 @@ def _json_http_error(request: Request, error: Exception) -> JSONResponse:
 ENDPOINTS = [
     "/health",
     "/taxonomies",
-    "/{taxonomy}/{nodes,ancestors,children,names,search,by_name,links}",
+    "/{taxonomy}/{nodes,ancestors,aliases,children,names,search,by_name,links}",
     "/{taxonomy}/{meta,rank/RANK,subtree?id=ID,links_under?id=ID,rows/{nodes,names,aliases,links}}",
 ]
 

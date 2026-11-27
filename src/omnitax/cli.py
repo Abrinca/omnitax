@@ -62,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("specs", nargs="+", metavar="SPEC")
     build.add_argument("-o", "--output", required=True, metavar="FILE", help="the SQLite file (created if it does not exist)")
     build.add_argument("--file", action="append", default=[], metavar="KIND=PATH", help="use a local file instead of downloading (repeatable; KIND is a kind, or gtdb-links for the GTDB metadata)")
-    build.add_argument("--source-url", action="append", default=[], metavar="KIND=URL", help="download from this URL instead of the default (repeatable)")
+    build.add_argument("--source-url", action="append", default=[], metavar="KIND=URL", help="download from this URL instead of the default (repeatable; KIND is a kind, or gtdb-links for the GTDB metadata)")
     build.add_argument("--cache-dir", metavar="DIR", help="keep downloads here and reuse them [default: temporary]")
     build.add_argument("--overlay", action="append", default=[], metavar="DIR|FILE", help="apply an overlay (a directory with nodes.tsv, links.tsv, remove.tsv, or such files) to every SPEC, in the order given (repeatable); checked before anything is written")
     build.add_argument("--no-fuzzy", action="store_true", help="skip the trigram index: fuzzy and substring search (about 5%% of an NCBI file)")
@@ -108,6 +108,12 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--via", action="append", metavar="KIND", help="go through links of this kind only (genome, seq, ncbi, ...); repeat for several [every kind the two taxonomies share]")
             command.add_argument("--to-source", action="append", metavar="LABEL", help="as --source, for the taxonomy translated into")
 
+    diff = sub.add_parser("diff", help="what changed between two versions of a taxonomy", description="Compares two versions of one taxonomy (-t OLD, and NEW) and writes one line per change: new, deleted, merged and reused ids, renamed nodes, rank and parent changes.")
+    _address_options(diff)
+    diff.add_argument("new", metavar="NEW", help="the newer version, e.g. ncbi:2026-11-26 (-t is the older)")
+    diff.add_argument("--new-db", metavar="FILE", help="the file of NEW, when it is not where -t is")
+    diff.add_argument("--summary", action="store_true", help="only how many of each change")
+
     export = sub.add_parser("export-taxdump", help="write a taxonomy as NCBI-style taxdump files", description="Writes nodes.dmp, names.dmp, merged.dmp, delnodes.dmp and taxid.map (link key to taxid) of one taxonomy into DIRECTORY, for Kraken2, KMCP, ganon or TaxonKit. Ids that are numbers (NCBI) stay; others are made as TaxonKit's create-taxdump makes them (the ids of gtdb-taxdump).")
     _address_options(export)
     export.add_argument("directory", metavar="DIRECTORY")
@@ -123,6 +129,7 @@ def build_parser() -> argparse.ArgumentParser:
     annotate.add_argument("--column", default="1", metavar="NAME|N", help="the column with the taxa: its header name, or its number from 1 [1]")
     annotate.add_argument("--by", choices=BY, default="id", help="what the column holds: id (merged ids work), name (exact; homonyms are ambiguous), link (keys of --kind: genome accessions, ...) [id]")
     annotate.add_argument("--add", default="id,name,rank", metavar="COLUMNS", help=f"columns to append, comma separated: {', '.join(COLUMNS)}, or a rank of the taxonomy such as genus or species [id,name,rank]")
+    annotate.add_argument("--fill", action="store_true", help="in lineage_string, fill an empty rank before the last named one with unclassified NAME RANK (NAME of the nearest named rank above), as TaxonKit reformat -F -T; ranks after the last named one stay empty")
     annotate.add_argument("--sep", metavar="CHAR", help="the delimiter of the table (also of the output) [a tab if the first line has one, else a comma]; tab spelled \\t works")
     annotate.add_argument("--prefix", metavar="TEXT", help="put TEXT before the added column names [none; but omnitax_ before a name the table already has]")
     annotate.add_argument("--no-header", action="store_true", help="the first line is data")
@@ -188,7 +195,9 @@ def cmd_build(args: argparse.Namespace) -> int:
     kinds = {kind for kind, _, _ in parsed}
     linked = any("gtdb_links" in options for _, _, options in parsed)
     files = _kind_values(args.file, "--file", kinds | ({"gtdb-links"} if linked else set()))
-    urls = _kind_values(args.source_url, "--source-url", kinds)
+    urls = _kind_values(args.source_url, "--source-url", kinds | ({"gtdb-links"} if linked else set()))
+    if both := sorted(files.keys() & urls.keys()):
+        raise ValueError(f"{', '.join(both)}: give --file or --source-url, not both")
     log = _log_to_stderr("warning" if args.quiet else args.log_level)
     loaders.check_specs(args.specs, own=files.keys() | urls.keys())  # before anything is downloaded
     progress = None if args.quiet else ProgressPrinter(sys.stderr)
@@ -197,7 +206,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         if kind == "custom":
             options |= {"columns": args.columns.split(","), "sep": args.sep, "header": args.custom_header}
         log.info(spec)
-        loaders.load(kind, version, files.get(kind), urls=urls.get(kind), cache_dir=args.cache_dir, progress=progress, link_files=files.get("gtdb-links", ()), overlay=args.overlay or None, path=args.output, fuzzy=not args.no_fuzzy, **options).close()
+        loaders.load(kind, version, files.get(kind), urls=urls.get(kind), cache_dir=args.cache_dir, progress=progress, link_files=files.get("gtdb-links", ()), link_urls=urls.get("gtdb-links", ()), overlay=args.overlay or None, path=args.output, fuzzy=not args.no_fuzzy, **options).close()
     return 0
 
 
@@ -243,6 +252,8 @@ def cmd_lookup(args: argparse.Namespace) -> int:
                 _say(f"not found: {query}")
                 missing += 1
             else:
+                if taxon is not None and taxon.id != query:
+                    _say(f"merged: {query} is now {taxon.id}")
                 _taxon_row(found)
     return 1 if missing else 0
 
@@ -256,6 +267,8 @@ def cmd_lineage(args: argparse.Namespace) -> int:
                 _say(f"not found: {query}")
                 missing += 1
                 continue
+            if taxon.id != query:
+                _say(f"merged: {query} is now {taxon.id}")
             for step in taxon.lineage(GTDB_RANKS if args.standard else None):
                 _row(query, *((step.id, step.name, step.rank) if step else (None, None, None)))
     return 1 if missing else 0
@@ -286,6 +299,27 @@ def cmd_link(args: argparse.Namespace) -> int:
                 case _:
                     _say(f"not found: {query}")
     return 0 if all(isinstance(found.get(q), Linked) for q in args.queries) else 1
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    from collections import Counter
+
+    from . import diff
+
+    with contextlib.ExitStack() as stack:
+        old = stack.enter_context(_connect(args))
+        new = stack.enter_context(api.open(args.new_db, args.new) if args.new_db else _connect(args, args.new))
+        changes = old.diff(new)  # refuses (different kinds, an old server) before anything is written
+        if args.summary:
+            counts = Counter(c.change for c in changes)
+            _row("change", "count")
+            for change in diff.CHANGES:
+                _row(change, counts[change])
+        else:
+            _row(*diff.COLUMNS)
+            for change in changes:
+                _row(*change.row())
+    return 0
 
 
 def cmd_export_taxdump(args: argparse.Namespace) -> int:
@@ -328,7 +362,7 @@ def cmd_annotate(args: argparse.Namespace) -> int:
             writer = csv.writer(out, delimiter=sep, lineterminator="\n")
             if header is not None:
                 writer.writerow([*header, *column_names(header, add, args.prefix)])
-            writer.writerows(annotate(tax, rows, column, args.by, add, ambiguous=args.ambiguous, sources=args.source, gca_gcf=args.gca_gcf, kind=args.kind))
+            writer.writerows(annotate(tax, rows, column, args.by, add, ambiguous=args.ambiguous, sources=args.source, gca_gcf=args.gca_gcf, kind=args.kind, fill=args.fill))
         except UnicodeDecodeError as error:
             raise ValueError(f"{name} is not UTF-8 text: {error}") from error
     return 0
@@ -392,7 +426,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if extra:
         files = [e for e in extra if not e.startswith("-") and os.path.isfile(e)]
         parser.error(f"unrecognized arguments: {' '.join(extra)}" + (f" (did you mean --db {files[0]}? A taxonomy file is given with --db, not as an argument)" if files else ""))
-    commands = {"build": cmd_build, "list": cmd_list, "lookup": cmd_lookup, "lineage": cmd_lineage, "search": cmd_search, "translate": cmd_translate, "link": cmd_link, "annotate": cmd_annotate, "export-taxdump": cmd_export_taxdump, "serve": cmd_serve}
+    commands = {"build": cmd_build, "list": cmd_list, "lookup": cmd_lookup, "lineage": cmd_lineage, "search": cmd_search, "translate": cmd_translate, "link": cmd_link, "annotate": cmd_annotate, "diff": cmd_diff, "export-taxdump": cmd_export_taxdump, "serve": cmd_serve}
     try:
         return int(commands[args.command](args))
     except KeyboardInterrupt:

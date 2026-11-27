@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Literal, NamedTuple, overload
 
 from .consensus import DEFAULTS, EPSILON, FALLBACK, Defaults, Placement, decide, is_formal, rule_for, tidy, votes_of  # noqa: F401
+from .diff import Change
 from .links import link_bases, link_key, match_link
 from .store import GENOME, GTDB_RANKS, MATCHES, MAX_QUERY, Link, LinkSource, Rec, Rows, Store
 
@@ -43,6 +44,19 @@ class Match(NamedTuple):
     taxon: Taxon
     name: str
     name_class: str
+
+
+#: What :meth:`Taxonomy.status` says of an id.
+STATUSES = ("current", "merged", "deleted", "not found")
+
+
+class Status(NamedTuple):
+    """The answer of :meth:`Taxonomy.status` for one id: the ``id`` asked, its ``status`` (one of :data:`STATUSES`) and the ``taxon``
+    it stands for now (the node itself, or the one it was merged into; ``None`` for a deleted or unknown id)."""
+
+    id: str
+    status: str
+    taxon: Taxon | None
 
 
 #: The ``source`` of the implicit links of a taxonomy to its own nodes.
@@ -75,10 +89,21 @@ def _slots(lineage: Sequence[Rec], ranks: Sequence[str]) -> list[Rec | None]:
     return [by_rank.get(rank) for rank in ranks]
 
 
-def lineage_text(chain: Sequence[Rec], ranks: Sequence[str], sep: str, prefixes: bool) -> str:
-    """The names of a lineage on ``ranks``, root first; with ``prefixes`` each carries the first letter of its rank (``g__``) unless it has it already."""
+def lineage_text(chain: Sequence[Rec], ranks: Sequence[str], sep: str, prefixes: bool, fill: bool = False) -> str:
+    """The names of a lineage on ``ranks``, root first; with ``prefixes`` each carries the first letter of its rank (``g__``) unless it has it already.
+    ``fill``: an empty rank before the last named one is ``unclassified NAME RANK``, NAME that of the nearest named rank above it (the first node
+    below the root for a gap at the top); ranks after the last named one stay empty.  This is the text of TaxonKit's ``reformat -F -T`` for the
+    standard ranks (see :meth:`Taxon.lineage_string` for the exception)."""
     slots = _slots(chain, ranks)
     names = [rec.name if rec else "" for rec in slots]
+    if fill and len(chain) > 1:
+        above = chain[1].name  # the root is left out, as TaxonKit leaves it out
+        last = max((i for i, name in enumerate(names) if name), default=-1)
+        for i in range(last):
+            if names[i]:
+                above = names[i]
+            else:
+                names[i] = f"unclassified {above} {ranks[i]}"
     if prefixes:
         names = [name if name.startswith(prefix := f"{rank[0]}__") else prefix + name for rank, name in zip(ranks, names, strict=True)]
     return sep.join(names)
@@ -153,11 +178,18 @@ class Taxon:
         recs = chain if ranks is None else _slots(chain, ranks)
         return [self.taxonomy._taxon(r) if r else None for r in recs]  # type: ignore[return-value]
 
-    def lineage_string(self, ranks: Sequence[str] = GTDB_RANKS, sep: str = ";", prefixes: bool = True) -> str:
+    def lineage_string(self, ranks: Sequence[str] = GTDB_RANKS, sep: str = ";", prefixes: bool = True, fill: bool = False) -> str:
         """The names of the lineage on ``ranks``, root first: ``d__Bacteria;p__Pseudomonadota;...;s__Escherichia coli``,
         GTDB's format (a missing rank stays empty: ``g__``).  ``prefixes=False``: the bare names.
-        The prefix is the first letter of the rank, and a name that has it already (GTDB's) does not get it twice."""
-        return lineage_text(self._lineage(), ranks, sep, prefixes)
+        The prefix is the first letter of the rank, and a name that has it already (GTDB's) does not get it twice.
+        ``fill=True`` (off by default): a missing rank before the last named one is ``unclassified Bacteria phylum`` (the nearest named rank above, and
+        the rank; the first node below the root for a gap at the top), the text of TaxonKit's ``reformat -F -T -P`` for the standard ranks (v0.20.0:
+        459 of the 461 nodes of ``tests/data/real``).  Ranks after the last named one stay empty (a genus has no species).  Two differences: an empty
+        rank keeps its prefix (``g__``; TaxonKit writes nothing), and a node that has no named standard rank but lies below the top of its lineage
+        (the realm Riboviria, the kingdom Orthornavirae) gets nothing, where TaxonKit writes ``d__unclassified Viruses domain``.  With other
+        ``ranks`` the rule is the same on that ladder: the name above is the nearest named rank *of the ladder* (TaxonKit takes it from its own
+        ranks, which differ when ``ranks`` leave out some of the standard ones)."""
+        return lineage_text(self._lineage(), ranks, sep, prefixes, fill)
 
     def at(self, rank: str) -> Taxon | None:
         """This node or its ancestor of ``rank``."""
@@ -302,6 +334,26 @@ class Taxonomy:
         keys = [_id(i) for i in ids]
         found = self.store.nodes(keys)
         return [self._taxon(found[k]) if k in found else None for k in keys]
+
+    def status(self, ids: Iterable[Id]) -> list[Status]:
+        """What each id is, in one batch (two requests at most): ``current`` (a node), ``merged`` (an old id; its ``taxon`` is the node it
+        leads to), ``deleted`` (an id the taxonomy lists as deleted, or as merged into something that is gone) or ``not found``.
+        A node wins over an alias of the same id, as in :meth:`many` (NCBI reuses ids: see :func:`omnitax.diff`)."""
+        keys = [_id(i) for i in ids]
+        found = self.store.nodes(keys)
+        gone = self.store.aliases([k for k in keys if k not in found]) if len(found) < len(set(keys)) else {}
+        return [
+            Status(k, "current" if found[k].id == k else "merged", self._taxon(found[k])) if k in found
+            else Status(k, "deleted" if k in gone else "not found", None)
+            for k in keys
+        ]
+
+    def diff(self, new: Taxonomy) -> Iterator[Change]:
+        """What changed from this version to ``new`` (another version of the taxonomy), streamed: new, deleted, merged and reused ids, renamed nodes, rank
+        and parent changes, as :class:`omnitax.diff.Change` (see :mod:`omnitax.diff` for the exact meaning of each)."""
+        from .diff import diff
+
+        return diff(self, new)
 
     @overload
     def search(self, text: str, rank: str | None = None, match: str = "prefix", limit: int = 10, classes: Sequence[str] | None = None, within: Id | None = None, details: Literal[False] = False) -> list[Taxon]: ...
@@ -745,11 +797,12 @@ class Taxonomy:
         ranks: Sequence[str] | None = None,
         sep: str = "\t",
         sep_multi: str = "|",
+        fill: bool = False,
     ) -> None:
         """One line per node (``.gz`` paths are compressed).  ``columns``: id, parent, rank,
         name, lineage, name_lineage, rank_lineage (ids, names or ranks from the root down;
         with ``ranks``, one slot per rank and only nodes of those ranks are written),
-        lineage_string (:meth:`Taxon.lineage_string`, on ``ranks`` or the standard ones),
+        lineage_string (:meth:`Taxon.lineage_string`, on ``ranks`` or the standard ones; ``fill`` as there),
         leaves, children (ids)."""
         if bad := [c for c in columns if c not in COLUMNS]:
             raise ValueError(f"unknown columns {bad}; choose from {COLUMNS}")
@@ -778,7 +831,7 @@ class Taxonomy:
             "lineage": lambda r, lineage, line: join(x.id if x else "" for x in line),
             "name_lineage": lambda r, lineage, line: join(x.name if x else "" for x in line),
             "rank_lineage": lambda r, lineage, line: join(x.rank if x else "" for x in line),
-            "lineage_string": lambda r, lineage, line: lineage_text(lineage, ranks or GTDB_RANKS, ";", True),
+            "lineage_string": lambda r, lineage, line: lineage_text(lineage, ranks or GTDB_RANKS, ";", True, fill),
             "children": lambda r, lineage, line: join(kids.get(r.id, ())),
             "leaves": lambda r, lineage, line: join(leaves(r.id)),
         }

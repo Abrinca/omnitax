@@ -26,7 +26,24 @@ def test_by_id_follows_merged_ids_and_leaves_the_unknown_empty(ncbi, caplog) -> 
         out = list(annotate(ncbi, rows, column=1, add=("id", "name", "rank", "genus", "lineage", "lineage_string")))
     coli = ["562", "Escherichia coli", "species", "Escherichia", "1|2|561|562", "d__Bacteria;p__;c__;o__;f__;g__Escherichia;s__Escherichia coli"]
     assert out == [["a", "562", *coli], ["b", "12", *coli], ["c", "nope", *[""] * 6], ["d", "", *[""] * 6], ["e", *[""] * 6], ["f", " 9606 ", "9606", "Homo sapiens", "species", "Homo", "1|2759|9605|9606", "d__Eukaryota;p__;c__;o__;f__;g__Homo;s__Homo sapiens"]]
-    assert "annotate: 6 rows, 2 empty, 3 resolved, 1 ids not found, 0 ambiguous" in caplog.text
+    assert "annotate: 6 rows, 2 empty, 3 resolved (1 merged), 1 ids not found, 0 ambiguous" in caplog.text
+
+
+def test_status_column_and_counts_of_merged_and_deleted_ids(backend, caplog) -> None:
+    ncbi = backend("ncbi:current")
+    with caplog.at_level(logging.INFO, logger="omnitax"):
+        out = list(annotate(ncbi, [["562"], ["12"], ["777"], ["nope"], [""]], add=("id", "status")))
+    assert out == [["562", "562", "current"], ["12", "562", "merged"], ["777", "", "deleted"], ["nope", "", "not found"], ["", "", ""]]
+    assert "annotate: 5 rows, 1 empty, 2 resolved (1 merged), 1 deleted, 1 ids not found, 0 ambiguous (left empty)" in caplog.text
+    with pytest.raises(ValueError, match="--by id"):
+        list(annotate(ncbi, [["human"]], by="name", add=("status",)))
+
+
+def test_lineage_string_can_be_filled(ncbi) -> None:
+    out = list(annotate(ncbi, [["562"], ["561"]], add=("lineage_string",), fill=True))
+    assert out[0][1] == "d__Bacteria;p__unclassified Bacteria phylum;c__unclassified Bacteria class;o__unclassified Bacteria order;f__unclassified Bacteria family;g__Escherichia;s__Escherichia coli"
+    assert out[1][1].endswith("g__Escherichia;s__")  # nothing below the node itself
+    assert next(annotate(ncbi, [["562"]], add=("lineage_string",)))[1].startswith("d__Bacteria;p__;")
 
 
 def test_by_name_is_exact_and_homonyms_are_ambiguous(names, caplog) -> None:
@@ -64,8 +81,8 @@ def test_bad_options(ncbi) -> None:
 
 def test_rows_are_looked_up_a_batch_at_a_time(ncbi, monkeypatch) -> None:
     calls = []
-    many = ncbi.many
-    monkeypatch.setattr(ncbi, "many", lambda ids: calls.append(len(list(ids))) or many(ids))
+    status = ncbi.status
+    monkeypatch.setattr(ncbi, "status", lambda ids: calls.append(len(list(ids))) or status(ids))
     out = list(annotate(ncbi, [[str(i % 3 + 561)] for i in range(25)], add=("name",), batch=10))
     assert len(out) == 25 and calls == [3, 3, 3]  # three batches, each asking for the distinct ids only
 
@@ -84,6 +101,13 @@ class TestCommand:
         assert cli.main(["annotate", str(table), "--column", "2", "--add", "id,genus"]) == 0
         captured = capsys.readouterr()
         assert captured.out.splitlines() == ["sample\tn\tid\tgenus", "s1\t562\t562\tEscherichia", "s2\t999\t999\tEscherichia", "s3\tnope\t\t"] and "3 rows, 2 resolved, 1 ids not found, 0 ambiguous" in captured.err
+
+    def test_fill_is_for_the_lineage_string(self, tmp_path, capsys) -> None:
+        table = tmp_path / "t.tsv"
+        table.write_text("n\n562\n")
+        assert cli.main(["annotate", str(table), "--add", "lineage_string", "--fill"]) == 0
+        assert capsys.readouterr().out.splitlines()[1] == "562,d__Bacteria;p__unclassified Bacteria phylum;c__unclassified Bacteria class;o__unclassified Bacteria order;f__unclassified Bacteria family;g__Escherichia;s__Escherichia coli"
+        assert cli.main(["annotate", str(table), "--add", "lineage_string"]) == 0 and "p__;c__" in capsys.readouterr().out
 
     def test_csv_from_standard_input_into_a_file(self, tmp_path, monkeypatch, capsys) -> None:
         import io

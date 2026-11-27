@@ -307,3 +307,74 @@ def test_a_file_of_a_url_is_recorded_under_its_url_whether_downloaded_or_cached(
     assert first["source"] == again["source"] == loaders.NCBI_TAXDUMP and first["path"] == again["path"] == str((cache / "new_taxdump.tar.gz").resolve())
     assert first["sha256"] == again["sha256"] and first["verified"] == "md5" and again["verified"] is None  # only a download is checked
     assert "path" not in omnitax.load("ncbi").provenance["files"][0]  # a download that is not kept has no path
+
+
+# -- NCBI dates and GTDB link files are checked before the first download -------------------------
+
+
+def _main(capsys, *argv: str) -> tuple[int, str]:
+    from omnitax import cli
+
+    code = cli.main(list(argv))
+    return code, capsys.readouterr().err
+
+
+def test_ncbi_dates_that_cannot_be_dumps_are_refused_without_any_request(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(loaders, "NCBI_ARCHIVE", "http://127.0.0.1:1/")  # a request would be an error of another kind
+    monkeypatch.setattr(loaders, "NCBI_TAXDUMP", "http://127.0.0.1:1/new_taxdump.tar.gz")
+    loaders.ncbi_dates.cache_clear()
+    for date, message in (("2018-11-01", "archive begins on 2018-12-01"), ("2999-01-01", "has not come"), ("2019-02-30", "a date"), ("2019-2-1", "a date"), ("march", "a date")):
+        code, err = _main(capsys, "build", "-q", "-o", str(tmp_path / "t.sqlite"), f"ncbi:{date}")
+        assert code == 1 and message in err and "127.0.0.1" not in err and not (tmp_path / "t.sqlite").exists(), (date, err)
+
+
+def test_every_ncbi_date_is_checked_before_anything_is_built(site, tmp_path, capsys) -> None:
+    from conftest import DATA
+
+    out = tmp_path / "t.sqlite"
+    code, err = _main(capsys, "build", "-q", "-o", str(out), f"--file=custom={DATA / 'custom.tsv'}", "custom:first", "ncbi:2019-02-01", "ncbi:2019-03-15")
+    assert code == 1 and "nearest 2019-02-01 and 2019-04-01" in err and "current dump is of 2026-11-26" in err
+    assert not out.exists()  # the custom taxonomy before it was not built
+    assert _main(capsys, "build", "-q", "-o", str(out), "ncbi:2019-02-01", "ncbi:2026-11-26")[0] == 0  # the archive, and the day of the current dump
+
+
+def test_builds_from_files_ask_nothing_of_the_network(tarball, tmp_path, monkeypatch, capsys) -> None:
+    import httpx
+    from conftest import DATA, DUMP_DAY
+
+    def refuse(*args, **kwargs):
+        raise AssertionError(f"a request was made: {args}")
+
+    monkeypatch.setattr(httpx, "get", refuse)
+    monkeypatch.setattr(httpx, "head", refuse)
+    monkeypatch.setattr(httpx, "stream", refuse)
+    monkeypatch.setattr(loaders, "NCBI_ARCHIVE", "http://127.0.0.1:1/")
+    loaders.ncbi_dates.cache_clear()
+    out = tmp_path / "t.sqlite"
+    gtdb = [f"--file=gtdb-links={DATA / 'gtdb' / f'{k}_metadata_r232.tsv'}" for k in ("bac120", "ar53")]
+    for version in ("current", DUMP_DAY, "mine"):
+        assert _main(capsys, "build", "-q", "-o", str(out), f"--file=ncbi={tarball}", *gtdb, f"ncbi:{version}+gtdb:232")[0] == 0
+    assert _main(capsys, "build", "-q", "-o", str(out), f"--file=ncbi={tarball}", *gtdb, "ncbi+gtdb:mine")[0] == 0  # a label of the links: they are given
+
+
+def test_the_metadata_of_ncbi_gtdb_can_be_downloaded_from_given_urls(site, tmp_path, capsys) -> None:
+    from conftest import DATA
+
+    base = loaders.NCBI_ARCHIVE.rsplit("/archive/", 1)[0]
+    urls = []
+    for kind in ("bac120", "ar53"):
+        data = (DATA / "gtdb" / f"{kind}_metadata_r232.tsv").read_bytes()
+        site[f"/gtdb/{kind}_metadata_r232.tsv"] = (data, {})
+        urls.append(f"{base}/gtdb/{kind}_metadata_r232.tsv")
+    out = tmp_path / "t.sqlite"
+    build = ["build", "-q", "-o", str(out), f"--file=ncbi={DATA / 'ncbi'}"]
+    assert _main(capsys, *build, *(f"--source-url=gtdb-links={u}" for u in urls), "ncbi:current+gtdb:232")[0] == 0
+    ncbi = omnitax.open(out, "ncbi:current")
+    assert ncbi.link("GCF_000005845.2").taxon.id == "83333" and ncbi.stats()["links"] == 6
+    recorded = ncbi.store.link_sources["gtdb:232"].provenance["files"]
+    assert [f["source"] for f in recorded] == urls and all(f["sha256"] and f["verified"] is None for f in recorded)  # recorded under their URLs, as other downloads are
+    assert _main(capsys, *build, f"--source-url=gtdb-links={urls[0]}", "ncbi:current+gtdb:mine")[0] == 0  # one file, a label: they are your files
+    code, err = _main(capsys, *build, f"--source-url=gtdb-links={urls[0]}", f"--file=gtdb-links={DATA / 'gtdb'}", "ncbi:current+gtdb:232")
+    assert code == 1 and "gtdb-links: give --file or --source-url, not both" in err
+    code, err = _main(capsys, *build, f"--source-url=gtdb-links={urls[0]}.missing", "ncbi:current+gtdb:232")
+    assert code == 1 and "could not download" in err

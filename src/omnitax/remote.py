@@ -11,14 +11,19 @@ from functools import cached_property
 from typing import Any
 from urllib.parse import quote
 
-from .client import Client
+from .client import Client, ClientError, NotFound
 from .sqlite import pick
-from .store import API_VERSION, Hit, Link, LinkSource, Rec, Rows, from_wire
+from .store import API_VERSION, Hit, Link, LinkSource, Rec, Rows, Unsupported, from_wire
+
+
+class OlderServer(ClientError, Unsupported):
+    """The server is older than this client and has no such call."""
 
 
 class RemoteStore:
     def __init__(self, client: Client, taxonomy: str | None = None) -> None:
         self.client = client
+        self._no_aliases = False  # the server has no `aliases` route (0.1.0): found out once, then not asked again
         answer = client.get("taxonomies")
         if answer.get("api_version") != API_VERSION:
             raise ValueError(f"the server speaks API version {answer.get('api_version')}, this client {API_VERSION}: upgrade the older one")
@@ -46,6 +51,20 @@ class RemoteStore:
 
     def nodes(self, ids: Sequence[str]) -> dict[str, Rec]:
         return {i: from_wire(w) for a in self._post("nodes", "ids", ids) for i, w in a["nodes"].items()}
+
+    def aliases(self, ids: Sequence[str]) -> dict[str, str | None]:
+        message = "this server is older than omnitax 0.1.1 and cannot tell deleted ids from unknown ones: upgrade it"
+        if self._no_aliases:
+            raise OlderServer(message, 404)
+        try:
+            return {i: new for a in self._post("aliases", "ids", ids) for i, new in a["aliases"].items()}
+        except NotFound as error:
+            try:
+                self._post("nodes", "ids", ["0"])  # the taxonomy answers on a route that every version has: so it is `aliases` that the server has not
+            except NotFound:
+                raise error from None  # the taxonomy is gone: its own 404
+            self._no_aliases = True
+            raise OlderServer(message, 404) from None
 
     def ancestors(self, ids: Sequence[str], attrs: bool = True) -> dict[str, list[Rec]]:
         out = {}

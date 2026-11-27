@@ -628,6 +628,19 @@ def test_lineage_string_options(ncbi) -> None:
     assert ncbi["2759"].lineage_string(["domain"]) == "d__" + ncbi["2759"].name
 
 
+def test_lineage_string_fill_leaves_the_ranks_after_the_last_named_one_empty(ncbi, gtdb) -> None:
+    coli, genus = ncbi["562"], ncbi["561"]
+    above = "d__Bacteria;p__unclassified Bacteria phylum;c__unclassified Bacteria class;o__unclassified Bacteria order;f__unclassified Bacteria family"
+    assert coli.lineage_string(fill=True) == f"{above};g__Escherichia;s__Escherichia coli"
+    assert coli.lineage_string() == "d__Bacteria;p__;c__;o__;f__;g__Escherichia;s__Escherichia coli"  # off by default
+    assert genus.lineage_string(fill=True) == f"{above};g__Escherichia;s__"  # a genus has no species: nothing is unclassified below it
+    assert ncbi["2"].lineage_string(fill=True) == "d__Bacteria;p__;c__;o__;f__;g__;s__"
+    assert coli.lineage_string(prefixes=False, fill=True) == "Bacteria;unclassified Bacteria phylum;unclassified Bacteria class;unclassified Bacteria order;unclassified Bacteria family;Escherichia;Escherichia coli"
+    assert coli.lineage_string(["phylum", "family", "genus"], sep="|", fill=True) == "p__unclassified Bacteria phylum|f__unclassified Bacteria family|g__Escherichia"  # a gap at the top: the first node below the root, as TaxonKit
+    assert coli.lineage_string(["domain", "family", "genus"], sep="|", fill=True) == "d__Bacteria|f__unclassified Bacteria family|g__Escherichia"
+    assert gtdb["g__Escherichia"].lineage_string(fill=True) == gtdb["g__Escherichia"].lineage_string()  # GTDB has no gaps above a node
+
+
 def test_of_rank(ncbi, gtdb) -> None:
     assert sorted(t.id for t in ncbi.of_rank("genus")) == ["2242", "561", "9605"] and list(ncbi.of_rank("nope")) == []
     assert sorted(t.id for t in ncbi.of_rank("domain")) == ["2", "2157", "2759"]  # superkingdom is a domain

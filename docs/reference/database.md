@@ -6,7 +6,7 @@ another layout, or any other SQLite file, is refused with a message.
 
 ## Reading
 
-Files are opened read-only (`mode=ro`, `query_only`). A store keeps a few connections of its own and lends one to each call; a
+A reader never writes: its connections are `query_only`. It opens the file read-write (`mode=rw`) where the file and its directory can be written, because only a connection that could write removes the `-wal` and `-shm` files when it is the last one to close (see below); otherwise it opens it `mode=ro`, and on a medium that cannot be written at all `immutable`. A store keeps a few connections of its own and lends one to each call; a
 stream (`rows`, `subtree`, ...) keeps its connection until it ends, whichever thread asks for the next row. What a store knows of its
 taxonomy (its row id, the ids of its name classes and link sources, its caches) is a *view* of the file, and every call first checks that the file
 is the one the view was made of (the same file, not one renamed over it: a write into it, of any taxonomy, does not make it another; and the taxonomy still has the row id it had):
@@ -27,10 +27,13 @@ for a reader, so a half-read export does not stop a build, and a build (or the `
 writer at a time: a second build into the same file waits 60 seconds and then fails with "is being written by another process".
 What this means for the files:
 
-- A file that is open (by a build, a server or a Python session) has `FILE-wal` and `FILE-shm` files beside it. A reader that only reads
-  leaves them there when it closes; they hold nothing that is not in `FILE` after a checkpoint, and `.gitignore` of this repository ignores `*.sqlite-*`.
-  **Copy a file only when nothing writes to it** (and keep `-wal` with it if a server has it open: the newest commit may still be in it), or copy
-  it with `Taxonomy.save` (a copy made by the library is a single file).
+- A file that is open (by a build, a server or a Python session) has `FILE-wal` and `FILE-shm` files beside it. **When the last connection to the file
+  closes, in any process, SQLite moves what is in `-wal` into `FILE` and removes both**: after `omnitax build`, after `omnitax lookup`, after `omnitax serve` has
+  stopped and after `Taxonomy.close()`, nothing is beside the file. While a server or another process has it open they are there, and they hold
+  what is not yet in `FILE` (the newest commit may be only in `-wal`): **copy a file only when nothing has it open**, or copy it with `Taxonomy.save` (a copy made by the
+  library is a single file).
+- Where the last reader cannot clean up, the files stay: a file that is write-protected (`chmod 444`) in a directory that can be written, a process that was killed. They are
+  harmless (a later connection that can write checkpoints and removes them), and `.gitignore` of this repository ignores `*.sqlite-*`.
 - A file written by `omnitax build` into a path that does not exist is complete in itself when it appears: there are no side files until a reader opens it.
 - The file must be on a **local disk**: WAL needs shared memory between the processes, which network file systems do not give.
 - A file on a medium that cannot be written (a read-only mount, a read-only container volume) cannot get its `-shm` file: it is then opened

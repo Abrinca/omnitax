@@ -99,6 +99,7 @@ id asked); `meta` is an attribute, not a call:
 | primitive | answer |
 |---|---|
 | `nodes(ids)` | `{id: Rec}` |
+| `aliases(ids)` | `{old id: new id or None}`: the alias rows as stored, not followed (`None`: deleted); what tells a deleted id from an unknown one (`Taxonomy.status`) |
 | `ancestors(ids)` | `{id: [Rec]}`, root first, the node last |
 | `children(ids)` | `{id: [Rec]}` |
 | `search(text, rank, match, limit, classes, within)` | `[Hit(rec, name, name_class)]`: exact, then (by `match`) prefix, word start, substring or fuzzy; `within`: the id of a node whose subtree is searched |
@@ -108,7 +109,7 @@ id asked); `meta` is an attribute, not a call:
 | `of_rank(rank)` | every `Rec` of a rank, streamed |
 | `links(kind, bases, attrs=True)` | `{base: [Link]}`: every stored version or region of the bases, in the sources of that kind, with node, name and attributes (`attrs=False`: without, as a translation asks) |
 | `links_under(id)` | `(key, node id, source)` at and below a node, of every kind, an iterator (streamed: there may be millions) |
-| `rows()` | everything |
+| `rows()` | everything; the nodes in the order of their ids (`diff` merges two such streams) |
 
 A node of a taxonomy with several top nodes (GTDB, SILVA, Greengenes) hangs
 below a synthetic `root`, so every LCA exists.  NCBI's `superkingdom` is
@@ -447,11 +448,11 @@ would have been 400 MB of 1.1 GB; now it is a few thousand rows), and `name` hol
 too, so one index serves exact, prefix and synonym search and `Taxon.names` is one query.  The fuzzy
 index (FTS5 words, vocabulary, trigrams) is per taxonomy, in tables named after its id.
 
-Reads: a store keeps a few idle read-only connections (`IDLE_CONNECTIONS`) and lends one to each call; a stream keeps its connection until it ends.  What a store knows of its taxonomy
+Reads: a store keeps a few idle reader connections (`IDLE_CONNECTIONS`) and lends one to each call; a stream keeps its connection until it ends.  What a store knows of its taxonomy
 (its row id, the ids of its name classes and link sources, the record cache) is a `_View` of the file, and every call first checks that the file is still the one the view was made of (same device,
 inode and modification time; the taxonomy still there with the same row id).  If the file was written again or renamed over, the next call makes a new view and the old one is retired: calls and streams
 that are running finish on the file they began on.  A taxonomy that is gone is a `KeyError`, a replacement between two steps of one call a `FileChanged` (the call retries once itself).
-Files are opened `mode=ro` with `query_only`; one on a medium that cannot be written is opened `immutable`.  `ancestors` and `children` walk the tree one level per query for all ids
+Connections are `query_only`, opened `mode=rw` where the file and its directory can be written (the last connection to close then checkpoints and removes `-wal` and `-shm`, which a `mode=ro` one cannot), else `mode=ro`, and on a medium that cannot be written `immutable`.  `ancestors` and `children` walk the tree one level per query for all ids
 at once (measured faster than a recursive CTE per id and sharing work between lineages; a store keeps the records it fetched, up to 100,000, so that
 the upper levels, which every lineage passes through, are fetched once: a `consensus` over a file went from 8 times slower than the dicts it replaced to about 3 times);
 `links_under` and `subtree` are one range of `node_by_lft`; the
@@ -461,7 +462,7 @@ taxonomy for `children`.
 Writes: one transaction per taxonomy, replacing an existing `kind:version` inside it.  A new file is
 written as `FILE.PID.RANDOM.part` (a name of its own, so two builds of one path do not meet) without syncs and with the journal in memory, switched to WAL, flushed (`fsync`) and renamed into place
 (then the directory is synced).  Files stay in WAL mode, so readers and the one writer do not wait for each other; a second writer waits 60 seconds and then fails.  An existing file is written in one
-transaction and `VACUUM`ed afterwards when a taxonomy was replaced (a failing `VACUUM` is a warning, not a failed write).  A reader that only reads leaves `-wal` and `-shm` files beside the file
+transaction and `VACUUM`ed afterwards when a taxonomy was replaced (a failing `VACUUM` is a warning, not a failed write).  The last connection to close removes `-wal` and `-shm` files
 (see the [database reference](../reference/database.md#concurrency-and-the-side-files)).  The secondary indexes are created after the bulk insert of a new file.
 
 ## Server
@@ -502,6 +503,7 @@ The server has no authentication and no rate limit: those belong to the host app
   the batches are `Taxonomy.many`, `Taxonomy.lookup` (the store primitive `by_name`: exact names for many texts at once, as `search(match="exact")`
   gives them, for one query or one request) and `Taxonomy.links` (`--by link`, with `--kind seq` for another kind), plus one `ancestors` call for the lineages.  Homonyms (a name of several
   nodes) and accessions of several versions or sources are ambiguous: empty cells, or the best with `--ambiguous first`; the count of what was not found is logged.
+* `omnitax diff -t OLD NEW`: the changes between two versions of one taxonomy (new, deleted, merged, renamed, rank, parent, reused ids), by merging the two `rows().nodes` streams and asking the other version, a batch at a time, about the ids that are in one only (`nodes`, `aliases`); [the commands page](../commands/diff.md) has the definitions and the cost.
 * `omnitax serve FILE`.
 
 ## Not doing
