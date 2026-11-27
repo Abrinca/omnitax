@@ -9,6 +9,7 @@ site_dir = "site"
 repo_url = "https://github.com/Abrinca/omnitax"
 repo_name = "Abrinca/omnitax"
 edit_uri = "edit/main/docs/"
+extra_css = ["stylesheets/extra.css"]
 
 nav = [
   { "Home" = "index.md" },
@@ -47,6 +48,8 @@ invalid_link_anchors = true
 
 [project.theme]
 language = "en"
+logo = "img/omnitax.svg"
+favicon = "img/omnitax.svg"
 features = [
   "content.action.edit",
   "content.action.view",

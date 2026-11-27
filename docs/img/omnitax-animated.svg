@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" id="omnitax" width="64" height="64" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#293673"/>
+  <path d="M28 12 V22 M28 22 C28 37 16 37 16 52 M28 22 C28 26.5 40 26.5 40 31 M40 31 C40 35.5 32 35.5 32 40 M40 31 C40 41.5 48 41.5 48 52 M32 40 C32 46 26 46 26 52 M32 40 C32 46 38 46 38 52" fill="none" stroke="#6B8CFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" transform="rotate(-6 32 32)">
+    <animateTransform attributeName="transform" type="rotate" values="-6 32 32;6 32 32;-6 32 32" keyTimes="0;0.5;1" calcMode="spline" keySplines="0.45 0 0.55 1;0.45 0 0.55 1" dur="1.8s" begin="omnitaxHover.begin"/>
+    <animate attributeName="d" values="M28 12 V22 M28 22 C28 37 16 37 16 52 M28 22 C28 26.5 40 26.5 40 31 M40 31 C40 35.5 32 35.5 32 40 M40 31 C40 41.5 48 41.5 48 52 M32 40 C32 46 26 46 26 52 M32 40 C32 46 38 46 38 52;M36 12 V22 M36 22 C36 37 16 37 16 52 M36 22 C36 26.5 30 26.5 30 31 M30 31 C30 35.5 37 35.5 37 40 M30 31 C30 41.5 48 41.5 48 52 M37 40 C37 46 26 46 26 52 M37 40 C37 46 38 46 38 52;M28 12 V22 M28 22 C28 37 16 37 16 52 M28 22 C28 26.5 40 26.5 40 31 M40 31 C40 35.5 32 35.5 32 40 M40 31 C40 41.5 48 41.5 48 52 M32 40 C32 46 26 46 26 52 M32 40 C32 46 38 46 38 52" keyTimes="0;0.5;1" calcMode="spline" keySplines="0.45 0 0.55 1;0.45 0 0.55 1" dur="1.8s" begin="omnitaxHover.begin"/>
+  </path>
+  <path d="M38.75 12 V24 M38.75 24 C38.75 28.5 29.5 28.5 29.5 33 M38.75 24 C38.75 38 48 38 48 52 M29.5 33 C29.5 37.5 21 37.5 21 42 M29.5 33 C29.5 42.5 38 42.5 38 52 M21 42 C21 47 16 47 16 52 M21 42 C21 47 26 47 26 52" fill="none" stroke="#FF805C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" transform="rotate(5 32 32)">
+    <animateTransform attributeName="transform" type="rotate" values="5 32 32;-5 32 32;5 32 32" keyTimes="0;0.5;1" calcMode="spline" keySplines="0.45 0 0.55 1;0.45 0 0.55 1" dur="1.8s" begin="omnitaxHover.begin"/>
+    <animate attributeName="d" values="M38.75 12 V24 M38.75 24 C38.75 28.5 29.5 28.5 29.5 33 M38.75 24 C38.75 38 48 38 48 52 M29.5 33 C29.5 37.5 21 37.5 21 42 M29.5 33 C29.5 42.5 38 42.5 38 52 M21 42 C21 47 16 47 16 52 M21 42 C21 47 26 47 26 52;M27 12 V24 M27 24 C27 28.5 36 28.5 36 33 M27 24 C27 38 48 38 48 52 M36 33 C36 37.5 23 37.5 23 42 M36 33 C36 42.5 38 42.5 38 52 M23 42 C23 47 16 47 16 52 M23 42 C23 47 26 47 26 52;M38.75 12 V24 M38.75 24 C38.75 28.5 29.5 28.5 29.5 33 M38.75 24 C38.75 38 48 38 48 52 M29.5 33 C29.5 37.5 21 37.5 21 42 M29.5 33 C29.5 42.5 38 42.5 38 52 M21 42 C21 47 16 47 16 52 M21 42 C21 47 26 47 26 52" keyTimes="0;0.5;1" calcMode="spline" keySplines="0.45 0 0.55 1;0.45 0 0.55 1" dur="1.8s" begin="omnitaxHover.begin"/>
+  </path>
+  <path d="M32 12 V20 M32 20 C32 26.5 21 26.5 21 33 M32 20 C32 26.5 43 26.5 43 33 M21 33 C21 42.5 16 42.5 16 52 M21 33 C21 42.5 26 42.5 26 52 M43 33 C43 42.5 38 42.5 38 52 M43 33 C43 42.5 48 42.5 48 52" fill="none" stroke="#FAFAFA" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="32" cy="12" r="3.2" fill="#7DFC94">
+    <animate attributeName="r" values="3.2;4.4;3.2" keyTimes="0;0.5;1" calcMode="spline" keySplines="0.45 0 0.55 1;0.45 0 0.55 1" dur="1.8s" begin="omnitaxHover.begin"/>
+  </circle>
+  <rect width="0" height="0" fill="none">
+    <animate id="omnitaxHover" attributeName="x" values="0;0" dur="1.8s" begin="omnitax.mouseenter" restart="whenNotActive"/>
+  </rect>
+</svg>

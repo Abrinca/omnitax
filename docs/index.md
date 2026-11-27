@@ -1,9 +1,14 @@
 # omnitax
 
-Biological taxonomies (NCBI, GTDB and a few more) as Python objects, in one SQLite file or behind a small server, with a benchmarked way to translate between NCBI and GTDB.
+<div class="omnitax-hero">
+  <object class="omnitax-hero-logo" type="image/svg+xml" data="img/omnitax-animated.svg" width="64" height="64" aria-label="omnitax logo">
+    <img src="img/omnitax.svg" alt="omnitax logo" width="64" height="64">
+  </object>
+  <p>Biological taxonomies (NCBI, GTDB and a few more) as Python objects, in one SQLite file or behind a small server, with a benchmarked way to translate between NCBI and GTDB.</p>
+</div>
 
 !!! warning "Please read first"
-    omnitax was written with LLM coding agents and reviewed by a human. It is largely untested in practice: it has one real user so far ([sylphd](https://github.com/Abrinca/sylphd)), and it has not been released. APIs may change before 1.0. It runs on Linux only for now. Check results on your own data before you rely on them.
+    omnitax was written with LLM coding agents and reviewed by a human. It is largely untested in practice: it has one real user so far ([sylphd](https://github.com/Abrinca/sylphd)). APIs may change before 1.0. It runs on Linux only for now. Check results on your own data before you rely on them.
 
 ```python
 import omnitax
@@ -33,7 +38,7 @@ gtdb.translate("g__Escherichia", ncbi)     # the NCBI node that holds the same g
 
 ## What does not work yet
 
-SILVA, Greengenes2 and Open Tree cannot be translated to anything, because no loader makes links for them. Not supported: native ICTV, GBIF, Catalogue of Life, UNITE, PR2, LTP, RDP, BOLD. Export is a taxdump or a table; there is no Newick or QIIME-style output. Linux only. No PyPI release. The [roadmap](https://github.com/Abrinca/omnitax/blob/main/ROADMAP.md) lists what is planned.
+SILVA, Greengenes2 and Open Tree cannot be translated to anything, because no loader makes links for them. Not supported: native ICTV, GBIF, Catalogue of Life, UNITE, PR2, LTP, RDP, BOLD. Export is a taxdump or a table; there is no Newick or QIIME-style output. Linux only. The [roadmap](https://github.com/Abrinca/omnitax/blob/main/ROADMAP.md) lists what is planned.
 
 ## Where to go next
 
