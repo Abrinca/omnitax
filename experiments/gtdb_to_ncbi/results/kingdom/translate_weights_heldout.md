@@ -59,7 +59,7 @@ The configuration with the highest yield among the 48 that keep the floor on the
 
 ## The guard of GTDB → NCBI (min_informative), threshold 0.9, leaf weights
 
-Criterion (fixed in the README before looking): leaving a species out, keep the guards with a strict precision of at least 80 %, take the highest yield.  The guard replaces 0.2 only if both halves and the full set pick the same value.
+Criterion (fixed in the summary before looking): leaving a species out, keep the guards with a strict precision of at least 80 %, take the highest yield.  The guard replaces 0.2 only if both halves and the full set pick the same value.
 
 ### Leave-one-species-out
 

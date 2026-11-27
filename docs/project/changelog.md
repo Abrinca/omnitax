@@ -6,6 +6,19 @@ All notable changes to `omnitax` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A file is never modified in place.** Every write (a new file, a taxonomy added to a file or replaced in it, `save()`) copies the file aside, writes into the copy, flushes it and renames it over the path. A file at rest is an ordinary SQLite file with no `-wal`, `-shm` or `-journal` beside it; readers are never locked out, and a half-read export does not delay a build. A write into an existing file needs room for a second copy unless the file system shares blocks. WAL, the busy handling and the server's 503-for-busy with `Retry-After` are gone.
+- A running `omnitax serve` follows its file to the new one on the next request and releases the old one when its last request ends. Builds into one directory take turns. A symlinked path keeps pointing at the replaced file, the replaced file's mode is kept, and a killed build leaves the file as it was.
+- A build into a file in WAL mode (built by 0.1.1 or older) is refused with what to do (rebuild, or `sqlite3 FILE "PRAGMA journal_mode=DELETE"` once); such files are still read. A replaced taxonomy reuses the room of the old one; the file is no longer vacuumed.
+- **`translate` between two GTDB releases defaults to threshold 0.8 with `cap=True`** (it was 0.9 without a cap, which answered worse than assuming a taxon kept its name). `Defaults.cap` is new, `translate(cap=None)` follows the conversion's default, `cap=False` and `omnitax translate --no-cap` turn it off. See `experiments/gtdb_release_to_release/summary.md`.
+- `benchmarks/` is now `experiments/<slug>/`, each with a `summary.md` (a plain-language summary, then method, results and decision), its scripts and its `results/`; the scripts run as `python -m experiments.<slug>.<script>`. The translation page of the docs keeps the method and the defaults and links to the summaries.
+
+### Added
+
+- `omnitax build gtdb:V+aliases:W` (repeatable): aliases for the names of an older GTDB release that are gone, derived from the genomes both releases have (the node of the same rank that holds more than 0.7 of the weight, from at least two shared genomes; a name that still exists is never aliased). `status`, `lookup` and `diff` use them, and the rule is recorded in `provenance["aliases"]`. The file layout is unchanged.
+- GTDB release → release is measured (214.1 → 232, 226 → 232, 232 → 226).
+
 ## [0.1.1] - 2026-11-27
 
 Files built with 0.1.0 open as they are, and a 0.1.0 client and a 0.1.1 server (or the reverse) work together for everything 0.1.0 could do.

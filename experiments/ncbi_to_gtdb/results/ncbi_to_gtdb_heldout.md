@@ -5,7 +5,7 @@ The halves are those of `translate_weights_heldout.md` (GTDB phyla of the truths
 - half A: 93 phyla, 93,211 species, 447,713 genomes; largest: p__Pseudomonadota (324,444), p__Actinomycetota (80,648), p__Desulfobacterota (8,814), p__Planctomycetota (7,405)
 - half B: 99 phyla, 104,696 species, 447,712 genomes; largest: p__Bacillota (226,880), p__Bacteroidota (107,061), p__Patescibacteriota (15,341), p__Campylobacterota (14,390)
 
-Criterion (fixed in the README before looking): leave-one-genome-out, among the 32 configurations with a strict precision of at least 95 % on the picking half, the highest yield (ties: higher threshold, leaf, no ladder, no cap); the fallback is `leaf t=0.9`, no ranks, no cap.
+Criterion (fixed in the summary before looking): leave-one-genome-out, among the 32 configurations with a strict precision of at least 95 % on the picking half, the highest yield (ties: higher threshold, leaf, no ladder, no cap); the fallback is `leaf t=0.9`, no ranks, no cap.
 
 ### The pick on each half, leave-one-genome-out
 

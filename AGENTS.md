@@ -15,7 +15,7 @@ Keep AGENTS.md up to date.
 2. `GOALS.md`
 3. `ROADMAP.md`
 4. `docs/project/design.md`
-5. `docs/guides/translation.md` and `benchmarks/README.md`
+5. `docs/guides/translation.md` and `experiments/README.md` (one `summary.md` per experiment)
 6. `CHANGELOG.md`
 
 Reference docs as needed: `docs/reference/database.md` (SQLite schema),
@@ -38,6 +38,14 @@ Reference docs as needed: `docs/reference/database.md` (SQLite schema),
 | `diff.py` | `diff(old, new)`: changes between two versions (merge of two sorted node streams; reused ids) |
 | `annotate.py`, `cli.py`, `api.py`, `paths.py`, `_download.py` | CLI, `open`/`connect`, helpers |
 
+`experiments/` (not in the package) holds the measurements behind the defaults:
+`experiments/<slug>/summary.md` (plain-language summary, method, results,
+decision, commands), the scripts and `results/`; `experiments/README.md` is the
+index. Run them from the repository root as modules
+(`uv run --with numpy python -m experiments.<slug>.<script> ...`); code used by
+more than one experiment is in `experiments/common.py`.  Every experiment has one
+summary: there is no second copy of its tables in the docs.
+
 There is no in-memory store: a taxonomy without a path lives in a temporary
 SQLite file (`$OMNITAX_TMPDIR`; NCBI ≈ 1.2 GB, mind that `/tmp` may be RAM).
 
@@ -54,8 +62,8 @@ SQLite file (`$OMNITAX_TMPDIR`; NCBI ≈ 1.2 GB, mind that `/tmp` may be RAM).
 - Docs: plain human language, no marketing words (list in `GOALS.md`); never
   claim unmeasured or unsupported things; numbers only from committed results.
 - Translation defaults are measured, not argued: changes to voting need a
-  benchmark run (`uv run python benchmarks/translate_weights.py --verify`,
-  0 mismatches expected).
+  experiment run (`uv run --with numpy python -m experiments.gtdb_to_ncbi.translate_weights --verify 200 ...`,
+  0 mismatches expected; commands in each `experiments/<slug>/summary.md`).
 - Keep `CHANGELOG.md` and `docs/project/changelog.md` identical (new entries go under `## [Unreleased]`).
 - Compatibility: the file layout number is a fingerprint of the schema and
   changes by itself; `store.API_VERSION` (wire format) must be bumped by hand

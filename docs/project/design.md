@@ -282,7 +282,7 @@ and on for `path`.  `Taxonomy(store)` reads kind, version and provenance from th
 
 Why a file and not `sqlite3.connect(":memory:")`: a store opens read-only connections to a file by path (lent to the calls and streams that need one) and notices a replaced file by its identity; a plain in-memory database
 exists for one connection, which would need a second, locked single-connection code path, and a shared-cache one is discouraged by SQLite, cannot be `mode=ro` and vanishes with its last
-connection.  A temporary file has the one code path of a persistent file, works with threads, can be passed to `serve` as it is, and is copied to a new path by `VACUUM INTO` in `save()`, with the trigram index added to the copy when the caller asks for `fuzzy` and the file has none (NCBI: 6 s against 65 s for a rebuild).  What it costs: an edit is a rebuild (GTDB seconds, NCBI about 90 s), so edits are batched in one `apply(nodes=, links=, remove=)`, and a read of a
+connection.  A temporary file has the one code path of a persistent file, works with threads, can be passed to `serve` as it is, and is copied to a new path in `save()` (the file system's copy-on-write where it has one), with the trigram index added to the copy when the caller asks for `fuzzy` and the file has none (NCBI: 6 s against 65 s for a rebuild).  What it costs: an edit is a rebuild (GTDB seconds, NCBI about 90 s), so edits are batched in one `apply(nodes=, links=, remove=)`, and a read of a
 local taxonomy is a SQL query where it was a dict lookup (the record cache of `SqliteStore` and the nested intervals keep that small).  The word index stays (prefix search needs it);
 the secondary indexes are created after the bulk insert for a new file (`schema.INDEXES`), which is cheaper than keeping them up to date and also smaller.  Measured on the real NCBI new_taxdump: see the changelog.
 
@@ -307,13 +307,13 @@ the number of genomes behind it):
   so the deepest passing node is found among `where[id] = (depth, abstaining weight)` of one pass over the vote paths.  `top=` has no
   abstention (it is a different rule: a fixed share of the heaviest votes), so `top=` with a `min_informative` other than `False` is a `ValueError`; `lca` is plain.  A `Placement` has the
   `support`, the informative `total` and the `abstained` weight.  The benchmark (below) picked the guard and the default, and shows precision and recall per rank.
-  `threshold` stays 0.9 (naming, precision first); for placing novel genomes 0.8 is the recommended value (benchmark README).
-* **Defaults per conversion.**  `translate` reads `threshold`, `min_informative`, `ranks` and the exclusion of the target's uninformative nodes from
-  `consensus.DEFAULTS[(source kind, target kind)]`, falling back to `consensus.FALLBACK` (`consensus` always uses the fallback: threshold 0.9, plain voting, no ladder, nothing excluded);
-  the signature defaults are `None` (= from the table; `min_informative=False`, `ranks=()` and `exclude=()` are off).  Only measured conversions are entered, each
+  `threshold` stays 0.9 (naming, precision first); for placing novel genomes 0.8 is the recommended value (`experiments/gtdb_to_ncbi/summary.md`).
+* **Defaults per conversion.**  `translate` reads `threshold`, `min_informative`, `ranks`, the exclusion of the target's uninformative nodes and `cap` from
+  `consensus.DEFAULTS[(source kind, target kind)]`, falling back to `consensus.FALLBACK` (`consensus` always uses the fallback: threshold 0.9, plain voting, no ladder, nothing excluded, no cap);
+  the signature defaults are `None` (= from the table; `min_informative=False`, `ranks=()`, `exclude=()` and `cap=False` are off).  Only measured conversions are entered, each
   with the benchmark that measured it: today `("gtdb", "ncbi")` = threshold 0.9, `min_informative` 0.2, `ranks=GTDB_RANKS`, uninformative nodes excluded (the whole entry is the measured configuration),
   measured on GTDB 232 → NCBI 2026-11 (bacteria and archaea, leave-one-species-out and
-  leave-one-genome-out; [benchmarks/](https://github.com/Abrinca/omnitax/tree/main/benchmarks)).  NCBI → GTDB was measured (`benchmarks/ncbi_to_gtdb.py`) and nothing beat the fallback on the held-out halves, so it is not entered; GTDB release → release was not measured and uses the fallback.
+  leave-one-genome-out; [experiments/gtdb_to_ncbi](https://github.com/Abrinca/omnitax/blob/main/experiments/gtdb_to_ncbi/summary.md)).  NCBI → GTDB was measured ([experiments/ncbi_to_gtdb](https://github.com/Abrinca/omnitax/blob/main/experiments/ncbi_to_gtdb/summary.md)) and nothing beat the fallback on the held-out halves, so it is not entered; one GTDB release into another was measured ([experiments/gtdb_release_to_release](https://github.com/Abrinca/omnitax/blob/main/experiments/gtdb_release_to_release/summary.md)) and is entered as threshold 0.8, leaf weights and `cap=True` (`Defaults.cap`; `translate(cap=None)` takes it from the table, `cap=False` is off).
   `Taxonomy.defaults_for(other)` shows what applies.  Translation needs keys that both taxonomies share (today genome accessions: NCBI assemblies, GTDB),
   so SILVA, Greengenes and OTT cannot be translated yet.
 * `exclude`: subtrees whose members do not vote (for NCBI: *unclassified
@@ -332,7 +332,7 @@ releases.  Keys are normalised (`link_key`; for genomes `genome_key`) inside the
 method that takes accessions accepts raw ones (`RS_GCF_…`, any case).
 
 Which rule works best is measured, not argued.  The leave-out benchmark
-([benchmarks/README.md](https://github.com/Abrinca/omnitax/blob/main/benchmarks/README.md):
+([experiments/consensus_rule](https://github.com/Abrinca/omnitax/blob/main/experiments/consensus_rule/summary.md):
 GTDB r232 genomes with known NCBI taxid, placed into NCBI, standard ranks) shows
 that `threshold` beats `top` at equal precision (it never answers "none", and
 resolves deeper), and that 0.5 is too eager: leaving out a whole species,
@@ -341,7 +341,7 @@ the answers correct at genus or finer), 96.3 % at 0.95 and 96.8 % at 0.99, where
 resolution collapses (10 % at genus or finer).  0.9 is the elbow, hence the default.
 Method and tables: the [translation page](../guides/translation.md).
 
-`translate` adds two orthogonal options, measured by `benchmarks/translate_weights.py`:
+`translate` adds two orthogonal options, measured by `experiments/gtdb_to_ncbi/translate_weights.py`:
 
 * `weight="leaf"` (default) or `"genome"`.  By genome, a heavily sequenced species decides for its
   genus (GTDB *Pseudomonas* 214.1 → NCBI *P. aeruginosa*).  By leaf, every node of the source subtree
@@ -351,7 +351,7 @@ Method and tables: the [translation page](../guides/translation.md).
   Genomes sit on the node they are attached to, which is a leaf in GTDB and mostly in NCBI.
   Genomes whose target node falls under `exclude` are dropped before the weights are split, so a leaf's
   vote is shared only among its voting genomes, and a leaf left with none contributes nothing.
-* `cap=False` (default), `True` or a ladder of ranks (coarse to fine): never answer finer than the source, compared on `GTDB_RANKS` for `True` or on the
+* `cap=None` (default: the conversion's; on between two GTDB releases, off otherwise), `False`, `True` or a ladder of ranks (coarse to fine): never answer finer than the source, compared on `GTDB_RANKS` for `True` or on the
   given ladder (a source off the ladder counts as its nearest ancestor on it; a finer result is lifted to the nearest
   ancestor whose own rank is on the ladder and at most the source's; with no ladder rank in either lineage
   nothing is capped).  `GTDB_RANKS` is GTDB's seven ranks, which also fix `lineage_string`'s `d__...;s__` format; it is not a universal ladder (no kingdom),
@@ -448,22 +448,23 @@ would have been 400 MB of 1.1 GB; now it is a few thousand rows), and `name` hol
 too, so one index serves exact, prefix and synonym search and `Taxon.names` is one query.  The fuzzy
 index (FTS5 words, vocabulary, trigrams) is per taxonomy, in tables named after its id.
 
-Reads: a store keeps a few idle reader connections (`IDLE_CONNECTIONS`) and lends one to each call; a stream keeps its connection until it ends.  What a store knows of its taxonomy
-(its row id, the ids of its name classes and link sources, the record cache) is a `_View` of the file, and every call first checks that the file is still the one the view was made of (same device,
-inode and modification time; the taxonomy still there with the same row id).  If the file was written again or renamed over, the next call makes a new view and the old one is retired: calls and streams
-that are running finish on the file they began on.  A taxonomy that is gone is a `KeyError`, a replacement between two steps of one call a `FileChanged` (the call retries once itself).
-Connections are `query_only`, opened `mode=rw` where the file and its directory can be written (the last connection to close then checkpoints and removes `-wal` and `-shm`, which a `mode=ro` one cannot), else `mode=ro`, and on a medium that cannot be written `immutable`.  `ancestors` and `children` walk the tree one level per query for all ids
+Reads: a store keeps a few idle connections (`IDLE_CONNECTIONS`, `mode=ro`) and lends one to each call; a stream keeps its connection until it ends.  A file is never modified, so what a store knows of its taxonomy
+(its row id, the ids of its name classes and link sources, the record cache) is a `_View` of one inode and stays true for its life; every call first looks whether the path is still that inode
+(device, inode number and modification time: a number can be reused after a delete, the file that gets it has another time).  If the path is another file, the next call makes a new view and the old one is retired
+(its idle connections are closed; calls and streams that are running finish on the file they began on, and the inode goes with their last connection).  A taxonomy that is gone is a `KeyError`; a path that
+changed between a view's check and its first new connection a `FileChanged` (the call retries once itself). 
+Nothing can lock a reader.  `ancestors` and `children` walk the tree one level per query for all ids
 at once (measured faster than a recursive CTE per id and sharing work between lineages; a store keeps the records it fetched, up to 100,000, so that
 the upper levels, which every lineage passes through, are fetched once: a `consensus` over a file went from 8 times slower than the dicts it replaced to about 3 times);
 `links_under` and `subtree` are one range of `node_by_lft`; the
 `node_by_parent` index is forced (`INDEXED BY`) because without `ANALYZE` the planner scans the
 taxonomy for `children`.
 
-Writes: one transaction per taxonomy, replacing an existing `kind:version` inside it.  A new file is
-written as `FILE.PID.RANDOM.part` (a name of its own, so two builds of one path do not meet) without syncs and with the journal in memory, switched to WAL, flushed (`fsync`) and renamed into place
-(then the directory is synced).  Files stay in WAL mode, so readers and the one writer do not wait for each other; a second writer waits 60 seconds and then fails.  An existing file is written in one
-transaction and `VACUUM`ed afterwards when a taxonomy was replaced (a failing `VACUUM` is a warning, not a failed write).  The last connection to close removes `-wal` and `-shm` files
-(see the [database reference](../reference/database.md#concurrency-and-the-side-files)).  The secondary indexes are created after the bulk insert of a new file.
+Writes: a file is never written in place.  A write takes an exclusive `flock` on the directory (no file is left: writes into one directory take turns, the next one builds on what the first published), makes a part
+`FILE.PID.RANDOM.part` (a copy of the file with `shutil.copyfile`; nothing for a new file; a file in WAL mode, which 0.1.1 and older made, is refused: a copy of it lacks its `-wal`), writes one transaction per taxonomy into it, replacing an existing `kind:version` inside it, without syncs and with the journal in memory, flushes it (`fsync`),
+gives it the mode of the file it replaces, renames it over the path (a symlink is resolved first) and flushes the directory.  A file at rest is an ordinary rollback-journal file: no `-wal`, `-shm`, `-journal`; a
+write that is killed leaves the file as it was and at most a part and an empty lock, which the next write removes.  The replaced taxonomy's pages are reused by the new one in the same transaction, so no `VACUUM`.
+(See the [database reference](../reference/database.md#reading-and-writing-a-file-is-replaced-never-modified).)  The secondary indexes are created after the bulk insert of a new file.
 
 ## Server
 

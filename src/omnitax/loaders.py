@@ -22,6 +22,7 @@ import tarfile
 import tempfile
 import time
 import zipfile
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from email.utils import parsedate_to_datetime
@@ -31,6 +32,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
+from .consensus import EPSILON
 from .core import Taxonomy
 from .store import GENOME, GTDB_RANKS, Link, Rec, Rows
 
@@ -471,6 +473,92 @@ def _gtdb(files: Files, representatives: bool = False) -> Rows:
     return _lineages(entries, ";", links=True)  # type: ignore[arg-type]
 
 
+#: The rule of ``gtdb:V+aliases:W``, measured by leave-out in experiments/gtdb_release_to_release (summary.md, "Aliases"): an old node is given an alias when more
+#: than this share of its weight goes to one node of its own rank in the new release, and it has at least ``ALIAS_MIN_GENOMES`` genomes there.
+ALIAS_THRESHOLD = 0.7
+ALIAS_MIN_GENOMES = 2
+
+
+def _old_units(species_of: dict[str, str], old_entries: Iterable[tuple[str, str]]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """The genomes of the other release that the new one has (the key as ``translate`` joins keys: the same, else the one stored version of the accession
+    number): ``{old species: the new species of its genomes}`` and ``{old species: its lineage}`` (a species is the deepest node of a lineage)."""
+    from .links import genome_key, split_accession
+
+    by_number: dict[str, list[str]] = {}
+    for key in species_of:
+        by_number.setdefault(split_accession(key)[0], []).append(key)
+    units: dict[str, list[str]] = {}
+    lineage_of: dict[str, list[str]] = {}
+    for accession, text in old_entries:
+        key = genome_key(accession)
+        if key not in species_of:
+            found = by_number.get(split_accession(key)[0], ())
+            key = found[0] if len(found) == 1 else ""
+        parts = [part for part in map(str.strip, text.split(";")) if len(part) > 3 and part[:3] in _PREFIXES]
+        if key and parts:
+            units.setdefault(parts[-1], []).append(species_of[key])
+            lineage_of[parts[-1]] = parts
+    return units, lineage_of
+
+
+def gtdb_aliases(nodes: Sequence[Rec], links: Iterable[tuple], old_entries: Iterable[tuple[str, str]]) -> tuple[dict[str, str], dict[str, int]]:
+    """``({old name: node of the new release}, counts)``: what the names of an older (or newer) GTDB release now mean, from the genomes both classify.
+
+    ``nodes`` and ``links`` are the new release (``(accession, species)``), ``old_entries`` the ``(accession, lineage)`` rows of the other release's
+    taxonomy files.  An old node that is **not** a node of the new release is given the node of its own rank that holds more than :data:`ALIAS_THRESHOLD`
+    of its weight (every species of the old node weighs 1, split among its genomes: the leaf weights and ``cap=True`` of ``translate``), if it has at least
+    :data:`ALIAS_MIN_GENOMES` genomes there.  A name that exists in the new release never gets one, whatever its genomes now are: it is a node, ``status``
+    says current.  The counts: ``shared`` genomes, and old names that ``exist``, got an ``alias``, have too ``few`` genomes or are ``split`` (no node holds enough)."""
+    from .links import genome_key
+
+    parent = {r.id: r.parent for r in nodes}
+    rank = {r.id: r.rank for r in nodes}
+    units, lineage_of = _old_units({genome_key(accession): node for accession, node, *_ in links}, old_entries)
+    lineages: dict[str, dict[str, str]] = {}  # species of the new release -> its node at each rank
+    weight: dict[str, Counter] = {}
+    total: Counter = Counter()
+    genomes: Counter = Counter()
+    for unit, found in units.items():
+        for species in found:
+            if species not in lineages:
+                lineages[species], node = {}, species
+                while node is not None:
+                    lineages[species][rank[node]] = node
+                    node = parent[node]
+            for part in lineage_of[unit]:
+                if (target := lineages[species].get(_PREFIXES[part[:3]])) is not None:
+                    weight.setdefault(part, Counter())[target] += 1 / len(found)
+        for part in lineage_of[unit]:
+            total[part] += 1
+            genomes[part] += len(found)
+    aliases: dict[str, str] = {}
+    counts = {"shared": sum(len(f) for f in units.values()), "exist": 0, "alias": 0, "few": 0, "split": 0}
+    for part, votes in weight.items():
+        target, best = max(votes.items(), key=lambda item: (item[1], item[0]))
+        outcome = "exist" if part in rank else "few" if genomes[part] < ALIAS_MIN_GENOMES else "alias" if best > ALIAS_THRESHOLD * total[part] * (1 + EPSILON) else "split"
+        counts[outcome] += 1
+        if outcome == "alias":
+            aliases[part] = target
+    return aliases, counts
+
+
+def _with_aliases(rows: Rows, version: str | None, others: Sequence[str], cache_dir: str | Path | None, progress: Callable | None, tmp: str, provenance: dict) -> Rows:
+    """``rows`` of a GTDB release with the aliases of :func:`gtdb_aliases` from each of the ``others`` (their taxonomy files are downloaded, or taken from
+    ``cache_dir``).  The release nearest to this one comes first and wins a name that two of them have; each is recorded in ``provenance["aliases"]``."""
+    order = list(_GTDB)
+    nodes, links = list(rows.nodes), list(rows.links)
+    aliases: dict[str, str] = {}
+    for other in sorted(dict.fromkeys(others), key=lambda v: abs(order.index(v) - (order.index(version) if version in order else 0))):
+        entry: dict = {"files": []}
+        bundle = Files(_download_all(_gtdb_urls(other), cache_dir, progress, tmp, entry["files"].append))
+        names = [n for n in bundle.names() if "metadata" not in n]
+        found, counts = gtdb_aliases(nodes, links, ((f[0], f[1]) for n in names for f in bundle.rows(n) if len(f) > 1))
+        taken = found.keys() & aliases.keys()
+        aliases |= {old: new for old, new in found.items() if old not in aliases}
+        provenance.setdefault("aliases", {})[f"gtdb:{other}"] = {"rule": f"own rank, more than {ALIAS_THRESHOLD} of the leaf weight, at least {ALIAS_MIN_GENOMES} genomes", "threshold": ALIAS_THRESHOLD, "min_genomes": ALIAS_MIN_GENOMES, **counts, "already aliased by a nearer release": len(taken), **entry}
+    return rows._replace(nodes=nodes, links=links, aliases=[*rows.aliases, *aliases.items()])
+
+
 def gtdb_links(
     version: str | None = None, files: Sequence[str | Path] = (), cache_dir: str | Path | None = None, progress: Callable | None = None, record: Record = lambda _: None,
     urls: Sequence[str] = (),
@@ -565,14 +653,18 @@ SPECS: dict[str, Spec] = {
 
 def parse_spec(spec: str) -> tuple[str, str | None, dict[str, Any]]:
     """``kind[:version][+modifier...]`` as ``(kind, version, options)`` for :func:`source`.
-    Modifiers: ``gtdb:232+representatives``; ``ncbi+assemblies`` (NCBI's assembly summaries as
-    genomes); ``ncbi+gtdb:232`` (the NCBI taxids of GTDB 232's genomes)."""
+    Modifiers: ``gtdb:232+representatives``; ``gtdb:232+aliases:226`` (aliases for the names of release 226 that 232 no longer has, derived from
+    the genomes both releases classify; repeatable); ``ncbi+assemblies`` (NCBI's assembly summaries as genomes); ``ncbi+gtdb:232`` (the NCBI taxids of GTDB 232's genomes)."""
     head, *modifiers = spec.split("+")
     kind, _, version = head.partition(":")
     options: dict[str, Any] = {}
     for modifier in modifiers:
         if kind == "gtdb" and modifier == "representatives":
             options["representatives"] = True
+        elif kind == "gtdb" and modifier.startswith("aliases:"):
+            if not modifier[8:]:
+                raise ValueError("+aliases: needs a GTDB version, e.g. gtdb:232+aliases:226")
+            options.setdefault("aliases", []).append(modifier[8:])
         elif kind == "ncbi" and modifier == "assemblies":
             options["assemblies"] = True
         elif kind == "ncbi" and modifier.startswith("gtdb:"):
@@ -582,6 +674,16 @@ def parse_spec(spec: str) -> tuple[str, str | None, dict[str, Any]]:
         else:
             raise ValueError(f"unknown modifier +{modifier} of {kind}")
     return kind, version or None, options
+
+
+def _check_aliases(kind: str, version: str | None, aliases: Sequence[str] | None) -> None:
+    """``+aliases:V`` is for a GTDB release, from other GTDB releases that exist."""
+    if not aliases:
+        return
+    if kind != "gtdb":
+        raise ValueError(f"aliases are derived for GTDB releases, not for {kind}")
+    if bad := [v for v in aliases if v not in _GTDB or v == (version or next(iter(_GTDB)))]:
+        raise ValueError(f"+aliases:{bad[0]}: another GTDB release than gtdb:{version or next(iter(_GTDB))} is needed; choose from {', '.join(v for v in _GTDB if v != (version or next(iter(_GTDB))))}")
 
 
 def check_spec(spec: str, own: Iterable[str] = ()) -> None:
@@ -595,6 +697,7 @@ def check_spec(spec: str, own: Iterable[str] = ()) -> None:
     found = SPECS[kind]
     if (linked := options.get("gtdb_links")) and linked not in _GTDB and "gtdb-links" not in own:
         raise ValueError(f"gtdb version {linked!r} (of {spec}); choose from {', '.join(_GTDB)}")
+    _check_aliases(kind, version, options.get("aliases"))
     if kind in own:
         return
     if found.urls is None:
@@ -682,6 +785,7 @@ def _where(kind: str, version: str | None, files: Sequence[str | Path] | None, u
         raise ValueError("gtdb+representatives needs the metadata files too: add their URLs (names with 'metadata') to the source URLs")
     if (linked := options.get("gtdb_links")) and not link_own and linked not in _GTDB:
         raise ValueError(f"gtdb version {linked!r}; choose from {', '.join(_GTDB)}")
+    _check_aliases(kind, version, options.get("aliases"))
     return spec, version, list(urls)
 
 
@@ -726,8 +830,11 @@ def source(
         bundle = Files(_local(files, record) if files else _download_all(urls, cache_dir, progress, tmp, record))
         if kind == "ncbi":
             version = _dump_date(version, bundle.date)
+        others = options.pop("aliases", None)
         rows = spec.parse(bundle, **options)
         rows = rows._replace(nodes=_nonempty_nodes(rows.nodes, kind))
+        if others:
+            rows = _with_aliases(rows, version, others, cache_dir, progress, tmp, provenance)
         if options.get("representatives"):
             rows = rows._replace(links=_expect(rows.links, "gtdb+representatives: no genome of the taxonomy files is a species representative in the metadata files"))
         if overlay:  # validated here, before anything is written; the files are recorded with their role

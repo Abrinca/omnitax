@@ -58,7 +58,7 @@ ncbi.of_rank("genus")                # every node of a rank, streamed
 ncbi.meta["genetic_codes"][str(t.attrs["genetic_code"])]   # tables about the taxonomy (NCBI: divisions, genetic codes)
 ```
 
-Merged and deleted ids are aliases: `ncbi["12"].id == "74109"` (12 was merged into another node).
+Merged and deleted ids are aliases: `ncbi["12"].id == "74109"` (12 was merged into another node). A GTDB release built with `+aliases:226` has them for the names of release 226 that it lacks, derived from the shared genomes (`gtdb["f__Sedimenticolaceae"].id == "f__Chromatiaceae"`; see [`build`](../commands/build.md)).
 
 **`omnitax.GTDB_RANKS`** is GTDB's seven ranks (`domain` ... `species`), which also define the `d__...;s__` format of `lineage_string()`. It is *not* a universal ladder: it has no kingdom (eukaryotes have one, and so do NCBI's prokaryotes since 2024). Every function that needs ranks takes `ranks=`, so pass your own ladder. The only places that fall back to `GTDB_RANKS` are `cap=True` and `lineage_string`.
 
@@ -143,8 +143,8 @@ gtdb.defaults_for(ncbi)   # Defaults(threshold=0.9, min_informative=0.2, ranks=G
 ```
 
 - `weight="leaf"` (default) or `"genome"`: whether every source leaf votes once or every genome does.
-- `cap=False` (default), `True`, or a ladder of ranks (`("domain", "phylum", "class", "family")`): never answer finer than the source node.
-- `threshold`, `top`, `exclude`, `ranks`, `formal`, `min_informative`, `details` as in `consensus`. **What you leave out is the default of the conversion** (`omnitax.consensus.DEFAULTS`, `Taxonomy.defaults_for(other)`): for GTDB → NCBI, whose configuration was measured, threshold 0.9, `min_informative=0.2`, `ranks=GTDB_RANKS` and `exclude=other.uninformative`; for every other pair, NCBI → GTDB included (`omnitax.consensus.FALLBACK`; NCBI → GTDB was measured and nothing beat it), threshold 0.9, plain voting, no ranks, nothing excluded. To turn a default off give `min_informative=False`, `ranks=()` or `exclude=()`. The measured configuration has no kingdom in its ladder, so it cannot answer at kingdom; a ladder with one was measured and is one argument away (see [Translation](translation.md#an-example-globdb)).
+- `cap=None` (default: the conversion's, see below), `False`, `True`, or a ladder of ranks (`("domain", "phylum", "class", "family")`): never answer finer than the source node.
+- `threshold`, `top`, `exclude`, `ranks`, `formal`, `min_informative`, `details` as in `consensus`. **What you leave out is the default of the conversion** (`omnitax.consensus.DEFAULTS`, `Taxonomy.defaults_for(other)`): for GTDB → NCBI, whose configuration was measured, threshold 0.9, `min_informative=0.2`, `ranks=GTDB_RANKS`, `exclude=other.uninformative` and no `cap`; for one GTDB release into another, threshold 0.8, plain voting, no ranks, nothing excluded and `cap=True` ([Translation](translation.md#gtdb-release-release)); for every other pair, NCBI → GTDB included (`omnitax.consensus.FALLBACK`; it was measured and nothing beat it), threshold 0.9, plain voting, no ranks, nothing excluded and no cap. To turn a default off give `min_informative=False`, `ranks=()`, `exclude=()` or `cap=False`. The measured GTDB → NCBI configuration has no kingdom in its ladder, so it cannot answer at kingdom; a ladder with one was measured and is one argument away (`ranks=("domain", "kingdom", "phylum", ...)`; see the [experiment](https://github.com/Abrinca/omnitax/blob/main/experiments/gtdb_to_ncbi/summary.md)).
 - `gca_gcf=True`, `via=`, `sources=`, `other_sources=` choose the keys (below).
 
 ### Links: genomes, sequences, other taxonomies' ids

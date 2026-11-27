@@ -3,10 +3,10 @@
 For each lineage of a table (``key<TAB>d__...;p__...;s__...``, or a sylphd metadata database that holds the GlobDB lineages), walk the GTDB
 clades from the species upwards and take the first clade that ``translate`` places in NCBI: ``gtdb.translate(clade, ncbi, **options)`` (one
 translation per clade, each clade once).  There is no truth here: the output is the distribution of the ranks of the answers, as markdown and JSON in
-``--out``, with the inputs (their sha256 and dates).  Read only.  See benchmarks/README.md ("GlobDB").
+``--out``, with the inputs (their sha256 and dates).  Read only.  See experiments/gtdb_to_ncbi/summary.md ("GlobDB").
 
-    uv run python benchmarks/nearest_walk.py ../sylphd/db/meta-globdb-r232-omnitax.sqlite scratch/bench/tax.sqlite
-    uv run python benchmarks/nearest_walk.py lineages.tsv taxonomies.sqlite --only "default"
+    uv run python -m experiments.gtdb_to_ncbi.nearest_walk ../sylphd/db/meta-globdb-r232-omnitax.sqlite scratch/bench/tax.sqlite
+    uv run python -m experiments.gtdb_to_ncbi.nearest_walk lineages.tsv taxonomies.sqlite --only "default"
 
 The omnitax file needs ``gtdb:232`` and ``ncbi`` linked by genomes (``omnitax build -o FILE gtdb:232 ncbi+gtdb:232``).
 """
@@ -14,7 +14,6 @@ The omnitax file needs ``gtdb:232`` and ``ncbi`` linked by genomes (``omnitax bu
 from __future__ import annotations
 
 import argparse
-import datetime
 import json
 import multiprocessing
 import sqlite3
@@ -23,6 +22,7 @@ from collections import Counter
 from pathlib import Path
 
 import omnitax
+from experiments.common import dated
 from omnitax import GTDB_RANKS
 
 KINGDOM = ("domain", "kingdom", *GTDB_RANKS[1:])  # NCBI has kingdoms (Bacillati, Pseudomonadati) for prokaryotes; GTDB_RANKS has none
@@ -75,16 +75,6 @@ def read_lineages(path: str) -> tuple[list[str], dict]:
     ]
     info = {key: value for key, value in db.execute("select key, value from info where key in ('release', 'built', 'sylphd_version')")}
     return lineages, {"taxonomy": name, "origin": origin, "md5 of that file": md5, "rows": rows, "keys": len(lineages), "database": info}
-
-
-def dated(files: list[dict]) -> list[dict]:
-    """The provenance records of a taxonomy (source, size, sha256, as the built file has them) with the modification date of the local copy."""
-    out = []
-    for f in files:
-        local = Path(f["path"]) if f.get("path") else None
-        date = datetime.datetime.fromtimestamp(local.stat().st_mtime, datetime.UTC).date().isoformat() if local and local.exists() else None
-        out.append({**{k: v for k, v in f.items() if k != "path"}, "modified": date})  # the local path says nothing to a reader
-    return out
 
 
 def clades_of(lineage: str) -> list[str]:

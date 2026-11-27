@@ -205,6 +205,7 @@ class TestQueries:
         assert _main(capsys, *base, "--weight", "genome", "G")[1][1][2] == "T1"
         assert _main(capsys, *base, "--weight", "genome", "--cap", "G")[1][1][2:] == ["G2", "G2", "genus"]
         assert _main(capsys, *base, "C2")[1][1][2] == "T7" and _main(capsys, *base, "--cap", "C2")[1][1][2] == "F2"
+        assert _main(capsys, *base, "--cap", "--no-cap", "C2")[1][1][2] == "T7"  # --no-cap is off even where the conversion's default is on (here it is off anyway)
 
     def test_translate_min_informative(self, capsys) -> None:
         base = ["translate", "-t", "absrc:t", "--to", "abdst:t"]

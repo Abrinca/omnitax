@@ -1,0 +1,137 @@
+{
+ "214.1 -> 232": {
+  "old": {
+   "taxonomy": "Taxonomy(gtdb:214.1)",
+   "files": [
+    {
+     "source": "https://data.gtdb.ecogenomic.org/releases/release214/214.1/ar53_taxonomy_r214.tsv.gz",
+     "size": 119958,
+     "sha256": "7043b59f6026f7da416484cc744b557b8ae90519e824e04253bdd9d70d4ec22d",
+     "verified": null,
+     "modified": "2026-11-26"
+    },
+    {
+     "source": "https://data.gtdb.ecogenomic.org/releases/release214/214.1/bac120_taxonomy_r214.tsv.gz",
+     "size": 4211682,
+     "sha256": "7d45f99de329707d146a2423579ad224cf8d4eeb31dcb5833d51d8cb37402c1b",
+     "verified": null,
+     "modified": "2026-11-26"
+    }
+   ],
+   "genomes": 402709
+  },
+  "new": {
+   "taxonomy": "Taxonomy(gtdb:232)",
+   "files": [
+    {
+     "source": "https://data.gtdb.ecogenomic.org/releases/release232/232.0/ar53_taxonomy_r232.tsv.gz",
+     "size": 311583,
+     "sha256": "53c71cf120662c527ade15fa3994550f0012fdc0f37b2f32b0ca0eaa17424f84",
+     "verified": null,
+     "modified": "2026-11-26"
+    },
+    {
+     "source": "https://data.gtdb.ecogenomic.org/releases/release232/232.0/bac120_taxonomy_r232.tsv.gz",
+     "size": 9886191,
+     "sha256": "d565d92730db443cd394a4b685ea682fe3691a3a1da3713804bbef2025d2cc71",
+     "verified": null,
+     "modified": "2026-11-26"
+    }
+   ],
+   "genomes": 901341
+  },
+  "shared genomes": 379217,
+  "shared under another version of the accession": 1282,
+  "dropped": {}
+ },
+ "226 -> 232": {
+  "old": {
+   "taxonomy": "Taxonomy(gtdb:226)",
+   "files": [
+    {
+     "source": "https://data.gtdb.ecogenomic.org/releases/release226/226.0/ar53_taxonomy_r226.tsv.gz",
+     "size": 227138,
+     "sha256": "4ea492ea290772583348af67a87e98444759b51d8106d8f5adcfe2d57335e6c3",
+     "verified": "md5",
+     "modified": "2026-11-27"
+    },
+    {
+     "source": "https://data.gtdb.ecogenomic.org/releases/release226/226.0/bac120_taxonomy_r226.tsv.gz",
+     "size": 7607942,
+     "sha256": "a54d30b1deb505e813cb754f4298a225687df3cd882675cad7b53796d1429ebc",
+     "verified": "md5",
+     "modified": "2026-11-27"
+    }
+   ],
+   "genomes": 732475
+  },
+  "new": {
+   "taxonomy": "Taxonomy(gtdb:232)",
+   "files": [
+    {
+     "source": "https://data.gtdb.ecogenomic.org/releases/release232/232.0/ar53_taxonomy_r232.tsv.gz",
+     "size": 311583,
+     "sha256": "53c71cf120662c527ade15fa3994550f0012fdc0f37b2f32b0ca0eaa17424f84",
+     "verified": null,
+     "modified": "2026-11-26"
+    },
+    {
+     "source": "https://data.gtdb.ecogenomic.org/releases/release232/232.0/bac120_taxonomy_r232.tsv.gz",
+     "size": 9886191,
+     "sha256": "d565d92730db443cd394a4b685ea682fe3691a3a1da3713804bbef2025d2cc71",
+     "verified": null,
+     "modified": "2026-11-26"
+    }
+   ],
+   "genomes": 901341
+  },
+  "shared genomes": 726905,
+  "shared under another version of the accession": 1381,
+  "dropped": {}
+ },
+ "232 -> 226": {
+  "old": {
+   "taxonomy": "Taxonomy(gtdb:232)",
+   "files": [
+    {
+     "source": "https://data.gtdb.ecogenomic.org/releases/release232/232.0/ar53_taxonomy_r232.tsv.gz",
+     "size": 311583,
+     "sha256": "53c71cf120662c527ade15fa3994550f0012fdc0f37b2f32b0ca0eaa17424f84",
+     "verified": null,
+     "modified": "2026-11-26"
+    },
+    {
+     "source": "https://data.gtdb.ecogenomic.org/releases/release232/232.0/bac120_taxonomy_r232.tsv.gz",
+     "size": 9886191,
+     "sha256": "d565d92730db443cd394a4b685ea682fe3691a3a1da3713804bbef2025d2cc71",
+     "verified": null,
+     "modified": "2026-11-26"
+    }
+   ],
+   "genomes": 901341
+  },
+  "new": {
+   "taxonomy": "Taxonomy(gtdb:226)",
+   "files": [
+    {
+     "source": "https://data.gtdb.ecogenomic.org/releases/release226/226.0/ar53_taxonomy_r226.tsv.gz",
+     "size": 227138,
+     "sha256": "4ea492ea290772583348af67a87e98444759b51d8106d8f5adcfe2d57335e6c3",
+     "verified": "md5",
+     "modified": "2026-11-27"
+    },
+    {
+     "source": "https://data.gtdb.ecogenomic.org/releases/release226/226.0/bac120_taxonomy_r226.tsv.gz",
+     "size": 7607942,
+     "sha256": "a54d30b1deb505e813cb754f4298a225687df3cd882675cad7b53796d1429ebc",
+     "verified": "md5",
+     "modified": "2026-11-27"
+    }
+   ],
+   "genomes": 732475
+  },
+  "shared genomes": 726905,
+  "shared under another version of the accession": 1381,
+  "dropped": {}
+ }
+}

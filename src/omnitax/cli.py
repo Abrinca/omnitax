@@ -94,7 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--to", required=True, metavar="NAME", help="the taxonomy to translate into, in the same file or server")
             command.add_argument("--weight", choices=WEIGHTS, default="leaf", help="leaf: every leaf of the source votes once, splitting its vote among its genomes; genome: every genome votes [leaf]")
             command.add_argument("--details", action="store_true", help="add the weight behind the answer (support) and the weight that voted (total)")
-            command.add_argument("--cap", action="store_true", help="never answer finer than the source node (compared on standard ranks)")
+            command.add_argument("--cap", action=argparse.BooleanOptionalAction, default=None, help="never answer finer than the source node (compared on standard ranks); --no-cap: turn it off [the conversion's default: on for gtdb to gtdb, else off]")
             command.add_argument("--ranks", type=_ranks, metavar="RANK,...|gtdb|none", help="lift the answer to the closest of these ranks (and, with abstention, lift the votes to them); gtdb: domain,phylum,...,species; none: no lift [the conversion's default: gtdb for gtdb to ncbi, else none]")
             command.add_argument("--exclude", action="append", metavar="ID,...|uninformative|none", help="ids of the taxonomy translated into whose members do not vote (comma separated, repeatable); uninformative: that taxonomy's own list (NCBI: unclassified, other, environmental samples); none: exclude nothing [the conversion's default: uninformative for gtdb to ncbi, else none]")
             command.add_argument("--formal", action="store_true", help="skip informally named species when lifting the answer")

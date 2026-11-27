@@ -262,3 +262,21 @@ def test_the_ncbi_subset_round_trips_through_a_taxdump(ncbi, tmp_path) -> None:
     nodes = lambda tax: {r.id: (r.parent, r.rank, r.name) for r in tax.store.rows().nodes}  # noqa: E731
     assert nodes(back) == nodes(ncbi) and dict(back.store.rows().aliases) == dict(ncbi.store.rows().aliases)
     assert back.link("GCF_000005845.2").taxon.id == "511145" and back["37577"].names == ncbi["37577"].names
+
+
+def test_aliases_of_release_226_in_232(gtdb, gtdb226, monkeypatch) -> None:
+    """``gtdb:232+aliases:226`` on the real subsets: the 226 names that 232 no longer has and whose genomes went to one node of the same rank."""
+    monkeypatch.setattr(loaders, "_download_all", lambda urls, cache_dir, progress, tmp, record: gtdb_files(226))  # the other release's files, offline
+    new = omnitax.load("gtdb", "232", files=gtdb_files(232), aliases=["226"])
+    assert dict(new.store.rows().aliases) == {"f__Sedimenticolaceae": "f__Chromatiaceae", "s__Ruminococcoides intestinalis": "s__Ruminococcoides intestinale_A"}
+    record = new.provenance["aliases"]["gtdb:226"]
+    assert (record["threshold"], record["min_genomes"], record["alias"], record["shared"]) == (0.7, 2, 2, 610) and "own rank" in record["rule"]
+    assert [s.status for s in new.status(["f__Sedimenticolaceae", "f__Chromatiaceae", "g__Nowhere"])] == ["merged", "current", "not found"]
+    assert new.get("s__Ruminococcoides intestinalis").id == "s__Ruminococcoides intestinale_A"
+    for old, target in new.store.rows().aliases:  # what translate says, with the rule's own options: the alias is its answer, and no alias shadows a node
+        answer = gtdb226.translate(old, gtdb, weight="leaf", threshold=0.7, ranks=(), exclude=(), min_informative=False, cap=True)
+        assert answer is not None and answer.id == target and old not in gtdb and gtdb226[old].rank == new[target].rank
+    merged = {c.id: c.into for c in gtdb226.diff(new) if c.change == "merged"}
+    assert merged == {"f__Sedimenticolaceae": "f__Chromatiaceae", "s__Ruminococcoides intestinalis": "s__Ruminococcoides intestinale_A"}  # diff shows them as merges, not deletions
+    plain = omnitax.load("gtdb", "232", files=gtdb_files(232))
+    assert [c.change for c in gtdb226.diff(plain) if c.id == "f__Sedimenticolaceae"] == ["deleted"]

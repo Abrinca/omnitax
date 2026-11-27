@@ -353,3 +353,66 @@ def test_a_file_that_is_not_utf8_is_named(tmp_path) -> None:
     table.write_bytes("r\t\tno rank\tcaf\xe9\n".encode("latin-1"))
     with pytest.raises(ValueError, match=r"latin\.tsv is not UTF-8"):
         omnitax.load("custom", files=[table])
+
+
+# -- aliases of GTDB releases ("the old name now means X") ----------------------------
+
+
+def test_the_aliases_modifier_is_parsed_and_checked() -> None:
+    assert omnitax.loaders.parse_spec("gtdb:232+aliases:226+aliases:214.1") == ("gtdb", "232", {"aliases": ["226", "214.1"]})
+    assert omnitax.loaders.parse_spec("gtdb:232+representatives+aliases:226")[2] == {"representatives": True, "aliases": ["226"]}
+    for bad, message in (("gtdb:232+aliases:", "needs a GTDB version"), ("gtdb:232+aliases:232", "another GTDB release"), ("gtdb:232+aliases:999", "another GTDB release"), ("ncbi+aliases:226", "unknown modifier")):
+        with pytest.raises(ValueError, match=message):
+            omnitax.loaders.check_spec(bad)
+    omnitax.loaders.check_spec("gtdb:232+aliases:226")
+
+
+def _release(entries: list[tuple[str, str]]):
+    """``(nodes, links)`` of a GTDB release from ``(accession, lineage)`` rows, as the taxonomy files give them."""
+    rows = omnitax.loaders._lineages(entries, ";", links=True)
+    return list(rows.nodes), list(rows.links)
+
+
+def test_an_old_name_that_is_gone_gets_an_alias_and_one_that_exists_never_does() -> None:
+    top = "d__B;p__P;c__C;o__O;f__F"
+    new_nodes, new_links = _release(
+        [(f"RS_GCF_00000000{i}.1", f"{top};g__G1;s__S{i}") for i in range(1, 6)]  # five genomes of g__G1, in five species
+        + [("RS_GCF_000000020.2", f"{top};g__G3;s__U1"), ("RS_GCF_000000021.1", f"{top};g__G3;s__U2")]
+    )
+    old = (
+        [(f"RS_GCF_00000000{i}.1", f"{top};g__Old;s__O{i}") for i in range(1, 6)]  # g__Old: all five genomes are in g__G1 now (the genus was renamed)
+        + [("RS_GCF_000000020.1", f"{top};g__G1;s__V1"), ("RS_GCF_000000021.1", f"{top};g__G1;s__V2")]  # g__G1 exists in the new release, but these genomes are in g__G3 now
+    )
+    aliases, counts = omnitax.loaders.gtdb_aliases(new_nodes, new_links, old)
+    assert aliases == {"g__Old": "g__G1"}  # the species have one genome each: too few; g__G1 and the ranks above exist, so they are no aliases
+    assert counts == {"shared": 7, "exist": 6, "alias": 1, "few": 7, "split": 0}  # exist: d p c o f and g__G1; few: the species O1-O5, V1 and V2
+    from omnitax.store import Rows
+
+    new = omnitax.Taxonomy.build(Rows(new_nodes, links=new_links, aliases=list(aliases.items())), "gtdb", "new")
+    assert new.status(["g__Old", "g__G1", "g__Nowhere"])[0].status == "merged" and new.get("g__Old").id == "g__G1"
+    assert [s.status for s in new.status(["g__Old", "g__G1", "g__Nowhere"])] == ["merged", "current", "not found"]  # a node wins over an alias: status of g__G1 is current
+
+
+def test_the_rule_wants_enough_genomes_and_enough_of_the_weight() -> None:
+    top = "d__B;p__P;c__C;o__O;f__F"
+    new_nodes, new_links = _release([(f"GCF_0000000{i:02d}.1", f"{top};g__{'X' if i < 9 else 'Y'};s__{'X' if i < 9 else 'Y'}{i}") for i in range(1, 13)])
+    # old genus A: 4 species, 3 of them (weight 3 of 4 = 75 %) now in g__X, one in g__Y  -> more than 0.7: an alias
+    # old genus B: 3 species, 2 in g__X, one in g__Y (66.7 %) -> split, no alias
+    # old genus C: one species with one genome -> too few genomes
+    old = [("GCF_000000001.1", f"{top};g__A;s__a1"), ("GCF_000000002.1", f"{top};g__A;s__a2"), ("GCF_000000003.1", f"{top};g__A;s__a3"), ("GCF_000000009.1", f"{top};g__A;s__a4")]
+    old += [("GCF_000000004.1", f"{top};g__B;s__b1"), ("GCF_000000005.1", f"{top};g__B;s__b2"), ("GCF_000000010.1", f"{top};g__B;s__b3")]
+    old += [("GCF_000000006.1", f"{top};g__C;s__c1")]
+    aliases, counts = omnitax.loaders.gtdb_aliases(new_nodes, new_links, old)
+    assert aliases["g__A"] == "g__X" and "g__B" not in aliases and "g__C" not in aliases
+    assert counts["split"] >= 1 and counts["few"] >= 1  # g__B; s__c1 and the species with one genome each
+    assert "s__a1" not in aliases and "s__c1" not in aliases  # one genome each: too few
+
+
+def test_a_genome_whose_version_changed_is_still_the_same_genome() -> None:
+    top = "d__B;p__P;c__C;o__O;f__F"
+    new_nodes, new_links = _release([("RS_GCF_000000001.2", f"{top};g__New;s__n1"), ("RS_GCF_000000002.2", f"{top};g__New;s__n2")])
+    _, counts = omnitax.loaders.gtdb_aliases(new_nodes, new_links, [("RS_GCF_000000001.1", f"{top};g__Old;s__o1"), ("GB_GCA_000000002.1", f"{top};g__Old;s__o2")])
+    assert counts["shared"] == 1  # GCF_000000001.1 finds the one stored version of its number; a GCA_ accession is another genome
+    new_nodes, new_links = _release([("RS_GCF_000000001.2", f"{top};g__New;s__n1"), ("RS_GCF_000000001.3", f"{top};g__New;s__n2"), ("RS_GCF_000000002.1", f"{top};g__New;s__n3")])
+    _, counts = omnitax.loaders.gtdb_aliases(new_nodes, new_links, [("RS_GCF_000000001.1", f"{top};g__Old;s__o1")])
+    assert counts["shared"] == 0  # two stored versions of the number: ambiguous, the genome does not vote

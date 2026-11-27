@@ -1,9 +1,9 @@
 """Real GTDB clades translated into NCBI, with what each answer rests on, and a few GTDB 214.1 nodes translated into 232.
 
 Writes ``results/clades.md`` and ``results/clades.json`` (with the inputs: files, sizes, dates, sha256 as the built files record them).  The
-documentation quotes these numbers (docs/guides/translation.md, benchmarks/README.md).
+documentation quotes these numbers (docs/guides/translation.md, experiments/gtdb_to_ncbi/summary.md).
 
-    uv run python benchmarks/clades.py scratch/bench/tax.sqlite --releases scratch/bench/releases.sqlite
+    uv run python -m experiments.gtdb_to_ncbi.clades scratch/bench/tax.sqlite --releases scratch/bench/releases.sqlite
 
 The first file needs ``gtdb:232`` and ``ncbi`` linked by genomes (``omnitax build -o FILE gtdb:232 ncbi+gtdb:232``), the second ``gtdb:214.1``
 and ``gtdb:232`` (``omnitax build -o FILE gtdb:214.1 gtdb:232``).
@@ -12,12 +12,12 @@ and ``gtdb:232`` (``omnitax build -o FILE gtdb:214.1 gtdb:232``).
 from __future__ import annotations
 
 import argparse
-import datetime
 import json
 from collections import Counter
 from pathlib import Path
 
 import omnitax
+from experiments.common import dated
 
 CLADES = ("g__Arenimonas", "g__Ruminococcoides", "o__Aenigmatarchaeales", "g__Thiolapillus")
 #: (label, options of ``translate``); nothing given is the default of the conversion (GTDB -> NCBI: 0.9, leaf, guard 0.2, GTDB_RANKS, the uninformative nodes excluded).
@@ -58,16 +58,6 @@ RELEASE_SETTINGS = (
     ("b genome+cap", {"weight": "genome", "cap": True}),
     ("b+c leaf+cap", {"weight": "leaf", "cap": True}),
 )
-
-
-def dated(files: list[dict]) -> list[dict]:
-    """The provenance records of a taxonomy (source, size, sha256, as the built file has them) with the modification date of the local copy."""
-    out = []
-    for f in files:
-        local = Path(f["path"]) if f.get("path") else None
-        date = datetime.datetime.fromtimestamp(local.stat().st_mtime, datetime.UTC).date().isoformat() if local and local.exists() else None
-        out.append({**{k: v for k, v in f.items() if k != "path"}, "modified": date})  # the local path says nothing to a reader
-    return out
 
 
 def name(taxon) -> str:

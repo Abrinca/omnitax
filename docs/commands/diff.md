@@ -46,33 +46,11 @@ Look for the ids you hold in the output, not at the totals.
 
 An id that was reused *between* the two versions and is a node in both, with another name, is a `renamed` one: two versions cannot tell the difference. Take versions that are close together to see more, and the taxid-changelog for the whole history.
 
-## What it costs
+## What it costs, and what the reused ids are
 
-NCBI 2025-06-01 (2,668,746 nodes, 761,857 merged and deleted ids) against NCBI 2026-11-01 (3,024,931 nodes, 877,522), both built into one file, from the archive's own dumps: `omnitax diff --summary` took 12.7 s and a peak of 104 MB of memory, and found
+Between NCBI 2025-06-01 and 2026-11-01 (about 2.7 and 3.0 million nodes, built into one file from the archive's own dumps) `omnitax diff --summary` took 12.7 s and a peak of 104 MB of memory. The two streams of nodes, which come in the order of their ids, are merged like two sorted files, so no node is kept; only the ids that are in one version and not the other, and the nodes whose parent changed, are collected, 5,000 at a time, to ask the other version what they are. The output is the same from a file, from two files (`--new-db`) and through a server; through a server it is slower, as every batch is a request.
 
-| `change` | lines |
-|---|---|
-| `new` | 239,690 |
-| `deleted` | 328 |
-| `merged` | 7,059 |
-| `renamed` | 13,794 |
-| `rank` | 7,798 |
-| `parent` | 19,896 |
-| `reused_merged` | 95 |
-| `reused_deleted` | 123,787 |
-
-These are in [`benchmarks/results/diff_ncbi.json`](https://github.com/Abrinca/omnitax/blob/main/benchmarks/results/diff_ncbi.json), made by `benchmarks/diff_ncbi.py`, with the URL, size and sha256 of the dumps. The two streams of nodes, which come in the order of their ids, are merged like two sorted files, so no node is kept; only the ids that are in one version and not the other, and the nodes whose parent changed, are collected, 5,000 at a time, to ask the other version what they are. The output is the same from a file, from two files (`--new-db`) and through a server; through a server it is slower, as every batch is a request.
-
-## What the reused ids are
-
-[`benchmarks/results/reused_ids.md`](https://github.com/Abrinca/omnitax/blob/main/benchmarks/results/reused_ids.md) (made by `benchmarks/reused_ids.py` from the archive's dumps and the taxid-changelog) looks at the 123,787 `reused_deleted` ids of that pair:
-
-* A half-yearly series of dumps from 2018-12-01 to 2025-01-01 has 985 of them as live nodes at some time; 122,802 are not a node in any of those dumps. The taxid-changelog, which has every version (monthly since 2014-08), has 1,244 of them live before 2025-06-01 and 122,543 never.
-* Of those never live, 48,622 were already deleted in the changelog's first version (2013-02-21): they may have been live before that. 73,921 were first listed as deleted later, without having been a node in any version before.
-* Of the 985 that were live in the half-yearly dumps, 927 had in every dump the name they have now and 27 another one; the rest differ between dumps.
-* The result is no proof that the others were never public: an id that was live for less than a month is not in a monthly version, and NCBI's readme says only that `delnodes.dmp` has "nodes that existed but were deleted".
-
-So `reused_deleted` is, for about 99 of 100 ids, an id that was listed as deleted and then became a node without any dump showing it as a taxon before. The `reused_merged` ones are different: the id was a taxon. The 95 are listed, with the name of the node each led to and the name it has now, in `reused_ids.md`. Examples: 1001065 is merged into 130139 (*Mammillaria*) in `merged.dmp` of 2025-06-01 and a genus, *Cochemiea*, in 2026-11-01; 113627 was merged into 124036 (*Berkeleyomyces basicola*) and is now *Thielavia basicola*; 1304240 was merged into 856731 (*Salinisphaera orenii*) and is now its subspecies *S. orenii* subsp. *halophila*; 139099 was merged into 409239 (*Aegerita*) and is now *Bulbillomyces*.
+For nearly all of the 123,787 `reused_deleted` ids of that pair no earlier dump shows the id as a node: NCBI listed it as deleted and it later became a node. About 1 in 100 were live nodes in an earlier dump (most under the name they have now), and these matter if you stored the id; the 95 `reused_merged` ids are taxa that were synonymised and are accepted again. The counts of every kind of change, the series of dumps, what the search cannot show and examples are in the [experiment `ncbi_reused_ids`](https://github.com/Abrinca/omnitax/blob/main/experiments/ncbi_reused_ids/summary.md).
 
 For GTDB 226 against 232 the subsets of the test data have changes of three kinds: new ids, deleted ids and parent changes (a family that was dissolved: its genera moved to another one); see `tests/test_status_diff.py`.
 

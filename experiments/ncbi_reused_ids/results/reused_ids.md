@@ -1,6 +1,6 @@
 # Reused deleted NCBI taxids
 
-Made by `benchmarks/reused_ids.py` from NCBI's monthly archive and the taxid-changelog; `reused_ids.json` has the numbers and the provenance (URL, size, sha256) of every file.
+Made by `experiments/ncbi_reused_ids/reused_ids.py` from NCBI's monthly archive and the taxid-changelog; `reused_ids.json` has the numbers and the provenance (URL, size, sha256) of every file.
 
 Between the dumps of 2025-06-01 and 2026-11-01: 123,787 ids are in `delnodes.dmp` of the first and not nodes there, and are nodes in the second (`omnitax diff`'s `reused_deleted`); 95 are merged in the first and nodes in the second (`reused_merged`); 239,690 ids are new.
 

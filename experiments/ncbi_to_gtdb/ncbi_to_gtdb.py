@@ -1,13 +1,13 @@
 """Leave-out benchmark for NCBI -> GTDB: which weights, threshold, ladder and cap place an NCBI node into GTDB best?
 
-The design is in benchmarks/README.md ("ncbi_to_gtdb.py").  In short: a query is an NCBI node of a standard rank that holds genomes GTDB
+The design is in experiments/ncbi_to_gtdb/summary.md ("ncbi_to_gtdb.py").  In short: a query is an NCBI node of a standard rank that holds genomes GTDB
 has; the genomes under it vote with their GTDB species.  Leave-one-genome-out hides one genome (its link) and asks for its NCBI node, then
 for its ancestors in turn; leave-one-species-out hides an NCBI species and asks for its genus, then upwards.  The truth is the GTDB lineage
 of the hidden genome, so every answer is correct (an ancestor-or-self of the truth) or wrong; a lenient score also accepts GTDB's ``_A``
 suffix splits as equal.  Every clade is a set of numpy arrays (the weight at or below each GTDB node), hiding adjusts them, and all
 thresholds of a query are judged in one step.  ``--verify`` cross-checks whole nodes and leave-out queries against ``Taxonomy.translate``.
 
-    uv run --with numpy python benchmarks/ncbi_to_gtdb.py --taxdump scratch/cache/new_taxdump.tar.gz \
+    uv run --with numpy python -m experiments.ncbi_to_gtdb.ncbi_to_gtdb --taxdump scratch/cache/new_taxdump.tar.gz \
         --gtdb-dir scratch/cache --cache scratch/bench/prepared_n2g.pkl --verify 200
 """
 
@@ -23,10 +23,11 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
-import consensus as base  # provenance(), file_record(), table(), log(); imports omnitax
 import numpy as np
-import translate_weights as tw  # halves(): the same two halves of the GTDB phyla
-from consensus import GTDB_RANKS, log, table
+
+from experiments.consensus_rule import consensus as base  # provenance(), file_record(), table(), log(); imports omnitax
+from experiments.consensus_rule.consensus import GTDB_RANKS, log, table
+from experiments.gtdb_to_ncbi import translate_weights as tw  # halves(): the same two halves of the GTDB phyla
 
 THRESHOLDS = (0.5, 0.7, 0.8, 0.9)
 MODES = ("genome", "leaf")
@@ -38,7 +39,7 @@ RIDX = {r: i for i, r in enumerate(GTDB_RANKS)}
 SUFFIX = re.compile(r"_[A-Z]+(?= |$)")  # GTDB's split suffixes: g__Bacillus_A, s__Bacillus_A anthracis
 ROOT, NOTHING = -1, -2  # an answer that is GTDB's root; no answer yet
 FALLBACK = ("leaf", 0.9, False, False)  # what translate does for a pair nobody measured: plain voting, no ladder, no cap
-CRITERION_FLOOR = 0.95  # strict precision of the pick (README: "How the default is decided")
+CRITERION_FLOOR = 0.95  # strict precision of the pick (summary.md: "How the default is decided")
 MIN_YIELD_GAIN = 0.1  # of a default over the fallback, on each held-out half
 FAMILY = 4  # level of the family
 
@@ -188,7 +189,7 @@ class Clade:
             keys = np.fromiter(delta, dtype=np.int64, count=len(delta))
             below[self.order[np.searchsorted(self.sorted, keys)]] += np.fromiter(delta.values(), dtype=float, count=len(delta))
         th = np.asarray(thresholds)[:, None]
-        mask = (below > SMALL) & (below > th * total * (1 + EPSILON))
+        mask = (below > SMALL) & ((below > th * total * (1 + EPSILON)) | ((th >= 1.0) & (below >= total * (1 - EPSILON))))  # a threshold of 1 is the strict LCA
         key = np.where(mask, self.depth * 1e7 + below, -1.0)  # the deeper node, then the heavier
         best = key.argmax(-1)
         found = np.take_along_axis(key, best[..., None], -1)[..., 0] >= 0
@@ -214,10 +215,11 @@ def delta_species(src: Source, mode: str, key) -> tuple[dict, float]:
     return {int(x): -float(clade.below[i]) for i, x in enumerate(clade.nodes)}, -clade.total
 
 
-def walk(src: Source, mode: str, levels, delta: dict, dtotal: float, thresholds=THRESHOLDS):
+def walk(src: Source, mode: str, levels, delta: dict, dtotal: float, thresholds=None):
     """Per ``(threshold, ladder, cap)`` the GTDB node of the first clade of ``levels`` (``(level, NCBI node)``, deepest first) that answers,
     and the level of that clade (-1: none).  A ladder (``ranks=GTDB_RANKS``) does not accept the root as an answer and goes on; a cap lifts
     an answer finer than the clade's own rank to that rank."""
+    thresholds = thresholds or THRESHOLDS  # the module's list, which release_to_release.py extends with 1.0
     res = np.full((len(thresholds), 2, 2), NOTHING, dtype=np.int64)
     at = np.full(res.shape, -1)
     for lvl, node in levels:
@@ -406,7 +408,7 @@ def whole_nodes(src: Source) -> dict:
 
 
 def pick(res: Results, scenario: str, floor: float = CRITERION_FLOOR) -> tuple:
-    """The criterion of the README: among the configurations with a strict precision of at least ``floor`` the highest yield (ties: the higher threshold,
+    """The criterion of the summary: among the configurations with a strict precision of at least ``floor`` the highest yield (ties: the higher threshold,
     leaf, no ladder, no cap); if there is none, the highest strict precision."""
     scored = {c: res.stats(scenario, c) for c in configs()}
     ok = [c for c, s in scored.items() if s["precision"] >= floor]
@@ -427,11 +429,11 @@ def rank_row(name: str, s: dict) -> list[str]:
 
 
 def heldout(res: Results, description: str) -> tuple[str, dict]:
-    """The held-out report and its verdict: the pick of the criterion on each half, judged on the other, and the decision rule of the README."""
+    """The held-out report and its verdict: the pick of the criterion on each half, judged on the other, and the decision rule of the summary."""
     md = [
         "## NCBI → GTDB: tuned on half of the phyla, judged on the other half\n\n"
         "The halves are those of `translate_weights_heldout.md` (GTDB phyla of the truths; a query belongs to the half of its truth's phylum).\n\n" + description,
-        "Criterion (fixed in the README before looking): leave-one-genome-out, among the 32 configurations with a strict precision of at least 95 % on the picking half, the highest yield "
+        "Criterion (fixed in the summary before looking): leave-one-genome-out, among the 32 configurations with a strict precision of at least 95 % on the picking half, the highest yield "
         "(ties: higher threshold, leaf, no ladder, no cap); the fallback is `leaf t=0.9`, no ranks, no cap.",
     ]
     verdict: dict = {"picks": {}, "held": {}}

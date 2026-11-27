@@ -1,9 +1,9 @@
 """Leave-out benchmark: which consensus rule places a GTDB clade into NCBI best?
 
 Compares omnitax's majority rule (``threshold=t``) with multitax's ``top=p`` heuristic.
-See benchmarks/README.md.  Run:
+See experiments/consensus_rule/summary.md.  Run:
 
-    PYTHONPATH=<src dir of omnitax> python benchmarks/consensus.py \
+    uv run --with matplotlib python -m experiments.consensus_rule.consensus \
         --taxdump new_taxdump.tar.gz --gtdb-dir scratch/cache
 
 The algorithms are re-implemented here on precomputed per-clade weight counters (so that
@@ -603,7 +603,7 @@ def report(score: Score, outdir: Path, runtime: float, rss: float, info: dict) -
             s = summary(combine(cells, lambda k: k[:2] == (scenario, "excl") and k[2] == rule and not k[3]))
             rows.append([rule_name(rule)] + [f"{100 * h:.1f}" for h in s["hist"]])
         md.append(f"### {title}: predicted rank distribution (% of predictions)\n\n" + table(rows, ["rule", *GTDB_RANKS]))
-    # exclusion ablation for every rule (the README picks the best)
+    # exclusion ablation for every rule (the summary picks the best)
     rows = []
     for scenario in ("logo", "lso"):
         for rule in RULES:

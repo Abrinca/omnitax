@@ -22,27 +22,33 @@ EPSILON = 1e-9
 
 class Defaults(NamedTuple):
     """The rule of a conversion when the caller says nothing: the ``threshold``, the abstention guard ``min_informative`` (``False``: no
-    abstention), the ``ranks`` ladder the votes and the answer are lifted to (``None``: no ladder) and whether the target's
-    ``uninformative`` nodes are excluded (``exclude_uninformative``)."""
+    abstention), the ``ranks`` ladder the votes and the answer are lifted to (``None``: no ladder), whether the target's
+    ``uninformative`` nodes are excluded (``exclude_uninformative``) and whether the answer is never finer than the node asked (``cap``)."""
 
     threshold: float
     min_informative: float | Literal[False]
     ranks: tuple[str, ...] | None = None
     exclude_uninformative: bool = False
+    cap: bool = False
 
 
-#: What ``consensus`` and the conversions nobody measured use: plain voting at 0.9, no abstention, no ladder, nothing excluded.
+#: What ``consensus`` and the conversions nobody measured use: plain voting at 0.9, no abstention, no ladder, nothing excluded, no cap.
 FALLBACK = Defaults(0.9, False)
 #: The defaults of ``translate`` by ``(kind of the source, kind of the target)``.  Only measured conversions are entered, each with its source.
 DEFAULTS: dict[tuple[str, str], Defaults] = {
-    # GTDB 232 -> NCBI 2026-11, bacteria and archaea, leave-one-species-out and leave-one-genome-out: benchmarks/translate_weights.py
-    # (results/translate_weights.md; 0.9 for naming, 0.8 is better for placing novel genomes, see benchmarks/README.md).  The measured
+    # GTDB 232 -> NCBI 2026-11, bacteria and archaea, leave-one-species-out and leave-one-genome-out: experiments/gtdb_to_ncbi/translate_weights.py
+    # (results/translate_weights.md; 0.9 for naming, 0.8 is better for placing novel genomes, see experiments/gtdb_to_ncbi/summary.md).  The measured
     # configuration is this whole entry: ranks and exclusion were part of it.  The guard 0.2 is a judgement the held-out check does not support
-    # (half A picks 0.3, half B and the full set pick 0.2: benchmarks/results/translate_weights_heldout.md), kept as it was.
+    # (half A picks 0.3, half B and the full set pick 0.2: experiments/gtdb_to_ncbi/results/translate_weights_heldout.md), kept as it was.
     ("gtdb", "ncbi"): Defaults(0.9, 0.2, GTDB_RANKS, True),
-    # ncbi -> gtdb was measured (benchmarks/ncbi_to_gtdb.py, results/ncbi_to_gtdb_heldout.md) and nothing is entered: the best configuration
+    # ncbi -> gtdb was measured (experiments/ncbi_to_gtdb/, results/ncbi_to_gtdb_heldout.md) and nothing is entered: the best configuration
     # of the criterion (leaf, 0.9, cap) was not clearly better than FALLBACK on the held-out halves, and abstention, the ladder and exclusion do
-    # nothing for a GTDB target.  GTDB release -> release was not measured; it uses FALLBACK.
+    # nothing for a GTDB target.
+    # gtdb -> gtdb, a release into another in either direction (experiments/gtdb_release_to_release/, results/gtdb_release_heldout.md): threshold 0.8,
+    # leaf weights (the default of ``translate``), cap.  Every pair and half picked it except half A of 214.1 -> 232, which picked genome weights by
+    # 0.01 point of strict precision; the owner entered it nonetheless (summary.md, "Decision").  The key is the kind only, so this covers every pair of
+    # releases in both directions.  Abstention and the ladder do nothing between releases (every vote is a species and every node has a rank).
+    ("gtdb", "gtdb"): Defaults(0.8, False, None, False, True),
 }
 
 

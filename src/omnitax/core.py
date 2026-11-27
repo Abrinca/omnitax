@@ -546,8 +546,9 @@ class Taxonomy:
 
     def defaults_for(self, other: Taxonomy) -> Defaults:
         """What :meth:`translate` to ``other`` uses unless told otherwise: ``threshold``, ``min_informative``, ``ranks`` and ``exclude_uninformative``
-        (:class:`~omnitax.consensus.Defaults`).  Only GTDB → NCBI was measured, and its entry is the measured configuration; every other conversion,
-        like :meth:`consensus`, uses :data:`FALLBACK`: threshold 0.9, plain voting, no ranks, nothing excluded."""
+        (:class:`~omnitax.consensus.Defaults`) and ``cap``.  GTDB → NCBI and one GTDB release into another were measured, and their entries are the measured
+        configurations; every other conversion, like :meth:`consensus`, uses :data:`FALLBACK`: threshold 0.9, plain voting, no ranks, nothing
+        excluded, no cap."""
         return DEFAULTS.get((self.kind, other.kind), FALLBACK)
 
     def lca(self, nodes: Ids) -> Taxon | None:
@@ -618,10 +619,10 @@ class Taxonomy:
         return Placement(taxon, tidy(support), tidy(sum(w for _, w in votes) - abstained), ordered, tidy(abstained), tidy(unplaced))
 
     @overload
-    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool | Sequence[str] = False, gca_gcf: bool = False, via: str | Sequence[str] | None = None, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids | None = None, ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | Literal[False] | None = None, details: Literal[False] = False) -> Taxon | None: ...
+    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool | Sequence[str] | None = None, gca_gcf: bool = False, via: str | Sequence[str] | None = None, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids | None = None, ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | Literal[False] | None = None, details: Literal[False] = False) -> Taxon | None: ...
     @overload
-    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool | Sequence[str] = False, gca_gcf: bool = False, via: str | Sequence[str] | None = None, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids | None = None, ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | Literal[False] | None = None, details: Literal[True]) -> Placement: ...
-    def translate(self, node, other, *, weight="leaf", cap=False, gca_gcf=False, via=None, sources=None, other_sources=None, threshold=None, top=None, exclude=None, ranks=None, formal=False, min_informative=None, details=False):
+    def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool | Sequence[str] | None = None, gca_gcf: bool = False, via: str | Sequence[str] | None = None, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids | None = None, ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | Literal[False] | None = None, details: Literal[True]) -> Placement: ...
+    def translate(self, node, other, *, weight="leaf", cap=None, gca_gcf=False, via=None, sources=None, other_sources=None, threshold=None, top=None, exclude=None, ranks=None, formal=False, min_informative=None, details=False):
         """``node`` as a node of ``other``: the consensus (see :meth:`consensus`) of the nodes of
         ``other`` that hold the keys below ``node``.  Needs keys that both taxonomies share, joined as in :meth:`links` (an ambiguous key does
         not vote): genome accessions (NCBI's assemblies, GTDB's metadata), sequence accessions, or the ids of the taxonomy of one side that
@@ -639,15 +640,16 @@ class Taxonomy:
         :data:`GTDB_RANKS` or the ranks (coarse to fine) of a sequence given as ``cap`` (a node of another rank by its nearest ancestor on
         the ladder) and a finer result is lifted to its nearest ancestor on the ladder at most
         ``node``'s.  Without a ladder rank in either lineage nothing is capped.  multitax's
-        translation is ``weight="genome", cap=True`` with ``top=``.  The rest is as in
+        translation is ``weight="genome", cap=True`` with ``top=``.  ``cap=None`` (default) is the conversion's default, ``False`` turns it off.  The rest is as in
         :meth:`consensus`; ``details=True`` returns a
         :class:`Placement` whose ``votes`` are the distribution of the keys over ``other``
         (multitax's ``translate(counts=True)``).
 
-        **What you do not give is the default of the conversion** (:meth:`defaults_for`): ``threshold``, ``min_informative``, ``ranks`` and ``exclude``.
-        For the measured GTDB → NCBI that is 0.9, 0.2, :data:`GTDB_RANKS` and ``other.uninformative``, the configuration of the benchmark;
-        for every other pair 0.9, plain voting, no ranks and nothing excluded.  Turn a default off with ``min_informative=False``, ``ranks=()`` and
-        ``exclude=()``.  ``top=`` replaces the threshold and has no abstention (so it cannot be combined with ``min_informative=``), the ranks and
+        **What you do not give is the default of the conversion** (:meth:`defaults_for`): ``threshold``, ``min_informative``, ``ranks``, ``exclude`` and ``cap``.
+        For the measured GTDB → NCBI that is 0.9, 0.2, :data:`GTDB_RANKS` and ``other.uninformative``, the configuration of the benchmark; for one GTDB release
+        into another 0.8, plain voting, no ranks, nothing excluded and ``cap=True``;
+        for every other pair 0.9, plain voting, no ranks, nothing excluded and no cap.  Turn a default off with ``min_informative=False``, ``ranks=()``,
+        ``exclude=()`` and ``cap=False``.  ``top=`` replaces the threshold and has no abstention (so it cannot be combined with ``min_informative=``), the ranks and
         the exclusion still apply.
         """
         if weight not in WEIGHTS:
@@ -655,6 +657,8 @@ class Taxonomy:
         defaults = self.defaults_for(other)
         threshold, min_informative = rule_for(defaults, threshold, top, min_informative)
         ranks = defaults.ranks if ranks is None else (tuple(ranks) or None)  # () turns the ladder off
+        if cap is None:
+            cap = defaults.cap  # False turns it off
         if exclude is None:
             exclude = other.uninformative if defaults.exclude_uninformative else ()
         source = self[node]

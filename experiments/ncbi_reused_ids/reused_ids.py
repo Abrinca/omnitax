@@ -5,9 +5,9 @@ For these ids the script asks every earlier dump of a series: was the id a live 
 listed in `delnodes.dmp` or in `merged.dmp`, or not mentioned at all?  The question behind it: is a reused deleted id one that people could have stored
 (it was public, was deleted, and is back), or one that sat in `delnodes.dmp` without ever being a node (withheld or reserved) until its taxon was published?
 
-    uv run python benchmarks/reused_ids.py --cache-dir scratch/cache-archive
+    uv run python -m experiments.ncbi_reused_ids.reused_ids --cache-dir scratch/cache-archive
 
-Downloads the dumps (100 to 170 MB each) into the cache directory, once.  Writes `benchmarks/results/reused_ids.json` and `reused_ids.md`.
+Downloads the dumps (100 to 170 MB each) into the cache directory, once.  Writes `experiments/ncbi_reused_ids/results/reused_ids.json` and `reused_ids.md`.
 The dumps are the archive's, `new_taxdump_YYYY-MM-DD.zip`, whose members are those of the day before.  A dump of the series sees an id only if the id
 was live on its day: an id that lived between two dumps of the series is not seen.
 """
@@ -96,7 +96,7 @@ def report(result: dict) -> str:
     s, c = result["summary"], result["summary"]["taxid_changelog"]
     out = [
         "# Reused deleted NCBI taxids\n",
-        "Made by `benchmarks/reused_ids.py` from NCBI's monthly archive and the taxid-changelog; `reused_ids.json` has the numbers and the provenance (URL, size, sha256) of every file.\n",
+        "Made by `experiments/ncbi_reused_ids/reused_ids.py` from NCBI's monthly archive and the taxid-changelog; `reused_ids.json` has the numbers and the provenance (URL, size, sha256) of every file.\n",
         f"Between the dumps of {s['old']} and {s['new']}: {s['reused_from_deleted']:,} ids are in `delnodes.dmp` of the first and not nodes there, and are nodes in the second "
         f"(`omnitax diff`'s `reused_deleted`); {s['reused_from_merged']:,} are merged in the first and nodes in the second (`reused_merged`); {s['new_ids']:,} ids are new.\n",
         "## Was the id a live node in an earlier dump?\n",

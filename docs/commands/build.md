@@ -28,6 +28,8 @@ Modifiers: `ncbi+assemblies` and `ncbi+gtdb:VERSION` add genomes (below), and `g
 keeps only the species-representative genomes of that release (it also reads the release's metadata
 files; with `--file`, pass them too).
 
+`gtdb:VERSION+aliases:OTHER` (repeatable: `gtdb:232+aliases:226+aliases:214.1`) gives the release **aliases for the names of another GTDB release that it no longer has**, so that `omnitax lookup`, `status` and `diff` can say what an old name means now, as they do for NCBI's merged ids. They are derived from the genomes that both releases classify: an old node whose name is not a node of the new release gets the node of its own rank that holds **more than 0.7 of its weight** (every species of the old node weighs 1, split among its genomes: what `translate` does with `cap=True`), if it has **at least two genomes** there. A name that still exists is never given an alias, even when its genomes are now elsewhere (`status` says `current`: that case is [counted in the benchmark](../guides/translation.md#aliases-the-old-name-now-means-x), not hidden); a name whose genomes are split, or that has one genome, stays `not found` (`diff` says `deleted`). The other release's taxonomy files are downloaded (with `--cache-dir`, reused), the rule and its counts are recorded in the taxonomy's provenance (`Taxonomy.provenance["aliases"]`), and each older release is derived directly against this one, never through another (the nearest release wins a name that two of them have). The file layout does not change: the aliases are the same `alias` table as NCBI's merged ids. The rule is measured in [`experiments/gtdb_release_to_release`](https://github.com/Abrinca/omnitax/blob/main/experiments/gtdb_release_to_release/summary.md).
+
 | Option | Default | Meaning |
 |---|---|---|
 | `-o`, `--output FILE` | required | the SQLite file |
@@ -42,7 +44,7 @@ files; with `--file`, pass them too).
 
 A taxonomy with the same `kind:version` is **replaced** in one transaction (the build says so, and when the old one had link sources, which of them and how many links, as a warning: a rebuild of `ncbi` alone drops the genome links an earlier `ncbi+assemblies` had): a failed build leaves the
 file as it was, a first build that fails leaves nothing, and a running server serves the old or the
-new taxonomy, never half of one.
+new taxonomy, never half of one. A build never writes into the file that is there: it writes a complete new file aside (`FILE.PID.RANDOM.part`, a copy of the file for a build into one that exists) and renames it over `FILE` when it is done, so a server (or anything else that reads the file) is never held up, never sees a half-written file, and goes on with the old one until it asks again. Builds into one directory take turns (the second waits for the first, up to 10 minutes) and both land. A build into a file that exists copies it first, so it needs room for a second copy unless the file system shares blocks; a file of omnitax 0.1.1 or older (WAL mode) is refused with what to do. Details: [the database](../reference/database.md#reading-and-writing-a-file-is-replaced-never-modified).
 
 Wrong input is an error (exit status 1, nothing written), not an empty taxonomy: a file the SPEC needs that is missing (the metadata
 files of `+representatives`), a `custom` row with fewer columns than `--columns` names (the message has file and line: often a wrong
@@ -153,6 +155,5 @@ and the others' downloads; delete the NCBI one):
 omnitax build -o /srv/omnitax/taxonomies.sqlite ncbi
 ```
 
-A running server serves the new taxonomy from its next request on, with no restart. When a build replaced a
-taxonomy, the file is `VACUUM`ed afterwards so it does not keep the old copy's pages; that needs free
-disk space of about the file's size.
+A running server serves the new taxonomy from its next request on, with no restart. A replaced taxonomy gives its pages to the new one, so the file does not grow
+when it is rebuilt (it does not shrink either when the new one is smaller: build it into a new file for that).

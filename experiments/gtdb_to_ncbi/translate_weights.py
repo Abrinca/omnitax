@@ -1,6 +1,6 @@
 """Leave-out benchmark: weights, thresholds and abstention for placing a GTDB clade into NCBI.
 
-Evaluates the options of ``Taxonomy.translate`` (see benchmarks/README.md):
+Evaluates the options of ``Taxonomy.translate`` (see experiments/gtdb_to_ncbi/summary.md):
 
 * ``weight``: ``genome`` (every genome votes 1) or ``leaf`` (every GTDB species of the clade votes 1 in
   total, split among its genomes);
@@ -19,7 +19,7 @@ clades and a sample of leave-out queries (the hiding itself) against ``Taxonomy.
 Every query also counts in the half (A or B) of the GTDB phyla that its own phylum is in, and ``translate_weights_heldout.md`` shows what a
 configuration picked on one half does on the other.  ``provenance.json`` records the inputs.
 
-    uv run --with numpy python benchmarks/translate_weights.py --taxdump scratch/cache/new_taxdump.tar.gz \
+    uv run --with numpy python -m experiments.gtdb_to_ncbi.translate_weights --taxdump scratch/cache/new_taxdump.tar.gz \
         --gtdb-dir scratch/cache --cache scratch/bench/prepared.pkl --verify 200
 """
 
@@ -34,9 +34,10 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
-import consensus as base  # prepare(), the scoring; imports omnitax
 import numpy as np
-from consensus import GTDB_RANKS, Judge, Stats, log, prepare, summary, table
+
+from experiments.consensus_rule import consensus as base  # prepare(), the scoring; imports omnitax
+from experiments.consensus_rule.consensus import GTDB_RANKS, Judge, Stats, log, prepare, summary, table
 
 THRESHOLDS = (0.5, 0.7, 0.8, 0.9)
 GUARDS = (0.0, 0.05, 0.1, 0.2, 0.3, 0.5)  # min_informative values; "off" is the plain rule
@@ -368,7 +369,7 @@ CRITERIA = (("precision >= 95 %", "precision", 0.95), ("strict precision >= 80 %
 
 
 GUARD_GRID = (None, 0.0, 0.05, 0.1, 0.2, 0.3, 0.5)  # off (plain voting), then the guards
-GUARD_FLOOR = 0.80  # strict precision, leave-one-species-out (README: "How the guard of GTDB -> NCBI is decided")
+GUARD_FLOOR = 0.80  # strict precision, leave-one-species-out (summary.md: "How the guard of GTDB -> NCBI is decided")
 
 
 def guard_decision(res: Results, judge: Judge) -> tuple[str, dict]:
@@ -377,7 +378,7 @@ def guard_decision(res: Results, judge: Judge) -> tuple[str, dict]:
     markdown and ``{"picks": {"A": g, "B": g, "all": g}, "consistent": bool}``."""
     name = lambda g: "off" if g is None else f"{g:g}"  # noqa: E731
     picks, md = {}, ["## The guard of GTDB \u2192 NCBI (min_informative), threshold 0.9, leaf weights"]
-    md.append(f"Criterion (fixed in the README before looking): leaving a species out, keep the guards with a strict precision of at least {100 * GUARD_FLOOR:.0f} %, take the highest yield.  The guard replaces 0.2 only if both halves and the full set pick the same value.")
+    md.append(f"Criterion (fixed in the summary before looking): leaving a species out, keep the guards with a strict precision of at least {100 * GUARD_FLOOR:.0f} %, take the highest yield.  The guard replaces 0.2 only if both halves and the full set pick the same value.")
     for scenario, title in (("lso", "Leave-one-species-out"), ("logo", "Leave-one-genome-out")):
         rows = []
         for g in GUARD_GRID:

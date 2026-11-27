@@ -930,9 +930,10 @@ def test_abstention_details_and_options(absrc, abdst) -> None:
 def test_defaults_come_from_the_table_by_conversion(absrc, abdst, gtdb, ncbi_linked, monkeypatch) -> None:
     from omnitax import core
 
-    assert gtdb.defaults_for(ncbi_linked) == core.Defaults(0.9, 0.2, GTDB_RANKS, True)  # measured: benchmarks/translate_weights.py, with its ladder and exclusion
-    assert core.Defaults(0.9, False, None, False) == core.FALLBACK  # plain voting, no ladder, nothing excluded
-    assert ncbi_linked.defaults_for(gtdb) == core.FALLBACK and absrc.defaults_for(abdst) == core.FALLBACK and gtdb.defaults_for(gtdb) == core.FALLBACK
+    assert gtdb.defaults_for(ncbi_linked) == core.Defaults(0.9, 0.2, GTDB_RANKS, True)  # measured: experiments/gtdb_to_ncbi/translate_weights.py, with its ladder and exclusion
+    assert core.Defaults(0.9, False, None, False) == core.FALLBACK  # plain voting, no ladder, nothing excluded, no cap
+    assert gtdb.defaults_for(gtdb) == core.Defaults(0.8, False, None, False, True)  # one GTDB release into another: experiments/gtdb_release_to_release
+    assert ncbi_linked.defaults_for(gtdb) == core.FALLBACK and absrc.defaults_for(abdst) == core.FALLBACK
     assert absrc.translate("Sg1", abdst).id == "XF"  # unmeasured: plain voting, the genus holds 3 of 10
     monkeypatch.setitem(core.DEFAULTS, ("absrc", "abdst"), core.Defaults(0.5, 0.2, GTDB_RANKS))  # an entry for this pair: 0.5, abstention, a ladder
     assert absrc.defaults_for(abdst) == core.Defaults(0.5, 0.2, GTDB_RANKS)
@@ -945,6 +946,18 @@ def test_defaults_come_from_the_table_by_conversion(absrc, abdst, gtdb, ncbi_lin
     assert absrc.translate("Sg1", abdst).id == "XF" and absrc.translate("Sg1", abdst, ranks=GTDB_RANKS).id == "XF"
     assert absrc.translate("Sg1", abdst, ranks=GTDB_RANKS, min_informative=0.2).id == "AG"
     assert abdst.consensus({"A1": 1, "PX1": 1}, 0.5).id == "XF"  # consensus uses FALLBACK, whatever the table says
+
+
+def test_cap_comes_from_the_conversion_and_can_be_turned_off(src, dst, monkeypatch) -> None:
+    from omnitax import core
+
+    plain = src.translate("G", dst, weight="genome", threshold=0.5)
+    capped = src.translate("G", dst, weight="genome", threshold=0.5, cap=True)
+    assert plain.id != capped.id  # the data tell the two apart
+    monkeypatch.setitem(core.DEFAULTS, (src.kind, dst.kind), core.Defaults(0.5, False, None, False, True))
+    assert src.translate("G", dst, weight="genome").id == capped.id  # cap=None: the conversion's default, here on
+    assert src.translate("G", dst, weight="genome", cap=False).id == plain.id  # False turns it off
+    assert src.translate("G", dst, weight="genome", cap=GTDB_RANKS).id == capped.id  # a ladder is an explicit cap
 
 
 def test_cap_uses_a_ladder_you_give(src, dst) -> None:

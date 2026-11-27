@@ -1,10 +1,10 @@
 """`omnitax diff` on two real NCBI dumps: what it finds, how long it takes and how much memory it needs.
 
-    uv run python benchmarks/diff_ncbi.py --cache-dir scratch/cache-archive --work-dir scratch/diff-work
+    uv run python -m experiments.ncbi_reused_ids.diff_ncbi --cache-dir scratch/cache-archive --work-dir scratch/diff-work
 
 Takes the dumps of `reused_ids.py` (the archive's `new_taxdump_2025-06-01.zip` and `new_taxdump_2026-11-01.zip`: run that script first, or let this one
 download nothing and fail), builds both into one file (without the fuzzy index), and runs `omnitax diff --summary` on it in a process of its own, whose
-wall time and peak memory it reads.  Writes `benchmarks/results/diff_ncbi.json` (counts, time, memory, provenance of the dumps).
+wall time and peak memory it reads.  Writes `experiments/ncbi_reused_ids/results/diff_ncbi.json` (counts, time, memory, provenance of the dumps).
 """
 
 from __future__ import annotations

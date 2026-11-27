@@ -17,17 +17,16 @@ here under "Decided against" so they are not re-proposed.
   least 80 %, to replace 0.2 only if both halves of the phyla and the full set
   agree). Half A picks 0.3, half B and the full set pick 0.2, so 0.2 stays; the
   choice between 0.2 and 0.3 hangs on 0.28 points of strict precision
-  (`benchmarks/results/translate_weights_heldout.md`). A second NCBI date or
+  (`experiments/gtdb_to_ncbi/results/translate_weights_heldout.md`). A second NCBI date or
   GTDB release would show whether a guard between 0.2 and 0.5 is stable.
 - **`cap=True` as a default for GTDB → NCBI?** It is measured now: at the
   default it raises strict precision by 0.8 points leaving a species out and 0.4
   leaving a genome out, at no cost in yield (and by much more without abstention),
-  but it hides information (nothing finer than the node asked). It is off; decide
-  whether it should be on for naming.
-- **A benchmark for GTDB release → release.** It uses `consensus.FALLBACK`
-  (0.9, plain voting, no ladder) with nothing measured. NCBI → GTDB was measured
-  (`benchmarks/ncbi_to_gtdb.py`) and keeps the fallback: nothing beat it on the
-  held-out halves. What remains from it is that an NCBI species spread over
+  but it hides information (nothing finer than the node asked). It is off for
+  GTDB → NCBI (and NCBI → GTDB); it is on between two GTDB releases, where it was
+  measured and entered. Decide whether it should be on for naming.
+- **NCBI → GTDB keeps the fallback** (`experiments/ncbi_to_gtdb`): nothing beat
+  it on the held-out halves. What remains from it is that an NCBI species spread over
   several GTDB species is answered high (NCBI *E. coli* gives the family
   Enterobacteriaceae at 0.9, 87.8 % of species are answered as species): a feature of the
   data, shown by `details=True`, not a setting.
@@ -57,13 +56,13 @@ here under "Decided against" so they are not re-proposed.
   Metadata Resource (xlsx: `openpyxl` extra or ~50 lines of stdlib
   zipfile+XML); VMR GenBank accessions as `seq` links → ICTV ↔ NCBI.
   Until then, ictv-taxdump releases load through the taxdump reader.
-- **GTDB release-to-release aliases** – derive "old GTDB node now means X"
-  from shared genomes (what `translate` does) and store them as aliases
-  when several releases are in one file. gtdb-taxdump does this with a
-  parent-change heuristic.
-- **Defaults per conversion** – every new pair gets a benchmark in
-  `benchmarks/` and an entry in `consensus.DEFAULTS` (today only gtdb → ncbi is
-  measured).
+- **GTDB aliases in `merged.dmp`** – `gtdb:232+aliases:226` derives "old GTDB
+  node now means X" from shared genomes and stores it as an alias, but
+  `export-taxdump` does not write these to `merged.dmp` (GTDB's ids are names,
+  not numbers; the taxdump export would need a number for each).
+- **Defaults per conversion** – every new pair gets an experiment in
+  `experiments/` and an entry in `consensus.DEFAULTS` (today gtdb → ncbi and
+  gtdb → gtdb are entered; ncbi → gtdb is measured and keeps the fallback).
 
 ## Reproducibility
 

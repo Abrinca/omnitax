@@ -43,7 +43,7 @@ agents and reviewed by a human, one real downstream user (sylphd), on PyPI.
 - A "Translation" page explaining the method (votes through shared keys,
   weights per leaf, abstention of placeholder votes, threshold) and showing
   the GTDB → NCBI results (per-rank precision/recall tables, GlobDB example,
-  what was and was not measured), linking benchmarks/.
+  what was and was not measured), linking experiments/.
 
 ## Is it realistic?
 
@@ -86,7 +86,7 @@ maintenance of many loaders.
   Greengenes2 pair, comparison with gtdb_to_taxdump's `ncbi-gtdb_map.py` as an
   external baseline (multitax's rule is in the benchmark as `top=`).
 - The method and the results are on the translation page of the docs
-  (`docs/guides/translation.md`); the results are committed in `benchmarks/results/`.
+  (`docs/guides/translation.md`); the experiments, with their results, are in `experiments/`.
   The held-out check (a split by phylum) does not support the abstention guard of 0.2
   that the default uses (it picks 0.3 on one half and 0.2 on the other); see ROADMAP.md.
 
