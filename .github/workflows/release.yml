@@ -1,0 +1,37 @@
+name: Release
+
+# A tag vX.Y.Z builds the package and publishes it to PyPI through Trusted
+# Publishing (no token: PyPI trusts this workflow file in the `pypi` environment).
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  pypi:
+    if: github.repository == 'Abrinca/omnitax'
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/project/omnitax/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.3.2
+      - name: The tag is the version of the package
+        run: test "v$(uv run --locked python -c 'import omnitax; print(omnitax.__version__)')" = "$GITHUB_REF_NAME"
+      - name: Run the suite
+        run: uv run --locked pytest -q
+      - name: Build
+        run: uv build
+      - name: The built wheel installs and starts
+        run: uv run --isolated --no-project --with dist/*.whl omnitax --version
+      - name: Publish
+        run: uv publish

@@ -3,8 +3,8 @@
 What omnitax is trying to be, how the docs should present it, and what is
 still missing for each goal. Concrete future items live in ROADMAP.md.
 
-Status at the time of writing: about 7 hours of work, written with LLM coding
-agents, one real downstream user (sylphd), not yet released.
+Status at the time of writing (first release, 0.1.0): written with LLM coding
+agents and reviewed by a human, one real downstream user (sylphd), on PyPI.
 
 ## Goals
 
@@ -72,17 +72,20 @@ maintenance of many loaders.
   temporary SQLite file (NCBI about 1.2 GB, in RAM if `/tmp` is a RAM
   disk; `$OMNITAX_TMPDIR` moves it) and an edit is a rebuild (NCBI about
   90 s). Missing: authentication beyond passing headers, Windows (Unix
-  sockets), packaging (PyPI, CI).
+  sockets), macOS.
 
 ### 3. Translation
 - Measured: GTDB 232 → NCBI 2026-11 (bacteria and archaea; leave-one-
   species-out and leave-one-genome-out; per-rank precision/recall) and a
   real GlobDB regression check.
-- Not measured: NCBI → GTDB, GTDB release → release, eukaryotes and viruses,
-  any SILVA / OTT / Greengenes2 pair, comparison with gtdb_to_taxdump's
+- Not measured: NCBI → GTDB, GTDB release → release, a ladder with a kingdom,
+  `cap`, eukaryotes and viruses, any SILVA / OTT / Greengenes2 pair, comparison with gtdb_to_taxdump's
   `ncbi-gtdb_map.py` as an external baseline (multitax's rule is in the
   benchmark as `top=`).
-- No docs page yet that presents method and results.
+- The method and the GTDB → NCBI results are on the translation page of the docs
+  (`docs/guides/translation.md`); the results are committed in `benchmarks/results/`.
+  Held-out check (a split by phylum, `translate_weights_heldout.md`) did not select
+  the abstention guard of 0.2 that the default uses; see ROADMAP.md.
 
 ### 4. Changing taxonomies
 - Done: `apply` (overlay files or Python data), `subset`/`prune`, taxdump
@@ -98,6 +101,7 @@ maintenance of many loaders.
   summaries), archives for SILVA / OTT versions.
 
 ### Release readiness
-- Final review round (review → refactor → test pruning → docs check).
-- CI, PyPI, docs deployment, a versioning and deprecation policy.
-- More real users and real data than sylphd.
+- Done: the review round, CI (tests on Python 3.12 to 3.14, lint, docs build), docs
+  deployment (GitHub Pages), the PyPI release through Trusted Publishing.
+- Missing: a versioning and deprecation policy (APIs may change before 1.0), more
+  real users and real data than sylphd.

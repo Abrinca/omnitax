@@ -2,7 +2,7 @@
 
 Biological taxonomies (NCBI, GTDB and a few more) as Python objects, in one SQLite file or behind a small server, with a benchmarked way to translate between NCBI and GTDB.
 
-> **Please read first.** omnitax was written with LLM coding agents and reviewed by a human. It is largely untested in practice: it has one real user so far ([sylphd](https://github.com/Abrinca/sylphd)), and it has not been released. APIs may change before 1.0. It runs on Linux only for now. Check results on your own data before you rely on them.
+> **Please read first.** omnitax was written with LLM coding agents and reviewed by a human. It is largely untested in practice: it has one real user so far ([sylphd](https://github.com/Abrinca/sylphd)). APIs may change before 1.0. It runs on Linux only for now. Check results on your own data before you rely on them.
 
 ## Goals
 
@@ -22,15 +22,13 @@ Biological taxonomies (NCBI, GTDB and a few more) as Python objects, in one SQLi
 
 ## What does not work yet
 
-SILVA, Greengenes2 and Open Tree cannot be translated to anything (no loader makes links for them). Not supported: native ICTV, GBIF, Catalogue of Life, UNITE, PR2, LTP, RDP, BOLD. Linux only: Windows and macOS are not supported. No PyPI release. See the [roadmap](ROADMAP.md).
+SILVA, Greengenes2 and Open Tree cannot be translated to anything (no loader makes links for them). Not supported: native ICTV, GBIF, Catalogue of Life, UNITE, PR2, LTP, RDP, BOLD. Export is a taxdump or a table; there is no Newick or QIIME-style output. Linux only: Windows and macOS are not supported. See the [roadmap](https://github.com/Abrinca/omnitax/blob/main/ROADMAP.md).
 
 ## Install
 
-Not on PyPI yet. From a clone or GitHub:
-
 ```bash
-uv add git+https://github.com/Abrinca/omnitax                 # the library (needs only httpx)
-uv tool install 'omnitax[server] @ git+https://github.com/Abrinca/omnitax'   # also `omnitax serve`
+uv add omnitax                           # the library (needs only httpx); or: pip install omnitax
+uv tool install 'omnitax[server]'        # the command line, with `omnitax serve`
 ```
 
 Python 3.12 or newer.

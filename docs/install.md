@@ -1,11 +1,11 @@
 # Install
 
-omnitax is not on PyPI yet and runs on Linux only (see the [roadmap](https://github.com/Abrinca/omnitax/blob/main/ROADMAP.md)). Install it from GitHub:
+omnitax is on [PyPI](https://pypi.org/project/omnitax/) and runs on Linux only (see the [roadmap](https://github.com/Abrinca/omnitax/blob/main/ROADMAP.md)):
 
 ```bash
-uv add git+https://github.com/Abrinca/omnitax                                # in a project
-uv tool install 'omnitax[server] @ git+https://github.com/Abrinca/omnitax'   # the command line, with the server
-pip install git+https://github.com/Abrinca/omnitax                           # or with pip
+uv add omnitax                           # in a project
+uv tool install 'omnitax[server]'        # the command line, with the server
+pip install omnitax                      # or with pip
 ```
 
 | Install | For | Brings |

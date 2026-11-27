@@ -4,17 +4,51 @@ Possible future developments, with the context needed to pick them up later.
 Decided items move to the changelog when they are done; rejected ideas stay
 here under "Decided against" so they are not re-proposed.
 
-## Before the first release
+## After the first release
 
-- **Final review round**: technical review and refactor are done (see the changelog); left: prune unnecessary tests → docs correctness check
-  (every page against the code; remove claims about unsupported taxonomies, e.g. in `docs/guides/python-api.md`; credit get-tax-info next to
-  sylphd and multitax).
-- **CI/CD, tags, PyPI** – on hold until the owner says so. When it comes: one
-  fast job, Linux only, one Python version, no network tests.
-
-**Platform scope: Linux only until omnitax is near-complete.**
+- **Platform scope: Linux only until omnitax is near-complete** (see "Later: other platforms").
 - **sylphd switch** – sylphd pins omnitax by path today (expected commit in
-  a comment); becomes a real pin once omnitax is on GitHub/PyPI.
+  a comment); it can move to a real pin on PyPI.
+- **A versioning and deprecation policy** before 1.0.
+
+## Open decisions and checks from the first release
+
+- **Re-decide the GTDB → NCBI abstention guard (0.2).** The held-out check
+  (tuned on half of the GTDB phyla, judged on the other half:
+  `benchmarks/results/translate_weights_heldout.md`) does not select 0.2: the
+  criteria pick either no guard (precision ≥ 95 %) or threshold 0.8 with guard 0.5
+  (strict precision ≥ 80 %), and the default does about as well on the held-out
+  half as the picks do. 0.2 stays as a judgement about single answers; decide
+  whether to keep it, move it, or drop abstention, and say so in
+  `docs/guides/translation.md` and `consensus.DEFAULTS`.
+- **Benchmarks for NCBI → GTDB and for GTDB release → release.** Both use
+  `consensus.FALLBACK` (0.9, plain voting, no ladder) with nothing measured.
+  NCBI → GTDB is known to answer high when an NCBI species is spread over several
+  GTDB species: NCBI *Escherichia coli* (562) gives the family Enterobacteriaceae
+  at 0.9 and `s__Escherichia coli` at `threshold=0.5` (NCBI 2026-11-26, GTDB 232;
+  `ncbi.translate("562", gtdb, details=True)`). The case is not in a committed
+  result: add it to `benchmarks/clades.py`, with the numbers, before quoting
+  figures in the docs.
+- **A leave-out benchmark with a kingdom ladder.** The measured ladder is GTDB's
+  seven ranks, which cannot answer at NCBI's kingdom. The GlobDB run shows how
+  many answers would move; precision and recall at kingdom are not measured.
+- **A measurement of `cap`.** `cap=True` is documented, its effect on precision
+  is not in the current benchmark.
+- **The wire format is positional and `API_VERSION` must match exactly.** A
+  client refuses a server with another version, and adding a field to a record
+  breaks older clients. Decide before 1.0: named fields, or a version range.
+- **Migration path for layout changes.** The layout number is a CRC of the DDL
+  and a file of another layout is refused; the only path is to rebuild
+  (NCBI about 90 s, plus the downloads). A `omnitax migrate` is possible for
+  simple changes, not worth it while layouts change.
+- **Readers leave `-wal` and `-shm` side files** beside a file they opened. They
+  hold nothing that is not in the file, but they surprise people who copy the
+  file; closing the last reader could checkpoint and remove them.
+- **`--source-url gtdb-links=`** is not supported (the metadata of `+gtdb:` can
+  only be given as `--file gtdb-links=`). Either support it or keep the error.
+- **NCBI archive dates are validated only at download time.** The nearest-dates
+  error comes from the download; a date is not checked earlier (for example when
+  the specs are parsed, before anything is fetched).
 
 ## Taxonomies and translation
 
@@ -39,7 +73,7 @@ here under "Decided against" so they are not re-proposed.
   when several releases are in one file. gtdb-taxdump does this with a
   parent-change heuristic.
 - **Defaults per conversion** – every new pair gets a benchmark in
-  `benchmarks/` and an entry in `core.DEFAULTS` (today only gtdb → ncbi is
+  `benchmarks/` and an entry in `consensus.DEFAULTS` (today only gtdb → ncbi is
   measured).
 
 ## Reproducibility

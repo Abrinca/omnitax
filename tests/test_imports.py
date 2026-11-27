@@ -24,7 +24,7 @@ def test_import_omnitax_loads_no_third_party_package() -> None:
         print(omnitax.__version__, loaded)
         """
     )
-    assert out == "0.2.0 []"
+    assert out.endswith(" []")
 
 
 def test_the_client_side_needs_no_server_packages() -> None:

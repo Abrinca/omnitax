@@ -192,7 +192,7 @@ loaded, hashed again with the recipe, has all 20,850 of its ids.  No native ICTV
 **Overlays** (`omnitax.overlay`).  Changes kept as data and applied again to every new version: the format of the `custom` loader in `nodes.tsv` (`id parent rank name`, `parent_name` guard, other columns are
 attributes), `links.tsv` (`key node kind name source`) and `remove.tsv`.  Declarative: a new id adds a node, an existing id changes it, so applying twice or in another order gives the same taxonomy (a JSON operation
 log was rejected: no comments, not spreadsheet friendly).  `_Apply` stages every change on the base's nodes and aliases (in memory; names and links stay streams), collects **every** problem with its file and line, and only
-then lets the rows through, so the SQLite write (one transaction, `.part` + rename for a new file) never starts on a bad overlay.  Rules: merged parents followed (info), deleted or unknown parent, `parent_name` mismatch, numeric new
+then lets the rows through, so the SQLite write (one transaction, `FILE.PID.RANDOM.part` + rename for a new file) never starts on a bad overlay.  Rules: merged parents followed (info), deleted or unknown parent, `parent_name` mismatch, numeric new
 ids in a taxonomy of numbers (the majority of ids are digits), merged or deleted ids, cycles, nodes with children removed (an error unless the overlay deals with the children: the least surprising, nothing moves silently),
 links to missing nodes; changes to the base's own nodes are one summary warning (a count and three examples; each at DEBUG); `uninformative.tsv` / `apply(uninformative=)` extend `meta["uninformative"]`, the list the loader of a taxonomy declares (NCBI's three nodes: the one NCBI fact that was a constant in `core`) and `Taxonomy.uninformative` reads.  `Taxonomy.apply(overlay)` and `omnitax build --overlay` (repeatable); the files' sha256 are in the provenance with `"role": "overlay"`.  Links
 keep the order they were given in (`link.seq`), which makes the taxdump export of a file the same as that of the files it came from.  In a taxdump, nodes with ids that are not numbers of an otherwise numeric
@@ -279,7 +279,7 @@ system's: on this Fedora `/tmp` is a RAM disk, so NCBI's ~1.2 GB sit in memory, 
 the store, and so the file, alive) and at exit.  `path=` keeps the file there instead, as `omnitax build` does (`cmd_build` is `load(..., path=, fuzzy=)`); `fuzzy` defaults to off for a temporary file
 and on for `path`.  `Taxonomy(store)` reads kind, version and provenance from the store (`Store.kind`, `Store.version`), so a taxonomy is the same object whether it was built, opened or connected.
 
-Why a file and not `sqlite3.connect(":memory:")`: `connect()` gives every thread its own read-only connection by path and notices a replaced file by its inode; a plain in-memory database
+Why a file and not `sqlite3.connect(":memory:")`: a store opens read-only connections to a file by path (lent to the calls and streams that need one) and notices a replaced file by its identity; a plain in-memory database
 exists for one connection, which would need a second, locked single-connection code path, and a shared-cache one is discouraged by SQLite, cannot be `mode=ro` and vanishes with its last
 connection.  A temporary file has the one code path of a persistent file, works with threads, can be passed to `serve` as it is, and is copied to a new path by `VACUUM INTO` in `save()`, with the trigram index added to the copy when the caller asks for `fuzzy` and the file has none (NCBI: 6 s against 65 s for a rebuild).  What it costs: an edit is a rebuild (GTDB seconds, NCBI about 90 s), so edits are batched in one `apply(nodes=, links=, remove=)`, and a read of a
 local taxonomy is a SQL query where it was a dict lookup (the record cache of `SqliteStore` and the nested intervals keep that small).  The word index stays (prefix search needs it);
@@ -298,19 +298,21 @@ the number of genomes behind it):
   `ValueError`.
 * Ties are broken the same way everywhere, so the input order never matters: the deeper node, then
   (for `threshold`) the heavier, then the smaller id.
-* `min_informative=f` (**0.2 by default**; `False`: off; `top=` has none and ignores it): **abstention**.  Votes on informal species are lifted to their nearest
+* `min_informative=f` (off by default in `consensus`; `translate` turns on 0.2 for GTDB → NCBI; `False`: off; `top=` has none): **abstention**.  Votes on informal species are lifted to their nearest
   formal ancestor (with `ranks`, to the nearest ancestor of one of them), and when a node X is judged the votes whose node is a *proper
   ancestor* of X are not in X's total (they say nothing below their node); votes in other branches still count against, and the weight
   left must be at least `f` of all the weight (the guard against one informative vote among many placeholders).
   Passing means `support(X) > threshold * (total - abstaining(X))`, which is monotone down the tree (a failing node fails all its descendants),
   so the deepest passing node is found among `where[id] = (depth, abstaining weight)` of one pass over the vote paths.  `top=` has no
-  abstention (it is a different rule: a fixed share of the heaviest votes), so `top=` forces it off instead of raising now that the default is on; `lca` is plain.  A `Placement` has the
+  abstention (it is a different rule: a fixed share of the heaviest votes), so `top=` with a `min_informative` other than `False` is a `ValueError`; `lca` is plain.  A `Placement` has the
   `support`, the informative `total` and the `abstained` weight.  The benchmark (below) picked the guard and the default, and shows precision and recall per rank.
   `threshold` stays 0.9 (naming, precision first); for placing novel genomes 0.8 is the recommended value (benchmark README).
-* **Defaults per conversion.**  `translate` reads `threshold` and `min_informative` from `consensus.DEFAULTS[(source kind, target kind)]`, falling back to `consensus.FALLBACK`
-  (`consensus` always uses the fallback); the signature defaults are `None` (= from the table; `min_informative=False` is off).  Only measured conversions are entered, each
-  with the benchmark that measured it: today `("gtdb", "ncbi")` = 0.9 / 0.2, measured on GTDB 232 → NCBI 2026-11 (bacteria and archaea, leave-one-species-out and
-  leave-one-genome-out; [benchmarks/](https://github.com/Abrinca/omnitax/tree/main/benchmarks)).  NCBI → GTDB and GTDB release → release were not measured and use the fallback, which has the same values.
+* **Defaults per conversion.**  `translate` reads `threshold`, `min_informative`, `ranks` and the exclusion of the target's uninformative nodes from
+  `consensus.DEFAULTS[(source kind, target kind)]`, falling back to `consensus.FALLBACK` (`consensus` always uses the fallback: threshold 0.9, plain voting, no ladder, nothing excluded);
+  the signature defaults are `None` (= from the table; `min_informative=False`, `ranks=()` and `exclude=()` are off).  Only measured conversions are entered, each
+  with the benchmark that measured it: today `("gtdb", "ncbi")` = threshold 0.9, `min_informative` 0.2, `ranks=GTDB_RANKS`, uninformative nodes excluded (the whole entry is the measured configuration),
+  measured on GTDB 232 → NCBI 2026-11 (bacteria and archaea, leave-one-species-out and
+  leave-one-genome-out; [benchmarks/](https://github.com/Abrinca/omnitax/tree/main/benchmarks)).  NCBI → GTDB and GTDB release → release were not measured and use the fallback.
   `Taxonomy.defaults_for(other)` shows what applies.  Translation needs keys that both taxonomies share (today genome accessions: NCBI assemblies, GTDB),
   so SILVA, Greengenes and OTT cannot be translated yet.
 * `exclude`: subtrees whose members do not vote (for NCBI: *unclassified
@@ -414,7 +416,7 @@ nodes of the clade's rank; `details=True` gives that set with weights.
 **Metadata** (`Rows.meta`, `Taxonomy.meta`, the `meta` column of the `taxonomy` table, `GET
 /{taxonomy}/meta`): NCBI's division and genetic code tables, with ids as strings (JSON); a node's attrs
 hold the ids, so a genetic code is `tax.meta["genetic_codes"][str(t.attrs["genetic_code"])]`.  No NCBI
-specific property on `Taxon`: it stays generic.  The layout number of a file (`PRAGMA user_version`) is **derived from the DDL** (`omnitax.schema.LAYOUT`, a CRC of the tables, indexes and index templates), so any change of the layout refuses the files of the old one at open (`LayoutError`) and nobody has to remember to bump it.
+specific property on `Taxon`: it stays generic.  The layout number of a file (`PRAGMA user_version`) is **derived from the DDL** (`omnitax.schema.LAYOUT`, a CRC of the tables, indexes and index templates with comments and white space left out), so any change of the layout refuses the files of the old one at open (`LayoutError`) and nobody has to remember to bump it.
 
 **Not done:** multitax's `latest` column of `write`: for a node of the taxonomy it is the node itself
 (merged ids are aliases, which `many` resolves), so the column would only repeat `id`.
@@ -446,7 +448,11 @@ would have been 400 MB of 1.1 GB; now it is a few thousand rows), and `name` hol
 too, so one index serves exact, prefix and synonym search and `Taxon.names` is one query.  The fuzzy
 index (FTS5 words, vocabulary, trigrams) is per taxonomy, in tables named after its id.
 
-Reads: one read-only connection per thread; `ancestors` and `children` walk the tree one level per query for all ids
+Reads: a store keeps a few idle read-only connections (`IDLE_CONNECTIONS`) and lends one to each call; a stream keeps its connection until it ends.  What a store knows of its taxonomy
+(its row id, the ids of its name classes and link sources, the record cache) is a `_View` of the file, and every call first checks that the file is still the one the view was made of (same device,
+inode and modification time; the taxonomy still there with the same row id).  If the file was written again or renamed over, the next call makes a new view and the old one is retired: calls and streams
+that are running finish on the file they began on.  A taxonomy that is gone is a `KeyError`, a replacement between two steps of one call a `FileChanged` (the call retries once itself).
+Files are opened `mode=ro` with `query_only`; one on a medium that cannot be written is opened `immutable`.  `ancestors` and `children` walk the tree one level per query for all ids
 at once (measured faster than a recursive CTE per id and sharing work between lineages; a store keeps the records it fetched, up to 100,000, so that
 the upper levels, which every lineage passes through, are fetched once: a `consensus` over a file went from 8 times slower than the dicts it replaced to about 3 times);
 `links_under` and `subtree` are one range of `node_by_lft`; the
@@ -454,9 +460,10 @@ the upper levels, which every lineage passes through, are fetched once: a `conse
 taxonomy for `children`.
 
 Writes: one transaction per taxonomy, replacing an existing `kind:version` inside it.  A new file is
-written as `FILE.part` without a journal and renamed; an existing file keeps its rollback journal
-and takes the lock only for the commit, and is `VACUUM`ed afterwards when a taxonomy was replaced.  The secondary indexes are created after the
-bulk insert of a new file.
+written as `FILE.PID.RANDOM.part` (a name of its own, so two builds of one path do not meet) without syncs and with the journal in memory, switched to WAL, flushed (`fsync`) and renamed into place
+(then the directory is synced).  Files stay in WAL mode, so readers and the one writer do not wait for each other; a second writer waits 60 seconds and then fails.  An existing file is written in one
+transaction and `VACUUM`ed afterwards when a taxonomy was replaced (a failing `VACUUM` is a warning, not a failed write).  A reader that only reads leaves `-wal` and `-shm` files beside the file
+(see the [database reference](../reference/database.md#concurrency-and-the-side-files)).  The secondary indexes are created after the bulk insert of a new file.
 
 ## Server
 
@@ -468,7 +475,8 @@ which can be mounted anywhere without shared names.  Endpoints mirror the store 
 `POST /{taxonomy}/nodes`,
 `/ancestors`, `/children`, `/names`, `/search`, `/links` (a kind and bases), `/links_under` (`GET /{taxonomy}/links_under?id=`, NDJSON like `subtree`, so any size) and
 `GET /{taxonomy}/meta`, `GET /{taxonomy}/rank/{rank}` and `GET /{taxonomy}/rows/{nodes,names,aliases,links}` as NDJSON (four independent streams, because
-`Rows` has four independent iterables; `--no-export` refuses them).  Algorithms run in the client.
+`Rows` has four independent iterables; `--no-export` refuses them).  Algorithms run in the client.  The status of a stream is sent with its first chunk: a file that cannot be read at the start is a `503`; a
+failure later just ends the response (see [Errors](../reference/http-api.md#errors) for the statuses: an unknown taxonomy is a `404`, a file that is missing, locked, replaced or of another layout a `503` that the client retries).
 
 `ancestors` answers `{lineages: {id: [ids]}, nodes: {id: record}}`: every node once, since lineages
 share most of theirs.  `ancestors(ids, attrs=True)` takes a hint: algorithms that only need
