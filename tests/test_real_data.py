@@ -102,6 +102,30 @@ def test_ncbi_merged_and_deleted_ids(ncbi) -> None:
     assert ncbi.get("28248") is not None and "13137" in ncbi  # a merged id answers as the node it was merged into
 
 
+@pytest.mark.parametrize("kind", ["sqlite", "remote"])
+def test_real_ncbi_lineages_and_names_of_on_both_backends(ncbi, kind, tmp_path) -> None:
+    from conftest import client_for_app
+
+    from omnitax.remote import RemoteStore
+    from omnitax.server import create_app
+
+    path = tmp_path / "ncbi.sqlite"
+    ncbi.save(str(path), fuzzy=False)
+    tax = omnitax.open(path) if kind == "sqlite" else omnitax.Taxonomy(RemoteStore(client_for_app(create_app(path))))
+    try:
+        batch = ["562", "13137", "28248", "115", "1200751", "nope", 562, 13137, "562", tax["562"], tax["13137"]]
+        for ranks in (None, GTDB_RANKS, ("domain", "kingdom", "phylum", "genus", "species")):
+            assert tax.lineages(batch, ranks=ranks) == [tax[i].lineage(ranks) if tax.get(i) is not None else None for i in batch]
+        assert tax.lineages(["13137"])[0] == tax["28248"].lineage()
+        assert tax.lineages(["115", "nope"]) == [None, None]
+        assert tax.names_of(batch) == [tax[i].names if tax.get(i) is not None else None for i in batch]
+        assert tax.names_of(["13137"])[0] == tax["28248"].names
+        assert tax.names_of(["115", "nope"]) == [None, None]
+        assert tax.lineages([]) == [] and tax.names_of([]) == []
+    finally:
+        tax.close()
+
+
 def test_ncbi_homonyms_and_unique_names(ncbi) -> None:
     assert [t.id for t in ncbi.lookup(["Morus"])["Morus"]] == ["3497", "37577"]  # a plant genus and a bird genus
     assert [t.id for t in ncbi.search("Morus <birds>", match="exact", classes=["unique name"])] == ["37577"]

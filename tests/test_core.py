@@ -71,6 +71,69 @@ def test_names(ncbi, tree) -> None:
     assert tree["a1"].names == [("Alpha one", "name")]
 
 
+def test_lineages_and_names_of_match_single_id_calls(ncbi, tree) -> None:
+    assert ncbi.lineages([]) == [] and ncbi.lineages([], GTDB_RANKS) == [] and ncbi.names_of([]) == []
+    batch = ["562", "12", "777", "nope", 562, 12, ncbi["562"], ncbi["12"], "83333", "562", "nope"]
+    for ranks in (None, GTDB_RANKS, ()):
+        got = ncbi.lineages(batch, ranks=ranks)
+        expected = [ncbi[i].lineage(ranks) if ncbi.get(i) is not None else None for i in batch]
+        assert got == expected
+        assert got[0] == got[1] == got[4] == got[5] == got[6] == got[7] == got[9]  # current, merged, int, Taxon, duplicates
+        assert got[2] is None and got[3] is None and got[10] is None  # deleted and unknown
+    assert ncbi.lineages(i for i in ["562", "12", "nope"]) == ncbi.lineages(["562", "12", "nope"])
+    assert ncbi.lineages(["562"])[0][-1].attrs["genetic_code"] == 11
+
+    names = ncbi.names_of(batch)
+    assert names == [ncbi[i].names if ncbi.get(i) is not None else None for i in batch]
+    assert names[0] == names[1] == names[4] == names[5] == names[6] == names[7] == names[9]
+    assert names[2] is None and names[3] is None and names[10] is None
+    assert names[0] is not names[4]  # duplicate entries are independent lists
+    assert tree.names_of(["a1", "nope"]) == [[("Alpha one", "name")], None]
+
+    # A node with no names at all (empty name and no extra names) gives [], not None
+    from omnitax.store import Rec, Rows
+
+    blank = Taxonomy.build(Rows([Rec("blank", None, "no rank", "")]), "empty", "t")
+    assert blank.names_of(["blank", "nope"]) == [[], None] and blank["blank"].names == []
+    blank.close()
+
+
+def test_lineages_and_names_of_make_one_store_call(ncbi, monkeypatch) -> None:
+    calls: list[tuple[str, list[str]]] = []
+    for method in ("nodes", "ancestors", "names"):
+        orig = getattr(ncbi.store, method)
+
+        def spy(ids, _m=method, _orig=orig):
+            calls.append((_m, list(ids)))
+            return _orig(ids)
+
+        monkeypatch.setattr(ncbi.store, method, spy)
+
+    batch = ["562", "12", "777", "nope", "562", 12]
+    ncbi.lineages(batch, ranks=GTDB_RANKS)
+    assert calls == [("ancestors", ["562", "12", "777", "nope"])]
+    calls.clear()
+    ncbi.names_of(batch)
+    assert calls == [("names", ["562", "12", "777", "nope"])]
+
+
+def test_lineages_and_names_of_large_batches_over_max_batch(ncbi) -> None:
+    # More than RemoteStore.max_batch (1000) distinct ids, with real/merged/deleted ids across every chunk
+    batch = [f"missing-{i}" for i in range(2500)]
+    if hasattr(ncbi.store, "max_batch"):
+        assert len(batch) > ncbi.store.max_batch
+    for pos, ident in ((0, "562"), (500, "12"), (999, "777"), (1000, "83333"), (1500, "12"), (2000, "9606"), (2499, "561")):
+        batch[pos] = ident
+    expected_lineages = {i: ncbi[i].lineage(GTDB_RANKS) if ncbi.get(i) is not None else None for i in ("562", "12", "777", "83333", "9606", "561")}
+    expected_names = {i: ncbi[i].names if ncbi.get(i) is not None else None for i in ("562", "12", "777", "83333", "9606", "561")}
+    got_lineages = ncbi.lineages(batch, ranks=GTDB_RANKS)
+    got_names = ncbi.names_of(batch)
+    assert len(got_lineages) == 2500 and len(got_names) == 2500
+    for pos, ident in enumerate(batch):
+        assert got_lineages[pos] == expected_lineages.get(ident)
+        assert got_names[pos] == expected_names.get(ident)
+
+
 def test_tree_walks(ncbi) -> None:
     assert ncbi[561].parent.id == "2" and ncbi[1].parent is None
     assert {t.id for t in ncbi[561].children} == {"562", "564", "999"}

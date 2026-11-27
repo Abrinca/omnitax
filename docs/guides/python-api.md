@@ -52,6 +52,9 @@ t.closest(ranks=["species", "genus"], formal=True)   # nearest one; formal skips
 t.leaves(), t.descendants()
 t.names                              # [(name, class)]: its own name, then synonyms, common names, ...
 ncbi.many(["562", "12", "nope"])     # one batch; merged ids give the current node, unknown gives None
+ncbi.lineages(["562", "12", "nope"]) # one batch; each entry is t.lineage(), None for unknown or deleted
+ncbi.lineages(["562", "12", "nope"], ranks=omnitax.GTDB_RANKS)   # one slot per rank, None where missing
+ncbi.names_of(["562", "12", "nope"]) # one batch; each entry is t.names, None for unknown or deleted
 ncbi.status(["562", "12", "nope"])   # one batch: what each id is (see below)
 ncbi.lookup(["Homo sapiens", "Morus"])   # {name: [Taxon, ...]}: the nodes each name names exactly (Morus: several)
 ncbi.of_rank("genus")                # every node of a rank, streamed
@@ -303,5 +306,5 @@ Give at most one of `db`, `url` and `socket`. Without any, the environment decid
 - `timeout=` and `retries=` apply to servers. `retries` is how often a `429` or `503`, which a reverse proxy sends, is retried after its `Retry-After`. A server of another [API version](../reference/http-api.md#taxonomies) is refused.
 - `prefix="/taxonomy"` is the path the server's routes are mounted under, for a [server mounted in your own app](../commands/serve.md#mounting-into-your-own-app). On a socket it is the whole path; on a URL it comes after the URL's own path.
 - `headers={"Authorization": "Bearer ..."}` is sent with every request to a server and replaces a default of the same name. It is for what sits in front of the server (a token, proxy credentials); omnitax keeps the values out of its errors.
-- A remote taxonomy costs one request per batch, never one per node: `tax.many(ids)`, `tax.consensus(ids)` and `tax.lca(ids)` are a few requests however many ids they take. Walking a tree node by node is slower than on a file; prefer the batched calls, or `tax.subset(...)` into a local taxonomy.
+- A remote taxonomy costs one request per batch, never one per node: `tax.many(ids)`, `tax.lineages(ids)`, `tax.names_of(ids)`, `tax.consensus(ids)` and `tax.lca(ids)` are a few requests however many ids they take. Walking a tree node by node is slower than on a file; prefer the batched calls, or `tax.subset(...)` into a local taxonomy.
 - `omnitax.client.Client` is the HTTP transport, `omnitax.remote.RemoteStore` the store on top of it, `omnitax.sqlite.SqliteStore` the file's; all implement the `Store` protocol of `omnitax.store`. `omnitax.consensus` has the voting and `omnitax.links` the key rules.

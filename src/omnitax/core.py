@@ -175,8 +175,7 @@ class Taxon:
         if root is not None:
             start = next((i for i, r in enumerate(chain) if r.id == _id(root)), None)
             chain = chain[start:] if start is not None else []
-        recs = chain if ranks is None else _slots(chain, ranks)
-        return [self.taxonomy._taxon(r) if r else None for r in recs]  # type: ignore[return-value]
+        return self.taxonomy._lineage_taxa(chain, ranks)
 
     def lineage_string(self, ranks: Sequence[str] = GTDB_RANKS, sep: str = ";", prefixes: bool = True, fill: bool = False) -> str:
         """The names of the lineage on ``ranks``, root first: ``d__Bacteria;p__Pseudomonadota;...;s__Escherichia coli``,
@@ -300,6 +299,10 @@ class Taxonomy:
     def _taxon(self, rec: Rec) -> Taxon:
         return Taxon(self, rec)
 
+    def _lineage_taxa(self, chain: Sequence[Rec], ranks: Sequence[str] | None) -> list[Taxon] | list[Taxon | None]:
+        recs = chain if ranks is None else _slots(chain, ranks)
+        return [self._taxon(r) if r else None for r in recs]  # type: ignore[return-value]
+
     def _derive(self, rows: Rows, provenance: Mapping[str, Any] | None = None) -> Taxonomy:
         return Taxonomy.build(rows, self.kind, self.version, provenance or self._whole_provenance())
 
@@ -334,6 +337,18 @@ class Taxonomy:
         keys = [_id(i) for i in ids]
         found = self.store.nodes(keys)
         return [self._taxon(found[k]) if k in found else None for k in keys]
+
+    def lineages(self, ids: Iterable[Id], ranks: Sequence[str] | None = None) -> list[list[Taxon] | list[Taxon | None] | None]:
+        """Lineages for ``ids`` in one batch, root first (with ``ranks``, one slot per rank, ``None`` where missing); ``None`` where an id is unknown or deleted."""
+        keys = [_id(i) for i in ids]
+        found = self.store.ancestors(list(dict.fromkeys(keys)))
+        return [self._lineage_taxa(found[k], ranks) if k in found else None for k in keys]
+
+    def names_of(self, ids: Iterable[Id]) -> list[list[tuple[str, str]] | None]:
+        """``(name, class)`` lists for ``ids`` in one batch; ``None`` where an id is unknown or deleted."""
+        keys = [_id(i) for i in ids]
+        found = self.store.names(list(dict.fromkeys(keys)))
+        return [list(found[k]) if k in found else None for k in keys]
 
     def status(self, ids: Iterable[Id]) -> list[Status]:
         """What each id is, in one batch (two requests at most): ``current`` (a node), ``merged`` (an old id; its ``taxon`` is the node it

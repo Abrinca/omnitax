@@ -16,6 +16,7 @@ All notable changes to `omnitax` are documented here. The format follows
 
 ### Added
 
+- `Taxonomy.lineages(ids, ranks=None)` and `Taxonomy.names_of(ids)`: lineages and `(name, class)` lists for many ids in one batch, in input order (`None` for unknown or deleted ids, merged ids followed to the current node).
 - `omnitax build gtdb:V+aliases:W` (repeatable): aliases for the names of an older GTDB release that are gone, derived from the genomes both releases have (the node of the same rank that holds more than 0.7 of the weight, from at least two shared genomes; a name that still exists is never aliased). `status`, `lookup` and `diff` use them, and the rule is recorded in `provenance["aliases"]`. The file layout is unchanged.
 - GTDB release → release is measured (214.1 → 232, 226 → 232, 232 → 226).
 
