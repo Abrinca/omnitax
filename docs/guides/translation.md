@@ -23,7 +23,7 @@ For GTDB → NCBI the bare call is the measured configuration: the ladder of ran
 2. **One vote per source leaf.** Take the node in the source taxonomy. Every leaf below it (a GTDB species) votes once, and its vote is split among its genomes. A species with tens of thousands of genomes therefore does not outvote the rest of its genus. Each genome's vote goes to the node it has in the target taxonomy. `weight="genome"` lets every genome vote 1 instead.
 3. **Votes move up.** NCBI files many genomes under placeholders such as "Xanthomonadaceae bacterium" or "Escherichia sp. 4" (`specified_species` is false). These say nothing below their family or genus, so their vote is moved to their nearest formal ancestor. With `ranks=` (the default for GTDB → NCBI) *every* vote, informal or not, goes to its nearest ancestor of one of those ranks: the "unclassified X" nodes between are no taxa, and a strain votes for its species. A vote with no node of those ranks above it says nothing at all and is not counted anywhere but in `Placement.unplaced`. (Only with abstention; plain voting leaves the votes where they are and lifts the answer.)
 4. **Votes above a candidate abstain.** To judge a candidate node, the votes that ended at its *proper ancestors* are left out of its total. They do not count for it and they do not count against it. Votes in other branches still count against. Without this, ten placeholder genomes at the family would stop the genus from ever reaching the threshold.
-5. **The guard.** What is left after abstention must be at least `min_informative` (0.2) of *all* the weight. Otherwise one informative genome among 99 placeholders could name the genus alone.
+5. **The guard.** What is left after abstention must be at least `min_informative` of *all* the weight (0.3 for GTDB → NCBI). Otherwise one informative genome among 99 placeholders could name the genus alone.
 6. **The threshold.** The answer is the deepest node that strictly more than `threshold` (0.9) of the remaining weight has as ancestor-or-self. Ties go to the deeper node, then the heavier, then the smaller id.
 
 Three more options:
@@ -38,7 +38,7 @@ What you do not give is taken from a table by (source kind, target kind):
 
 | conversion | `threshold` | `min_informative` | `ranks` | `exclude` | `cap` |
 |---|---|---|---|---|---|
-| GTDB → NCBI (measured) | 0.9 | 0.2 | `GTDB_RANKS` | `ncbi.uninformative` | off |
+| GTDB → NCBI (measured) | 0.9 | 0.3 | `GTDB_RANKS` | `ncbi.uninformative` | **on** |
 | NCBI → GTDB (measured: nothing beat the plain rule) | 0.9 | off: plain voting | none | nothing | off |
 | GTDB release → GTDB release, either way (measured) | 0.8 | off: plain voting | none | nothing | **on** |
 | every other conversion | 0.9 | off: plain voting | none | nothing | off |
@@ -47,7 +47,7 @@ What you do not give is taken from a table by (source kind, target kind):
 The weight is `"leaf"` everywhere. A default is off with `min_informative=False`, `ranks=()`, `exclude=()` and `cap=False` (`--min-informative off`, `--ranks none`, `--exclude none` and `--no-cap` on the command line); leaving the argument out takes the conversion's default. `top=` replaces the threshold and has no abstention, so `top=` with a `min_informative` other than `False` is a `ValueError` (the ladder and the exclusion still apply).
 
 ```python
-gtdb.defaults_for(ncbi)       # Defaults(threshold=0.9, min_informative=0.2, ranks=GTDB_RANKS, exclude_uninformative=True, cap=False)
+gtdb.defaults_for(ncbi)       # Defaults(threshold=0.9, min_informative=0.3, ranks=GTDB_RANKS, exclude_uninformative=True, cap=True)
 ncbi.defaults_for(gtdb)       # Defaults(threshold=0.9, min_informative=False, ranks=None, exclude_uninformative=False, cap=False)
 gtdb232.defaults_for(gtdb226) # Defaults(threshold=0.8, min_informative=False, ranks=None, exclude_uninformative=False, cap=True)
 ```
@@ -69,7 +69,7 @@ Each default is the result of one experiment: hidden genomes or species whose an
 
 ### GTDB → NCBI
 
-[`experiments/gtdb_to_ncbi`](https://github.com/Abrinca/omnitax/blob/main/experiments/gtdb_to_ncbi/summary.md) measured weights, thresholds, abstention and `cap` on 901,341 genomes; [`experiments/consensus_rule`](https://github.com/Abrinca/omnitax/blob/main/experiments/consensus_rule/summary.md) compared the majority rule with multitax's `top=`. One headline: leaving a species out at threshold 0.9, the genus is right in 95.0 % of answers and found for 32.7 % of the species without abstention, 97.0 and 56.8 % with it (guard 0.2, `experiments/gtdb_to_ncbi/results/translate_weights.md`). The guard of 0.2 is a judgement: the check on held-out halves of the phyla picks 0.3 on one half and 0.2 on the other, so it does not support it. `cap` stays off here because the gain at the default is small and it hides information. Main weakness: abstention lowers strict precision leaving a species out (87.06 → 80.01 % against plain voting at the same threshold), and a species that NCBI has no genomes for is rarely answered at the species rank (precision 45.4 %, recall 2.3 %; `experiments/gtdb_to_ncbi/results/translate_weights.md`).
+[`experiments/gtdb_to_ncbi`](https://github.com/Abrinca/omnitax/blob/main/experiments/gtdb_to_ncbi/summary.md) measured weights, thresholds, abstention and `cap` on 901,341 genomes; [`experiments/consensus_rule`](https://github.com/Abrinca/omnitax/blob/main/experiments/consensus_rule/summary.md) compared the majority rule with multitax's `top=`. One headline: leaving a species out at threshold 0.9, the genus is right in 95.0 % of answers and found for 32.7 % of the species without abstention, 97.2 and 55.8 % with the default (`experiments/gtdb_to_ncbi/results/translate_weights.md`). The guard 0.3 and `cap` are the owner's decision (it was 0.2 and no `cap`): with a kingdom in the ladder the held-out halves and the full set all pick 0.3, but with the seven ranks the halves still disagree (0.3 on one, 0.2 on the other), so the guard is a judgement. Against guard 0.2 without `cap`, strict precision rose from 80.01 to 82.24 % leaving a species out and from 78.74 to 80.30 % leaving a genome out, and the yield fell from 2.85 to 2.81 and from 3.05 to 3.02. The previous behaviour is `min_informative=0.2, cap=False` (`--min-informative 0.2 --no-cap`). Main weakness: abstention lowers strict precision leaving a species out (87.06 → 82.24 % against plain voting at the same threshold), and with `cap` a taxon is never answered by a finer one, so a species that NCBI has no genomes for is never answered at the species rank.
 
 ### NCBI → GTDB
 
@@ -95,7 +95,7 @@ The default rule is a majority-threshold lowest common ancestor written for omni
 
 ### What omnitax adds
 
-omnitax adds weighting by leaf (every source species is one vote, however many genomes it has), abstention for GTDB → NCBI (votes from placeholder names do not count against lower ranks) and `cap` (never answer finer than the taxon asked), which is on by default only between GTDB releases.
+omnitax adds weighting by leaf (every source species is one vote, however many genomes it has), abstention for GTDB → NCBI (votes from placeholder names do not count against lower ranks) and `cap` (never answer finer than the taxon asked), which is on by default for GTDB → NCBI and between GTDB releases.
 
 ## What was not measured
 

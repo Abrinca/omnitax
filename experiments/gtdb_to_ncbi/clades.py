@@ -20,12 +20,17 @@ import omnitax
 from experiments.common import dated
 
 CLADES = ("g__Arenimonas", "g__Ruminococcoides", "o__Aenigmatarchaeales", "g__Thiolapillus")
-#: (label, options of ``translate``); nothing given is the default of the conversion (GTDB -> NCBI: 0.9, leaf, guard 0.2, GTDB_RANKS, the uninformative nodes excluded).
+#: Other named clades (the ones of tests/test_real_data.py and Escherichia): asked with the previous and the present default.
+EXTRA = ("g__Micavibrio", "g__Pseudomonas", "o__Woesearchaeales", "f__Micavibrionaceae", "g__Escherichia", "s__Escherichia coli")
+#: What the library did before the owner's decision: guard 0.2 and no cap.
+PREVIOUS = {"min_informative": 0.2, "cap": False}
+#: (label, options of ``translate``); nothing given is the default of the conversion (GTDB -> NCBI: 0.9, leaf, guard 0.3, cap, GTDB_RANKS, the uninformative nodes excluded).
 SETTINGS = (
-    ("old (0.5, genome, no abstention)", {"threshold": 0.5, "weight": "genome", "min_informative": False}),
-    ("leaf 0.9, no abstention", {"min_informative": False}),
-    ("default (0.9, guard 0.2)", {}),
-    ("0.8, guard 0.2", {"threshold": 0.8}),
+    ("old (0.5, genome, no abstention)", {"threshold": 0.5, "weight": "genome", "min_informative": False, "cap": False}),
+    ("leaf 0.9, no abstention", {"min_informative": False, "cap": False}),
+    ("previous default (0.9, guard 0.2, no cap)", PREVIOUS),
+    ("default (0.9, guard 0.3, cap)", {}),
+    ("0.8, guard 0.3, cap", {"threshold": 0.8}),
     ("default without ladder and exclusion", {"ranks": (), "exclude": ()}),
 )
 RANKS = ("phylum", "class", "order", "family", "genus")
@@ -94,6 +99,18 @@ def main() -> None:
     md = ["## Real clades, GTDB 232 into NCBI\n\nWhat `gtdb.translate(clade, ncbi, ...)` answers; nothing but the options named is given.  `genomes` and `species` are what votes at all (leaf weights split a species' vote among its genomes)."]
     rows = [[clade, *(name(gtdb.translate(clade, ncbi, **opts)) for _, opts in SETTINGS)] for clade in CLADES]
     md.append("### Answers\n\n" + table(["clade", *(label for label, _ in SETTINGS)], rows))
+    rows = []
+    for clade in EXTRA:
+        rows.append([clade, *(name(gtdb.translate(clade, ncbi, **opts)) for _, opts in SETTINGS)])
+    md.append("### Other named clades\n\n" + table(["clade", *(label for label, _ in SETTINGS)], rows))
+    changed = []
+    for clade in (*CLADES, *EXTRA):
+        before = gtdb.translate(clade, ncbi, details=True, **PREVIOUS)
+        after = gtdb.translate(clade, ncbi, details=True)
+        if (before.taxon and before.taxon.id) != (after.taxon and after.taxon.id):
+            fmt = lambda p: f"{name(p.taxon)}; support {p.support:g} of {p.total:g}, abstained {p.abstained:g}"  # noqa: E731
+            changed.append([clade, fmt(before), fmt(after), vote_shares(after, "genus", 3), vote_shares(after, "family", 2)])
+    md.append("### Answers that the guard 0.3 and `cap` changed\n\nPrevious default (guard 0.2, no cap) against the default, with the weight behind each answer and the votes of the default placement (leaf weights, shares of all the weight) at the genus and the family.\n\n" + table(["clade", "previous default", "default", "genus votes", "family votes"], changed or [["(none)", "", "", "", ""]]))
     detail = {}
     rows, shares = [], []
     for clade in CLADES:

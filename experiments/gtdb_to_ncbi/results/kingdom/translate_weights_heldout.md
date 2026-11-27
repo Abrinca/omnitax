@@ -13,9 +13,11 @@ A clade of the walk may still contain genomes of both halves (at the domain, alw
 | half A | genome t=0.5 off | 85.66 | 51.98 | 33.67 | 4.65 |
 | half A | leaf t=0.9 off | 96.23 | 87.70 | 8.52 | 3.44 |
 | half A | leaf t=0.9 f=0.2 | 95.97 | 79.39 | 16.57 | 4.16 |
+| half A | leaf t=0.9 f=0.3 cap | 96.40 | 81.44 | 14.96 | 4.14 |
 | half B | genome t=0.5 off | 84.70 | 48.73 | 35.97 | 4.20 |
 | half B | leaf t=0.9 off | 95.51 | 86.15 | 9.36 | 2.88 |
 | half B | leaf t=0.9 f=0.2 | 95.38 | 79.87 | 15.51 | 3.36 |
+| half B | leaf t=0.9 f=0.3 cap | 95.75 | 82.28 | 13.47 | 3.30 |
 
 ### Leave-one-genome-out, by half
 
@@ -24,9 +26,11 @@ A clade of the walk may still contain genomes of both halves (at the domain, alw
 | half A | genome t=0.5 off | 85.69 | 43.82 | 41.87 | 5.00 |
 | half A | leaf t=0.9 off | 92.04 | 66.76 | 25.28 | 4.20 |
 | half A | leaf t=0.9 f=0.2 | 94.55 | 78.69 | 15.86 | 4.36 |
+| half A | leaf t=0.9 f=0.3 cap | 94.79 | 80.14 | 14.65 | 4.34 |
 | half B | genome t=0.5 off | 83.78 | 39.85 | 43.93 | 4.53 |
 | half B | leaf t=0.9 off | 90.60 | 64.21 | 26.39 | 3.66 |
 | half B | leaf t=0.9 f=0.2 | 93.71 | 78.30 | 15.41 | 3.55 |
+| half B | leaf t=0.9 f=0.3 cap | 93.93 | 79.96 | 13.98 | 3.51 |
 
 ### Leave-one-species-out, by half: precision / recall (%) at each rank
 
@@ -34,8 +38,10 @@ A clade of the walk may still contain genomes of both halves (at the domain, alw
 |---|---|---|---|---|---|---|---|---|
 | half A: leaf t=0.9 off | 99.9 / 99.9 | 99.3 / 93.9 | 98.6 / 89.9 | 97.8 / 69.7 | 96.8 / 54.0 | 96.5 / 46.9 | 95.8 / 37.1 | 34.0 / 1.5 |
 | half A: leaf t=0.9 f=0.2 | 99.9 / 99.9 | 99.4 / 95.8 | 98.6 / 91.4 | 98.6 / 86.6 | 98.2 / 81.2 | 97.8 / 74.4 | 97.2 / 61.7 | 47.0 / 2.2 |
+| half A: leaf t=0.9 f=0.3 cap | 99.9 / 99.9 | 99.4 / 95.8 | 98.6 / 91.4 | 98.6 / 86.4 | 98.2 / 80.7 | 97.9 / 73.8 | 97.3 / 61.1 | 0.0 / 0.0 |
 | half B: leaf t=0.9 off | 99.9 / 99.9 | 98.5 / 86.6 | 97.1 / 79.9 | 96.2 / 60.4 | 95.5 / 47.5 | 94.9 / 36.8 | 93.4 / 26.4 | 25.3 / 1.4 |
 | half B: leaf t=0.9 f=0.2 | 99.9 / 99.9 | 98.5 / 89.7 | 97.1 / 82.0 | 97.6 / 77.8 | 97.4 / 71.7 | 97.1 / 61.9 | 96.8 / 49.9 | 43.5 / 2.5 |
+| half B: leaf t=0.9 f=0.3 cap | 99.9 / 99.9 | 98.5 / 89.6 | 97.1 / 82.0 | 97.7 / 77.4 | 97.5 / 71.0 | 97.1 / 60.7 | 96.9 / 48.2 | 0.0 / 0.0 |
 
 ### Leave-one-genome-out, by half: precision / recall (%) at each rank
 
@@ -43,8 +49,10 @@ A clade of the walk may still contain genomes of both halves (at the domain, alw
 |---|---|---|---|---|---|---|---|---|
 | half A: leaf t=0.9 off | 99.9 / 99.9 | 99.1 / 95.5 | 98.1 / 92.1 | 96.4 / 77.6 | 94.5 / 67.1 | 93.1 / 62.5 | 91.7 / 58.1 | 79.9 / 38.3 |
 | half A: leaf t=0.9 f=0.2 | 99.9 / 99.9 | 99.3 / 96.8 | 98.3 / 93.1 | 98.3 / 88.8 | 97.8 / 84.4 | 97.3 / 79.7 | 96.4 / 73.1 | 91.9 / 45.8 |
+| half A: leaf t=0.9 f=0.3 cap | 99.9 / 99.9 | 99.3 / 96.7 | 98.3 / 93.1 | 98.3 / 88.7 | 97.9 / 84.1 | 97.3 / 79.3 | 96.4 / 72.7 | 94.1 / 44.4 |
 | half B: leaf t=0.9 off | 99.9 / 99.9 | 98.3 / 89.8 | 96.2 / 84.0 | 94.1 / 69.7 | 91.4 / 60.0 | 88.4 / 52.3 | 85.7 / 46.7 | 77.4 / 36.3 |
 | half B: leaf t=0.9 f=0.2 | 99.9 / 99.9 | 98.5 / 91.8 | 96.8 / 85.8 | 97.2 / 81.7 | 96.7 / 76.8 | 95.4 / 69.1 | 95.3 / 62.8 | 90.5 / 44.0 |
+| half B: leaf t=0.9 f=0.3 cap | 99.9 / 99.9 | 98.5 / 91.7 | 96.8 / 85.8 | 97.2 / 81.4 | 96.7 / 76.4 | 95.4 / 68.3 | 95.3 / 61.8 | 93.6 / 42.5 |
 
 ### The pick of each criterion, leave-one-species-out
 
@@ -52,10 +60,10 @@ The configuration with the highest yield among the 48 that keep the floor on the
 
 | criterion | picked on | picked | pick: precision % | pick: strict % | pick: yield | held out: precision % | held out: strict % | held out: yield | default, held out: precision % | default: strict % | default: yield |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| precision >= 95 % | half A | leaf t=0.9 f=0.0 | 95.86 | 75.84 | 4.24 | 95.26 | 76.92 | 3.42 | 95.38 | 79.87 | 3.36 |
-| precision >= 95 % | half B | leaf t=0.9 f=0.0 | 95.26 | 76.92 | 3.42 | 95.86 | 75.84 | 4.24 | 95.97 | 79.39 | 4.16 |
-| strict precision >= 80 % | half A | leaf t=0.8 f=0.5 | 94.76 | 80.95 | 4.17 | 94.16 | 81.57 | 3.42 | 95.38 | 79.87 | 3.36 |
-| strict precision >= 80 % | half B | leaf t=0.8 f=0.5 | 94.16 | 81.57 | 3.42 | 94.76 | 80.95 | 4.17 | 95.97 | 79.39 | 4.16 |
+| precision >= 95 % | half A | leaf t=0.9 f=0.0 | 95.86 | 75.84 | 4.24 | 95.26 | 76.92 | 3.42 | 95.75 | 82.28 | 3.30 |
+| precision >= 95 % | half B | leaf t=0.9 f=0.0 | 95.26 | 76.92 | 3.42 | 95.86 | 75.84 | 4.24 | 96.40 | 81.44 | 4.14 |
+| strict precision >= 80 % | half A | leaf t=0.8 f=0.5 | 94.76 | 80.95 | 4.17 | 94.16 | 81.57 | 3.42 | 95.75 | 82.28 | 3.30 |
+| strict precision >= 80 % | half B | leaf t=0.8 f=0.5 | 94.16 | 81.57 | 3.42 | 94.76 | 80.95 | 4.17 | 96.40 | 81.44 | 4.14 |
 
 ## The guard of GTDB → NCBI (min_informative), threshold 0.9, leaf weights
 
@@ -93,7 +101,7 @@ Criterion (fixed in the summary before looking): leaving a species out, keep the
 | B | 0.3 |
 | all | 0.3 |
 
-Same value on both halves and the full set: **yes**; the guard of the default stays to be replaced by 0.3.
+Same value on both halves and the full set: **yes**; the rule replaces the guard 0.2 by 0.3.  The library's default is now 0.3 with `cap`, by the owner's decision (summary.md, "The guard, decided").
 
 ## `cap=True` against none
 
@@ -107,6 +115,8 @@ Same value on both halves and the full set: **yes**; the guard of the default st
 | leaving a species out | leaf t=0.9 off cap | 97.20 | 93.63 | 3.57 | 3.05 | 0.0 | 2.95 | 12.4 |
 | leaving a species out | leaf t=0.9 f=0.2 | 95.66 | 79.65 | 16.01 | 3.92 | 1.6 | 3.74 | 25.4 |
 | leaving a species out | leaf t=0.9 f=0.2 cap | 96.00 | 80.44 | 15.56 | 3.90 | 0.0 | 3.74 | 25.5 |
+| leaving a species out | leaf t=0.9 f=0.3 | 95.76 | 81.26 | 14.50 | 3.87 | 1.3 | 3.69 | 24.4 |
+| leaving a species out | leaf t=0.9 f=0.3 cap | 96.06 | 81.88 | 14.17 | 3.86 | 0.0 | 3.70 | 24.4 |
 | leaving a species out | leaf t=0.8 f=0.2 | 94.08 | 75.79 | 18.29 | 4.19 | 1.7 | 3.92 | 30.1 |
 | leaving a species out | leaf t=0.8 f=0.2 cap | 94.44 | 76.68 | 17.77 | 4.16 | 0.0 | 3.93 | 30.1 |
 | leaving a species out | genome t=0.9 f=0.2 | 95.24 | 79.43 | 15.81 | 3.93 | 2.0 | 3.72 | 24.4 |
@@ -117,6 +127,8 @@ Same value on both halves and the full set: **yes**; the guard of the default st
 | leaving a genome out | leaf t=0.9 off cap | 92.13 | 69.87 | 22.25 | 4.27 | 30.9 | 3.79 | 33.9 |
 | leaving a genome out | leaf t=0.9 f=0.2 | 94.11 | 78.49 | 15.63 | 4.21 | 9.6 | 3.93 | 30.5 |
 | leaving a genome out | leaf t=0.9 f=0.2 cap | 94.29 | 78.93 | 15.36 | 4.19 | 8.6 | 3.93 | 30.5 |
+| leaving a genome out | leaf t=0.9 f=0.3 | 94.18 | 79.70 | 14.49 | 4.17 | 9.2 | 3.90 | 29.8 |
+| leaving a genome out | leaf t=0.9 f=0.3 cap | 94.34 | 80.05 | 14.30 | 4.16 | 8.5 | 3.90 | 29.8 |
 | leaving a genome out | leaf t=0.8 f=0.2 | 93.18 | 76.23 | 16.95 | 4.36 | 9.8 | 4.05 | 33.0 |
 | leaving a genome out | leaf t=0.8 f=0.2 cap | 93.37 | 76.72 | 16.65 | 4.35 | 8.8 | 4.04 | 32.9 |
 | leaving a genome out | genome t=0.9 f=0.2 | 93.90 | 78.33 | 15.57 | 4.20 | 9.8 | 3.92 | 29.8 |

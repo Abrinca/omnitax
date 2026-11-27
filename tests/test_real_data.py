@@ -201,7 +201,7 @@ def test_gtdb_lineage_strings_and_placeholders(gtdb) -> None:
     assert gtdb["o__Woesearchaeales"].lineage_string() == "d__Archaea;p__Nanobdellota;c__Nanobdellia;o__Woesearchaeales;f__;g__;s__"  # GTDB 232 renamed the phylum Nanoarchaeota (Greengenes2 has the old name); ranks below are empty slots
 
 
-# the answers of `gtdb.translate(clade, ncbi, threshold=..., ranks=GTDB_RANKS, exclude=ncbi.uninformative)` with the defaults of the conversion and, off, without abstention
+# the answers of `gtdb.translate(clade, ncbi, threshold=..., ranks=GTDB_RANKS, exclude=ncbi.uninformative)` with the defaults of the conversion (guard 0.3, cap) and, off, without abstention
 # (the full data answers the same except where noted): clade, threshold -> (default abstention, abstention off)
 TRANSLATIONS = [
     ("g__Arenimonas", 0.9, "Arenimonas", "Gammaproteobacteria"),  # 7 of 10 genomes of a species are informal species under the family: abstention says "the genus"
@@ -212,7 +212,7 @@ TRANSLATIONS = [
     ("g__Thiolapillus", 0.8, "Sedimenticola", "Sedimenticolaceae"),
     ("o__Aenigmatarchaeales", 0.9, "Archaea", "Archaea"),  # most of its genomes are filed under "Archaea" or the phylum: nothing finer is 0.9 sure
     ("o__Aenigmatarchaeales", 0.8, "Candidatus Aenigmatarchaeota", "Archaea"),  # the phylum at 0.8, with abstention
-    ("g__Micavibrio", 0.9, "Micavibrio aeruginosavorus", "Micavibrio"),
+    ("g__Micavibrio", 0.9, "Micavibrio", "Micavibrio"),  # the default has cap: the species Micavibrio aeruginosavorus (the answer of guard 0.2 without cap) is finer than the genus asked
     ("g__Pseudomonas", 0.9, "Pseudomonas", "Pseudomonas"),
     ("o__Woesearchaeales", 0.9, "Archaea", "Archaea"),
     ("f__Micavibrionaceae", 0.9, "Bacteria", "Bacteria"),
@@ -227,6 +227,16 @@ def test_gtdb_clades_into_ncbi_with_and_without_abstention(ncbi_linked, gtdb, cl
     assert gtdb.translate(clade, ncbi_linked, **options).name == default
     assert gtdb.translate(clade, ncbi_linked, threshold=threshold).name == default  # the bare call is the measured configuration: ladder and exclusion are defaults
     assert gtdb.translate(clade, ncbi_linked, min_informative=False, **options).name == off
+
+
+def test_the_previous_default_is_one_argument_away(ncbi_linked, gtdb) -> None:
+    """Until the owner's decision GTDB -> NCBI defaulted to guard 0.2 and no cap: ``min_informative=0.2, cap=False`` is that."""
+    previous = {"min_informative": 0.2, "cap": False}
+    assert gtdb.translate("g__Micavibrio", ncbi_linked, **previous).name == "Micavibrio aeruginosavorus"  # a species for a genus
+    assert gtdb.translate("g__Micavibrio", ncbi_linked).name == "Micavibrio"
+    for clade, threshold, name, _ in TRANSLATIONS:
+        if clade != "g__Micavibrio" and threshold == 0.9:  # the other clades of the subset answer the same with both
+            assert gtdb.translate(clade, ncbi_linked, **previous).name == gtdb.translate(clade, ncbi_linked).name == name
 
 
 def test_placeholder_species_do_not_decide_a_clade(ncbi_linked, gtdb) -> None:

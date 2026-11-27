@@ -26,17 +26,19 @@ from experiments.common import dated
 from omnitax import GTDB_RANKS
 
 KINGDOM = ("domain", "kingdom", *GTDB_RANKS[1:])  # NCBI has kingdoms (Bacillati, Pseudomonadati) for prokaryotes; GTDB_RANKS has none
-#: (label, options of ``translate``).  Nothing given is the default of the conversion (threshold 0.9, leaf weights, guard 0.2, GTDB_RANKS, the
+#: (label, options of ``translate``).  Nothing given is the default of the conversion (threshold 0.9, leaf weights, guard 0.3, cap, GTDB_RANKS, the
 #: uninformative nodes of NCBI excluded): what ``gtdb.translate(clade, ncbi)`` does.
 SETTINGS: list[tuple[str, dict]] = [
-    ("old: threshold 0.5, genome weights, no abstention", {"threshold": 0.5, "weight": "genome", "min_informative": False}),
-    ("leaf, threshold 0.9, no abstention", {"min_informative": False}),
-    ("abstention 0.9, guard 0", {"min_informative": 0.0}),
-    ("abstention 0.9, guard 0.2 (default)", {}),
-    ("abstention 0.9, guard 0.5", {"min_informative": 0.5}),
-    ("abstention 0.8, guard 0.2", {"threshold": 0.8}),
-    ("abstention 0.7, guard 0.2", {"threshold": 0.7}),
-    ("abstention 0.5, guard 0.2", {"threshold": 0.5}),
+    ("old: threshold 0.5, genome weights, no abstention", {"threshold": 0.5, "weight": "genome", "min_informative": False, "cap": False}),
+    ("leaf, threshold 0.9, no abstention", {"min_informative": False, "cap": False}),
+    ("abstention 0.9, guard 0", {"min_informative": 0.0, "cap": False}),
+    ("abstention 0.9, guard 0.2, no cap (previous default)", {"min_informative": 0.2, "cap": False}),
+    ("abstention 0.9, guard 0.3, cap (default)", {}),
+    ("abstention 0.9, guard 0.5", {"min_informative": 0.5, "cap": False}),
+    ("abstention 0.8, guard 0.2", {"threshold": 0.8, "min_informative": 0.2, "cap": False}),
+    ("abstention 0.8, guard 0.3, cap", {"threshold": 0.8}),
+    ("abstention 0.7, guard 0.2", {"threshold": 0.7, "min_informative": 0.2, "cap": False}),
+    ("abstention 0.5, guard 0.2", {"threshold": 0.5, "min_informative": 0.2, "cap": False}),
     ("default, with kingdom in the ladder (not measured against a truth)", {"ranks": KINGDOM}),
 ]
 ORDER_OR_FINER = ("order", "family", "genus", "species")
@@ -121,7 +123,7 @@ def main() -> None:
         print(table)
         return
     if args.lineages.endswith((".sqlite", ".db")):  # the database is an input too: its sha256 and date
-        from consensus import file_record
+        from experiments.consensus_rule.consensus import file_record
 
         inputs["lineages file"] = file_record(Path(args.lineages))
     text = (

@@ -299,7 +299,7 @@ the number of genomes behind it):
   `ValueError`.
 * Ties are broken the same way everywhere, so the input order never matters: the deeper node, then
   (for `threshold`) the heavier, then the smaller id.
-* `min_informative=f` (off by default in `consensus`; `translate` turns on 0.2 for GTDB → NCBI; `False`: off; `top=` has none): **abstention**.  Votes on informal species are lifted to their nearest
+* `min_informative=f` (off by default in `consensus`; `translate` turns on 0.3 for GTDB → NCBI; `False`: off; `top=` has none): **abstention**.  Votes on informal species are lifted to their nearest
   formal ancestor (with `ranks`, to the nearest ancestor of one of them), and when a node X is judged the votes whose node is a *proper
   ancestor* of X are not in X's total (they say nothing below their node); votes in other branches still count against, and the weight
   left must be at least `f` of all the weight (the guard against one informative vote among many placeholders).
@@ -311,7 +311,7 @@ the number of genomes behind it):
 * **Defaults per conversion.**  `translate` reads `threshold`, `min_informative`, `ranks`, the exclusion of the target's uninformative nodes and `cap` from
   `consensus.DEFAULTS[(source kind, target kind)]`, falling back to `consensus.FALLBACK` (`consensus` always uses the fallback: threshold 0.9, plain voting, no ladder, nothing excluded, no cap);
   the signature defaults are `None` (= from the table; `min_informative=False`, `ranks=()`, `exclude=()` and `cap=False` are off).  Only measured conversions are entered, each
-  with the benchmark that measured it: today `("gtdb", "ncbi")` = threshold 0.9, `min_informative` 0.2, `ranks=GTDB_RANKS`, uninformative nodes excluded (the whole entry is the measured configuration),
+  with the benchmark that measured it: today `("gtdb", "ncbi")` = threshold 0.9, `min_informative` 0.3, `ranks=GTDB_RANKS`, uninformative nodes excluded and `cap=True` (the whole entry is the measured configuration; guard and cap were 0.2 and off until the owner's decision),
   measured on GTDB 232 → NCBI 2026-11 (bacteria and archaea, leave-one-species-out and
   leave-one-genome-out; [experiments/gtdb_to_ncbi](https://github.com/Abrinca/omnitax/blob/main/experiments/gtdb_to_ncbi/summary.md)).  NCBI → GTDB was measured ([experiments/ncbi_to_gtdb](https://github.com/Abrinca/omnitax/blob/main/experiments/ncbi_to_gtdb/summary.md)) and nothing beat the fallback on the held-out halves, so it is not entered; one GTDB release into another was measured ([experiments/gtdb_release_to_release](https://github.com/Abrinca/omnitax/blob/main/experiments/gtdb_release_to_release/summary.md)) and is entered as threshold 0.8, leaf weights and `cap=True` (`Defaults.cap`; `translate(cap=None)` takes it from the table, `cap=False` is off).
   `Taxonomy.defaults_for(other)` shows what applies.  Translation needs keys that both taxonomies share (today genome accessions: NCBI assemblies, GTDB),
@@ -359,7 +359,7 @@ Method and tables: the [translation page](../guides/translation.md).
 
 `consensus` has neither (its weights are the caller's, and it has no source node).  In the benchmark leaf
 weighting is a small gain (0.3 to 1.6 points of precision over genome weights).  The cap is in the grid as separate rows: at the GTDB → NCBI default it adds
-0.4 to 0.8 points of strict precision for no yield, and it is not on by default.  The default is `leaf`, no cap.
+0.4 to 0.8 points of strict precision for no yield; it is on by default for GTDB → NCBI and between two GTDB releases, off for the others.  The default weight is `leaf`.
 
 **Details.** `consensus` and `translate` take `details=True` and then return a `Placement(taxon, support,
 total, votes, abstained)` (one mechanism: both compose three steps, `votes_of` (who votes, with their lineages),

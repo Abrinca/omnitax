@@ -11,25 +11,14 @@ here under "Decided against" so they are not re-proposed.
 
 ## Open decisions and checks from the first release
 
-- **The GTDB → NCBI abstention guard (0.2) is a judgement.** It was re-decided
-  with a rule fixed beforehand (threshold 0.9, leaf weights, leaving a species out:
-  the guard with the highest yield among those with a strict precision of at
-  least 80 %, to replace 0.2 only if both halves of the phyla and the full set
-  agree). Half A picks 0.3, half B and the full set pick 0.2, so 0.2 stays; the
-  choice between 0.2 and 0.3 hangs on 0.28 points of strict precision
-  (`experiments/gtdb_to_ncbi/results/translate_weights_heldout.md`). With a kingdom in the
-  ladder (`experiments/gtdb_to_ncbi/results/kingdom/translate_weights_heldout.md`) both
-  halves and the full set pick 0.3, because 0.2 falls below the 80 % strict floor
-  (79.39, 79.87 and 79.65 %), so 0.2 is even less supported than this says; it stays
-  because the default ladder is the seven GTDB ranks. Open: decide between 0.2 and
-  0.3 (or a ladder with a kingdom). A second NCBI date or
-  GTDB release would show whether a guard between 0.2 and 0.5 is stable.
-- **`cap=True` as a default for GTDB → NCBI?** It is measured now: at the
-  default it raises strict precision by 0.8 points leaving a species out and 0.4
-  leaving a genome out, at no cost in yield (and by much more without abstention),
-  but it hides information (nothing finer than the node asked). It is off for
-  GTDB → NCBI (and NCBI → GTDB); it is on between two GTDB releases, where it was
-  measured and entered. Decide whether it should be on for naming.
+- **The GTDB → NCBI guard 0.3 (with `cap`) is a decision, not a measured optimum.**
+  The owner chose it over 0.2: with a kingdom in the ladder the held-out halves
+  and the full set all pick 0.3 (`experiments/gtdb_to_ncbi/results/kingdom/translate_weights_heldout.md`),
+  but with the seven ranks the rule fixed beforehand picks 0.3 on half A and 0.2 on
+  half B and the full set (`experiments/gtdb_to_ncbi/results/translate_weights_heldout.md`).
+  Open: a second NCBI date or GTDB release would show whether a guard between 0.2
+  and 0.5 is stable, and whether a ladder with a kingdom should be the default
+  (NCBI has kingdoms, GTDB none).
 - **NCBI → GTDB keeps the fallback** (`experiments/ncbi_to_gtdb`): nothing beat
   it on the held-out halves. What remains from it is that an NCBI species spread over
   several GTDB species is answered high (NCBI *E. coli* gives the family

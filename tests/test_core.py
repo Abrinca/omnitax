@@ -334,7 +334,8 @@ def test_translate_both_directions(ncbi_linked, gtdb) -> None:
     assert gtdb.translate("s__Escherichia coli", ncbi, ranks=()).id == "83333"  # abstention (the measured default) without its ladder: the votes on 562 say nothing below it
     assert gtdb.translate("s__Escherichia coli", ncbi).id == "562"  # the measured default has the ladder too: the strain votes for its species
     assert gtdb.translate("g__Escherichia", ncbi, min_informative=False).id == "561"  # 562 holds 2 of 4: not more than half
-    assert gtdb.translate("g__Escherichia", ncbi, weight="genome", threshold=0.4, min_informative=False).id == "562"
+    assert gtdb.translate("g__Escherichia", ncbi, weight="genome", threshold=0.4, min_informative=False, cap=False).id == "562"  # the species is finer than the genus asked: the default cap would lift it
+    assert gtdb.translate("g__Escherichia", ncbi, weight="genome", threshold=0.4, min_informative=False).id == "561"
     # NCBI -> GTDB: the genomes below the NCBI node, at GTDB species coli (2), fergusonii, and the genus
     assert ncbi.translate(562, gtdb, min_informative=False).id == "s__Escherichia coli"
     assert ncbi.translate(83333, gtdb, min_informative=False).id == "s__Escherichia coli"
@@ -873,7 +874,8 @@ def test_search_finds_ncbi_names_of_every_class(mt_ncbi) -> None:
 
 def test_translate_on_real_pair_lifts_unranked_leaves_and_reports_the_distribution(mt_ncbi, mt_gtdb) -> None:
     assert mt_ncbi["696749"].rank == "no rank" and mt_ncbi.translate("696749", mt_gtdb).id == "s__Saccharolobus solfataricus"
-    assert mt_gtdb.translate("g__Paenibacillus", mt_ncbi).id == "1406"  # the species holding its genome ...
+    assert mt_gtdb.translate("g__Paenibacillus", mt_ncbi, cap=False).id == "1406"  # the species holding its genome (the default of GTDB -> NCBI is cap) ...
+    assert mt_gtdb.translate("g__Paenibacillus", mt_ncbi).id == "44249"
     assert mt_gtdb.translate("g__Paenibacillus", mt_ncbi, cap=True).id == "44249"  # ... or the genus, as multitax answers
     spread = mt_ncbi.translate("2", mt_gtdb, weight="genome", details=True)  # five species of two domains
     assert spread.taxon.id == "root" and spread.total == 5 and {w for _, w in spread.votes} == {1}
@@ -993,7 +995,7 @@ def test_abstention_details_and_options(absrc, abdst) -> None:
 def test_defaults_come_from_the_table_by_conversion(absrc, abdst, gtdb, ncbi_linked, monkeypatch) -> None:
     from omnitax import core
 
-    assert gtdb.defaults_for(ncbi_linked) == core.Defaults(0.9, 0.2, GTDB_RANKS, True)  # measured: experiments/gtdb_to_ncbi/translate_weights.py, with its ladder and exclusion
+    assert gtdb.defaults_for(ncbi_linked) == core.Defaults(0.9, 0.3, GTDB_RANKS, True, True)  # measured: experiments/gtdb_to_ncbi/translate_weights.py, with its ladder and exclusion
     assert core.Defaults(0.9, False, None, False) == core.FALLBACK  # plain voting, no ladder, nothing excluded, no cap
     assert gtdb.defaults_for(gtdb) == core.Defaults(0.8, False, None, False, True)  # one GTDB release into another: experiments/gtdb_release_to_release
     assert ncbi_linked.defaults_for(gtdb) == core.FALLBACK and absrc.defaults_for(abdst) == core.FALLBACK

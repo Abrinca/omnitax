@@ -7,7 +7,7 @@
    "rows": 346233,
    "keys": 146310,
    "database": {
-    "built": "2026-11-26T22:37:42+00:00",
+    "built": "2026-11-27T08:01:07+00:00",
     "release": "232",
     "sylphd_version": "0.8.0"
    }
@@ -44,17 +44,19 @@
    "file": "meta-globdb-r232-omnitax.sqlite",
    "source": null,
    "size": 312909824,
-   "modified": "2026-11-26",
-   "sha256": "a8f502681c925e1a6c1923e1ae6edb243345f89aff63ce901bfa828e0e59172f"
+   "modified": "2026-11-27",
+   "sha256": "eb65027e2c76ed6951595104ddfa8081d3643d9d6cdb1109f95fcb393592428c"
   }
  },
  "settings": [
   "old: threshold 0.5, genome weights, no abstention",
   "leaf, threshold 0.9, no abstention",
   "abstention 0.9, guard 0",
-  "abstention 0.9, guard 0.2 (default)",
+  "abstention 0.9, guard 0.2, no cap (previous default)",
+  "abstention 0.9, guard 0.3, cap (default)",
   "abstention 0.9, guard 0.5",
   "abstention 0.8, guard 0.2",
+  "abstention 0.8, guard 0.3, cap",
   "abstention 0.7, guard 0.2",
   "abstention 0.5, guard 0.2",
   "default, with kingdom in the ladder (not measured against a truth)"
@@ -87,7 +89,7 @@
    "class": 22574,
    "species": 3287
   },
-  "abstention 0.9, guard 0.2 (default)": {
+  "abstention 0.9, guard 0.2, no cap (previous default)": {
    "phylum": 17967,
    "domain": 23280,
    "family": 27324,
@@ -95,6 +97,14 @@
    "genus": 26688,
    "class": 23751,
    "species": 1026
+  },
+  "abstention 0.9, guard 0.3, cap (default)": {
+   "phylum": 18574,
+   "domain": 23410,
+   "order": 27944,
+   "family": 26384,
+   "genus": 25411,
+   "class": 24587
   },
   "abstention 0.9, guard 0.5": {
    "phylum": 19876,
@@ -113,6 +123,14 @@
    "class": 18501,
    "genus": 34710,
    "species": 1153
+  },
+  "abstention 0.8, guard 0.3, cap": {
+   "phylum": 17504,
+   "domain": 17855,
+   "order": 29591,
+   "family": 29668,
+   "class": 19516,
+   "genus": 32176
   },
   "abstention 0.7, guard 0.2": {
    "order": 28146,
@@ -133,23 +151,24 @@
    "species": 3197
   },
   "default, with kingdom in the ladder (not measured against a truth)": {
-   "phylum": 17967,
-   "kingdom": 9164,
-   "family": 27324,
-   "order": 26274,
-   "domain": 14117,
-   "genus": 26688,
-   "class": 23751,
-   "species": 1025
+   "phylum": 18574,
+   "kingdom": 9174,
+   "order": 27944,
+   "family": 26384,
+   "domain": 14236,
+   "genus": 25411,
+   "class": 24587
   }
  },
  "informal species": {
   "old: threshold 0.5, genome weights, no abstention": 40537,
   "leaf, threshold 0.9, no abstention": 5238,
   "abstention 0.9, guard 0": 0,
-  "abstention 0.9, guard 0.2 (default)": 0,
+  "abstention 0.9, guard 0.2, no cap (previous default)": 0,
+  "abstention 0.9, guard 0.3, cap (default)": 0,
   "abstention 0.9, guard 0.5": 0,
   "abstention 0.8, guard 0.2": 0,
+  "abstention 0.8, guard 0.3, cap": 0,
   "abstention 0.7, guard 0.2": 0,
   "abstention 0.5, guard 0.2": 0,
   "default, with kingdom in the ladder (not measured against a truth)": 0

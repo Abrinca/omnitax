@@ -38,9 +38,12 @@ FALLBACK = Defaults(0.9, False)
 DEFAULTS: dict[tuple[str, str], Defaults] = {
     # GTDB 232 -> NCBI 2026-11, bacteria and archaea, leave-one-species-out and leave-one-genome-out: experiments/gtdb_to_ncbi/translate_weights.py
     # (results/translate_weights.md; 0.9 for naming, 0.8 is better for placing novel genomes, see experiments/gtdb_to_ncbi/summary.md).  The measured
-    # configuration is this whole entry: ranks and exclusion were part of it.  The guard 0.2 is a judgement the held-out check does not support
-    # (half A picks 0.3, half B and the full set pick 0.2: experiments/gtdb_to_ncbi/results/translate_weights_heldout.md), kept as it was.
-    ("gtdb", "ncbi"): Defaults(0.9, 0.2, GTDB_RANKS, True),
+    # configuration is this whole entry: ranks and exclusion were part of it.  The owner decided on guard 0.3 and cap (it was 0.2 and no cap).  Evidence:
+    # with a kingdom in the ladder the held-out check picks 0.3 on both halves and on the full set (results/kingdom/translate_weights_heldout.md); with the
+    # seven ranks it picked 0.3 on half A and 0.2 on half B and on the full set (results/translate_weights_heldout.md), so the guard is still a judgement;
+    # cap was measured as a gain in strict precision at no cost in yield (the yield falls by 0.02 to 0.05, which is the guard's price).  The row of this exact
+    # configuration is ``leaf t=0.9 f=0.3 cap`` in the result tables.
+    ("gtdb", "ncbi"): Defaults(0.9, 0.3, GTDB_RANKS, True, True),
     # ncbi -> gtdb was measured (experiments/ncbi_to_gtdb/, results/ncbi_to_gtdb_heldout.md) and nothing is entered: the best configuration
     # of the criterion (leaf, 0.9, cap) was not clearly better than FALLBACK on the held-out halves, and abstention, the ladder and exclusion do
     # nothing for a GTDB target.

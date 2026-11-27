@@ -7,14 +7,16 @@ Each genome walks the GTDB clades of its lineage from the species upwards and ta
 | old: threshold 0.5, genome weights, no abstention | 8,435 | 0 | 9,998 | 17,119 | 22,718 | 22,055 | 21,958 | 44,027 | 40,537 | 0 | 110,758 |
 | leaf, threshold 0.9, no abstention | 26,763 | 0 | 38,926 | 37,539 | 16,490 | 11,334 | 9,771 | 5,487 | 5,238 | 0 | 43,082 |
 | abstention 0.9, guard 0 | 23,194 | 0 | 17,105 | 22,574 | 24,129 | 28,911 | 27,110 | 3,287 | 0 | 0 | 83,437 |
-| abstention 0.9, guard 0.2 (default) | 23,280 | 0 | 17,967 | 23,751 | 26,274 | 27,324 | 26,688 | 1,026 | 0 | 0 | 81,312 |
+| abstention 0.9, guard 0.2, no cap (previous default) | 23,280 | 0 | 17,967 | 23,751 | 26,274 | 27,324 | 26,688 | 1,026 | 0 | 0 | 81,312 |
+| abstention 0.9, guard 0.3, cap (default) | 23,410 | 0 | 18,574 | 24,587 | 27,944 | 26,384 | 25,411 | 0 | 0 | 0 | 79,739 |
 | abstention 0.9, guard 0.5 | 23,710 | 0 | 19,876 | 26,814 | 27,191 | 26,617 | 21,609 | 493 | 0 | 0 | 75,910 |
 | abstention 0.8, guard 0.2 | 17,725 | 0 | 16,773 | 18,501 | 27,668 | 29,780 | 34,710 | 1,153 | 0 | 0 | 93,311 |
+| abstention 0.8, guard 0.3, cap | 17,855 | 0 | 17,504 | 19,516 | 29,591 | 29,668 | 32,176 | 0 | 0 | 0 | 91,435 |
 | abstention 0.7, guard 0.2 | 12,610 | 0 | 16,387 | 16,653 | 28,146 | 32,071 | 38,678 | 1,765 | 0 | 0 | 100,660 |
 | abstention 0.5, guard 0.2 | 4,448 | 0 | 15,322 | 15,594 | 22,059 | 38,090 | 47,600 | 3,197 | 0 | 0 | 110,946 |
-| default, with kingdom in the ladder (not measured against a truth) | 14,117 | 9,164 | 17,967 | 23,751 | 26,274 | 27,324 | 26,688 | 1,025 | 0 | 0 | 81,311 |
+| default, with kingdom in the ladder (not measured against a truth) | 14,236 | 9,174 | 18,574 | 24,587 | 27,944 | 26,384 | 25,411 | 0 | 0 | 0 | 79,739 |
 
-Runtime 84 s on 12 processes.  Inputs:
+Runtime 110 s on 12 processes.  Inputs:
 
 ```json
 {
@@ -25,7 +27,7 @@ Runtime 84 s on 12 processes.  Inputs:
   "rows": 346233,
   "keys": 146310,
   "database": {
-   "built": "2026-11-26T22:37:42+00:00",
+   "built": "2026-11-27T08:01:07+00:00",
    "release": "232",
    "sylphd_version": "0.8.0"
   }
@@ -62,8 +64,8 @@ Runtime 84 s on 12 processes.  Inputs:
   "file": "meta-globdb-r232-omnitax.sqlite",
   "source": null,
   "size": 312909824,
-  "modified": "2026-11-26",
-  "sha256": "a8f502681c925e1a6c1923e1ae6edb243345f89aff63ce901bfa828e0e59172f"
+  "modified": "2026-11-27",
+  "sha256": "eb65027e2c76ed6951595104ddfa8081d3643d9d6cdb1109f95fcb393592428c"
  }
 }
 ```

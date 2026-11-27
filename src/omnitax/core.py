@@ -661,7 +661,7 @@ class Taxonomy:
         (multitax's ``translate(counts=True)``).
 
         **What you do not give is the default of the conversion** (:meth:`defaults_for`): ``threshold``, ``min_informative``, ``ranks``, ``exclude`` and ``cap``.
-        For the measured GTDB → NCBI that is 0.9, 0.2, :data:`GTDB_RANKS` and ``other.uninformative``, the configuration of the benchmark; for one GTDB release
+        For the measured GTDB → NCBI that is 0.9, 0.3, :data:`GTDB_RANKS`, ``other.uninformative`` and ``cap=True``, the configuration of the experiment; for one GTDB release
         into another 0.8, plain voting, no ranks, nothing excluded and ``cap=True``;
         for every other pair 0.9, plain voting, no ranks, nothing excluded and no cap.  Turn a default off with ``min_informative=False``, ``ranks=()``,
         ``exclude=()`` and ``cap=False``.  ``top=`` replaces the threshold and has no abstention (so it cannot be combined with ``min_informative=``), the ranks and

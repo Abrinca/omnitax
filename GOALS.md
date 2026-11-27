@@ -80,8 +80,8 @@ maintenance of many loaders.
   real GlobDB regression check.
 - Also measured: NCBI → GTDB 232 (leave-out, strict and lenient scores, held-out
   halves of the phyla); nothing beat the plain rule, so it has no entry in
-  `DEFAULTS`. A ladder with a kingdom and `cap` were measured for GTDB → NCBI
-  (neither is a default).
+  `DEFAULTS`. A ladder with a kingdom was measured for GTDB → NCBI
+  (not the default); `cap` is part of its default.
 - Also measured: GTDB release → release (214.1 → 232, 226 → 232, 232 → 226), where
   threshold 0.8 with `cap` is the default (entered by decision: one half of one pair
   broke the rule written in advance by 0.01 point), and the alias rule of `+aliases`.
@@ -90,8 +90,9 @@ maintenance of many loaders.
   external baseline (multitax's rule is in the benchmark as `top=`).
 - The method and the results are on the translation page of the docs
   (`docs/guides/translation.md`); the experiments, with their results, are in `experiments/`.
-  The held-out check (a split by phylum) does not support the abstention guard of 0.2
-  that the default uses (it picks 0.3 on one half and 0.2 on the other); see ROADMAP.md.
+  The default of GTDB → NCBI is guard 0.3 with `cap` by decision of the owner: the held-out
+  check (a split by phylum) picks 0.3 on both halves with a kingdom ladder, but 0.3 on one
+  half and 0.2 on the other with the seven ranks; see ROADMAP.md.
 
 ### 4. Changing taxonomies
 - Done: `apply` (overlay files or Python data), `subset`/`prune`, taxdump

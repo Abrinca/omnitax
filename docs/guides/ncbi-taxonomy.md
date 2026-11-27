@@ -93,7 +93,7 @@ swell the species counts, are answers that are not names, and vote against the r
 ncbi["1343180"].attrs["specified_species"]                          # False: "Escherichia sp. 4"
 ncbi["1343180"].closest(["species", "genus"], formal=True)          # skips it: the genus Escherichia
 ncbi.consensus(ids, ranks=omnitax.GTDB_RANKS, formal=True)          # an answer that is never a placeholder
-gtdb.translate("g__Arenimonas", ncbi)                               # placeholders abstain below their rank (the defaults of GTDB -> NCBI: min_informative=0.2, ranks=GTDB_RANKS)
+gtdb.translate("g__Arenimonas", ncbi)                               # placeholders abstain below their rank (the defaults of GTDB -> NCBI: min_informative=0.3, cap=True, ranks=GTDB_RANKS)
 ```
 
 See [Translation](translation.md#the-method) for the rule and its benchmark.

@@ -4,12 +4,31 @@ What `gtdb.translate(clade, ncbi, ...)` answers; nothing but the options named i
 
 ### Answers
 
-| clade | old (0.5, genome, no abstention) | leaf 0.9, no abstention | default (0.9, guard 0.2) | 0.8, guard 0.2 | default without ladder and exclusion |
-|---|---|---|---|---|---|
-| g__Arenimonas | Arenimonas (genus) | Gammaproteobacteria (class) | Arenimonas (genus) | Arenimonas (genus) | Gammaproteobacteria (class) |
-| g__Ruminococcoides | Ruminococcus (genus) | Clostridia (class) | Ruminococcus (genus) | Ruminococcus (genus) | Clostridia (class) |
-| o__Aenigmatarchaeales | Candidatus Aenigmatarchaeota archaeon (species) | Archaea (domain) | Archaea (domain) | Candidatus Aenigmatarchaeota (phylum) | Archaea (domain) |
-| g__Thiolapillus | Thiolapillus sp. (species) | Gammaproteobacteria (class) | Sedimenticolaceae (family) | Sedimenticola (genus) | Gammaproteobacteria (class) |
+| clade | old (0.5, genome, no abstention) | leaf 0.9, no abstention | previous default (0.9, guard 0.2, no cap) | default (0.9, guard 0.3, cap) | 0.8, guard 0.3, cap | default without ladder and exclusion |
+|---|---|---|---|---|---|---|
+| g__Arenimonas | Arenimonas (genus) | Gammaproteobacteria (class) | Arenimonas (genus) | Arenimonas (genus) | Arenimonas (genus) | Gammaproteobacteria (class) |
+| g__Ruminococcoides | Ruminococcus (genus) | Clostridia (class) | Ruminococcus (genus) | Ruminococcus (genus) | Ruminococcus (genus) | Clostridia (class) |
+| o__Aenigmatarchaeales | Candidatus Aenigmatarchaeota archaeon (species) | Archaea (domain) | Archaea (domain) | Archaea (domain) | Candidatus Aenigmatarchaeota (phylum) | Archaea (domain) |
+| g__Thiolapillus | Thiolapillus sp. (species) | Gammaproteobacteria (class) | Sedimenticolaceae (family) | Sedimenticolaceae (family) | Sedimenticola (genus) | Gammaproteobacteria (class) |
+
+### Other named clades
+
+| clade | old (0.5, genome, no abstention) | leaf 0.9, no abstention | previous default (0.9, guard 0.2, no cap) | default (0.9, guard 0.3, cap) | 0.8, guard 0.3, cap | default without ladder and exclusion |
+|---|---|---|---|---|---|---|
+| g__Micavibrio | Micavibrio aeruginosavorus (species) | Micavibrio (genus) | Micavibrio aeruginosavorus (species) | Micavibrio (genus) | Micavibrio (genus) | Micavibrio (genus) |
+| g__Pseudomonas | Pseudomonas aeruginosa (species) | Pseudomonas (genus) | Pseudomonas (genus) | Pseudomonas (genus) | Pseudomonas (genus) | Pseudomonas (genus) |
+| o__Woesearchaeales | Candidatus Woesearchaeota (phylum) | Archaea (domain) | Archaea (domain) | Archaea (domain) | Archaea (domain) | Archaea (domain) |
+| f__Micavibrionaceae | Alphaproteobacteria (class) | Bacteria (domain) | Bacteria (domain) | Bacteria (domain) | Bacteria (domain) | Pseudomonadati (kingdom) |
+| g__Escherichia | Escherichia coli (species) | Escherichia (genus) | Escherichia (genus) | Escherichia (genus) | Escherichia (genus) | Escherichia (genus) |
+| s__Escherichia coli | Escherichia coli (species) | Escherichia coli (species) | Escherichia coli (species) | Escherichia coli (species) | Escherichia coli (species) | Escherichia coli (species) |
+
+### Answers that the guard 0.3 and `cap` changed
+
+Previous default (guard 0.2, no cap) against the default, with the weight behind each answer and the votes of the default placement (leaf weights, shares of all the weight) at the genus and the family.
+
+| clade | previous default | default | genus votes | family votes |
+|---|---|---|---|---|
+| g__Micavibrio | Micavibrio aeruginosavorus (species); support 4 of 4, abstained 3 | Micavibrio (genus); support 7 of 7, abstained 0 | Micavibrio 100.0 % | Pseudobdellovibrionaceae 100.0 % |
 
 ### What the default answer rests on
 
