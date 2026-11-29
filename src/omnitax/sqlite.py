@@ -54,6 +54,11 @@ _LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789"
 _ERROR, _NOTADB = 1, 26  # SQLite's primary result codes
 
 
+def _narrowing(text: str) -> list[str]:
+    """The words of ``text`` that the trigram index can narrow the names by: three characters or more, not only digits (it has no such words)."""
+    return [w for w in re.findall(r"[^\W_]+", text) if len(w) >= 3 and w.strip("0123456789")]
+
+
 class LayoutError(ValueError):
     """A file that is not an omnitax file of this version: ``path``, the ``layout`` found (``None``: not an omnitax file at all)
     and the layout ``expected``."""
@@ -172,7 +177,7 @@ def list_taxonomies(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
 
 
 def _version_key(version: str) -> tuple:
-    return tuple(int(part) if part.isdigit() else -1 for part in re.split(r"[._-]", version))
+    return tuple(int(part) if part.isascii() and part.isdigit() else -1 for part in re.split(r"[._-]", version))
 
 
 def pick(entries: Sequence[Mapping], label: str | None, where: str = "here") -> Mapping:
@@ -468,8 +473,8 @@ class _View:
         take(f"{_HIT.replace('name m', 'name m INDEXED BY name_by_lc', 1)} WHERE m.taxonomy = ? AND m.lc = ? {exact[0]} ORDER BY m.id", self.id, query, *exact[1])
         if match != "exact" and len(found) < limit:
             if not query.endswith(" "):  # the text as whole words first: "homo sapiens" before "homola"
-                take(*self._starts(db, query + " ", scope, rank))
-            take(*self._starts(db, query, scope, rank))
+                take(*self._starts(db, query + " ", scope, rank, classes))
+            take(*self._starts(db, query, scope, rank, classes))
             take(*self._through_words(query, "instr(m.lc, ?) > 0", [" " + query], scope))
             if initial := abbreviated(query):  # "e. coli": the second word starts "coli", the first with "e"
                 take(*self._through_words(initial[1], "substr(m.lc, 1, 1) = ? AND instr(m.lc, ?) = instr(m.lc, ' ')", [initial[0], " " + initial[1]], scope))
@@ -496,13 +501,15 @@ class _View:
         """All kinds of match in one query over the names ``small`` reads: each name gets the number of the first kind
         it matches (equal, starts with, has a word that starts with, is an abbreviation, contains) and they are sorted by it."""
         source, driver, driver_params = small
-        kinds = [("m.lc = ?", [query], exact), ("m.lc >= ? AND m.lc <= ?", [query + " ", query + " " + END], scope), ("m.lc >= ? AND m.lc <= ?", [query, query + END], scope), ("instr(m.lc, ?) > 0", [" " + query], scope)]
+        authority = self._class_id.get("authority", -1)
+        no_authority = "AND m.class != ?"  # (the word and trigram indexes have no authorities: the other plans do not find them by a word inside)
+        kinds = [("m.lc = ?", [query], exact), ("m.lc >= ? AND m.lc <= ?", [query + " ", query + " " + END], scope), ("m.lc >= ? AND m.lc <= ?", [query, query + END], scope), (f"instr(m.lc, ?) > 0 {no_authority}", [" " + query, authority], scope)]
         if match == "exact":
             kinds = kinds[:1]
         elif initial := abbreviated(query):
-            kinds.append(("substr(m.lc, 1, 1) = ? AND instr(m.lc, ?) = instr(m.lc, ' ') AND instr(m.lc, ' ') > 0", [initial[0], " " + initial[1]], scope))
-        if match == "substring" and self.fuzzy and any(len(w) >= 3 for w in re.findall(r"[^\W_]+", query)):
-            kinds.append(("instr(m.lc, ?) > 0", [query], scope))
+            kinds.append((f"substr(m.lc, 1, 1) = ? AND instr(m.lc, ?) = instr(m.lc, ' ') AND instr(m.lc, ' ') > 0 {no_authority}", [initial[0], " " + initial[1], authority], scope))
+        if match == "substring" and self.fuzzy and _narrowing(query):
+            kinds.append((f"instr(m.lc, ?) > 0 {no_authority}", [query, authority], scope))
         case = " ".join(f"WHEN {cond} {scoped[0]} THEN {i}" for i, (cond, _, scoped) in enumerate(kinds))
         params = [p for _, ps, scoped in kinds for p in (*ps, *scoped[1])]
         select = _SELECT.replace("m.class", f"m.class, m.id AS nid, CASE {case} END AS kind", 1)
@@ -524,17 +531,22 @@ class _View:
                 terms.pop()
         return f"{_word_hits(t)} WHERE ft{t} MATCH ? AND m.taxonomy = ? AND {condition} {scope[0]} ORDER BY f.rowid", " AND ".join(terms), t, *params, *scope[1]
 
-    def _starts(self, db: sqlite3.Connection, query: str, scope: tuple[str, list], rank: str | None) -> tuple:
+    def _starts(self, db: sqlite3.Connection, query: str, scope: tuple[str, list], rank: str | None, classes: Sequence[str] | None) -> tuple:
         """The names that start with ``query`` in the order of rank.  A few (fewer than ``CAP_STARTS``) are sorted.
         For more, nothing is sorted, the names are read in order of rank and checked until the ``limit``
         is reached: through the word index when a word has three letters or more (``escherichia c`` reads
         the names with the word ``escherichia``), else through all names (``e``: the better names of a letter
-        are common among the best names), or those of the ``rank`` asked for (``name_by_rank``)."""
+        are common among the best names), or those of the ``rank`` asked for (``name_by_rank``).  The word index
+        has no authorities: when they are asked for, the names of their class (alone) or all names are read."""
         span = "m.lc >= ? AND m.lc <= ?"
         (count,) = db.execute(f"SELECT count(*) FROM (SELECT 1 FROM name m INDEXED BY name_by_lc WHERE m.taxonomy = ? AND {span} LIMIT {CAP_STARTS})", (self.id, query, query + END)).fetchone()
         if count < CAP_STARTS:
             return f"{_HIT.replace('name m', 'name m INDEXED BY name_by_lc', 1)} WHERE m.taxonomy = ? AND {span} {scope[0]} ORDER BY m.id", self.id, query, query + END, *scope[1]
-        if max(map(len, re.findall(r"[^\W_]+", query)), default=0) >= 3:
+        asked = list(classes or ())
+        authority = "authority" in asked  # the word index leaves the authorities out: not read through it
+        if asked == ["authority"]:  # the names of that one class, in order of rank
+            return f"{_HIT.replace('name m', 'name m INDEXED BY name_by_class', 1).replace('JOIN node', 'CROSS JOIN node')} WHERE m.taxonomy = ? AND {span} {scope[0]} ORDER BY m.id", self.id, query, query + END, *scope[1]
+        if not authority and max(map(len, re.findall(r"[^\W_]+", query)), default=0) >= 3:
             return self._through_words(query, span, [query, query + END], scope)
         order, bounds = ("INDEXED BY name_by_rank", ()) if rank else ("NOT INDEXED", self._name_ids)
         return f"{_HIT.replace('name m', f'name m {order}', 1).replace('JOIN node', 'CROSS JOIN node')} WHERE m.taxonomy = ? AND {span} {scope[0]} {'' if rank else 'AND m.id BETWEEN ? AND ?'} ORDER BY m.id", self.id, query, query + END, *scope[1], *bounds
@@ -545,7 +557,7 @@ class _View:
         Without a word of three letters or more, or without the index, there is nothing to narrow
         the names by and nothing is scanned."""
         t = self.id
-        words = [w for w in re.findall(r"[^\W_]+", query) if len(w) >= 3]
+        words = _narrowing(query)
         if not words or not self.fuzzy:
             return (None,)
         found = [w for (w,) in db.execute(f"SELECT w FROM fw{t} WHERE id IN (SELECT rowid FROM fg{t} WHERE fg{t} MATCH ? LIMIT {SUBSTRING_WORDS})", (_phrases([max(words, key=len)]),))]

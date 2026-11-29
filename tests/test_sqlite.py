@@ -191,6 +191,15 @@ def test_building_logs_the_sources_and_warns_about_disagreements(tmp_path: Path,
     assert ("DEBUG", "disagreement: GCF_1.1 a=562, b=564") in messages
 
 
+def test_sources_that_disagree_on_nodes_with_equals_signs_and_commas_are_logged(tmp_path: Path, caplog) -> None:
+    from omnitax.store import Rec, Rows
+
+    rows = Rows([Rec("a=1", None, "domain", "A"), Rec("b,2", "a=1", "genus", "B")], links=[("G1", "a=1", None, "x"), ("G1", "b,2", None, "y")])
+    with caplog.at_level(logging.DEBUG, logger="omnitax"):
+        write_taxonomy(tmp_path / "t.sqlite", rows, "custom", "x")
+    assert ("DEBUG", "disagreement: G1 x=a=1, y=b,2") in [(r.levelname, r.getMessage()) for r in caplog.records]
+
+
 def test_empty_taxonomy_built_and_in_a_file(tmp_path: Path) -> None:
     """multitax's test_empty: a taxonomy without nodes answers every question with nothing."""
     from omnitax.store import Rows
@@ -906,3 +915,9 @@ def test_replacing_a_taxonomy_says_that_the_file_stays_as_it_was_if_the_write_fa
     with caplog.at_level(logging.INFO, logger="omnitax"):
         write_taxonomy(tmp_path / "t.sqlite", named("Beta"), "custom", "t")
     assert any(r.getMessage() == "replacing custom:t (the file stays as it was if the write fails)" for r in caplog.records)
+
+
+def test_digits_that_are_not_ascii_are_not_numbers() -> None:
+    from omnitax.sqlite import _version_key
+
+    assert _version_key("1.²") == (1, -1) and _version_key("1.10") == (1, 10)  # "²".isdigit() is true, int("²") fails

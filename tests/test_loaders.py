@@ -232,6 +232,17 @@ def test_ott_synonyms_forwards_and_rank_quirks() -> None:
     assert len(tax.search("Haemophilus sp. CCUG")) == 5 and {t.id for t in tax.search("Haemophilus sp. CCUG", rank="species")} == {"4622", "4621", "158636", "391494", "788108"}
 
 
+def test_a_blank_line_at_the_end_of_a_dump_or_of_forwards_is_ignored(tmp_path) -> None:
+    import shutil
+
+    for name, source in (("ncbi", DATA / "ncbi"), ("ott", MT / "ott")):
+        copy = tmp_path / name
+        shutil.copytree(source, copy)
+        for file in copy.iterdir():
+            file.write_text(file.read_text() + "\n\n")
+        assert omnitax.load(name, files=[copy]).stats() == omnitax.load(name, files=[source]).stats()
+
+
 def test_silva_names_with_parentheses_and_hyphens() -> None:
     tax = omnitax.load("silva", files=[MT / "silva.txt"])
     family = tax["43183"]

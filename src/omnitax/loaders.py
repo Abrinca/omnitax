@@ -31,6 +31,7 @@ from itertools import chain
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NamedTuple
+from urllib.parse import urlsplit
 
 from .consensus import EPSILON
 from .core import Taxonomy
@@ -117,7 +118,7 @@ class Files:
 def _dmp(files: Files, name: str, skip: int = 0) -> Iterator[list[str]]:
     """Rows of NCBI/OTT ``.dmp``-style files: fields separated by ``\\t|\\t``."""
     for number, line in enumerate(files.lines(name)):
-        if number >= skip:
+        if number >= skip and line.strip():  # (a blank line, at the end of a file, says nothing)
             yield re.sub(r"\t\|\t?$", "", line.rstrip("\r\n")).split("\t|\t")
 
 
@@ -154,6 +155,16 @@ def published_md5(url: str) -> str | None:
     return None
 
 
+def _url_name(url: str) -> str:
+    """The name of the file of ``url``: the last part of its path (without ``?query``)."""
+    return Path(urlsplit(url).path).name
+
+
+def _recorded(url: str) -> str:
+    """``url`` as the provenance records it: without its ``?query`` and ``#fragment`` (a signed URL's token is a secret)."""
+    return urlsplit(url)._replace(query="", fragment="").geturl()
+
+
 def _entry(source: str, size: int, sha256: str, verified: str | None = None, path: Path | None = None) -> dict:
     """What is recorded of a file: where it came from (a URL, or the path of a local file), and for a file of a URL kept in
     a cache directory also the ``path`` it is at."""
@@ -166,17 +177,17 @@ def _fetch(url: str, directory: str | Path, progress: Callable | None, record: R
     path is recorded too); a download is hashed as it arrives and checked against the published md5, when there is one."""
     from ._download import DownloadError, download, hash_file
 
-    destination = Path(directory) / url.rsplit("/", 1)[1]
+    destination = Path(directory) / _url_name(url)
     if destination.exists():
         size, sha, _ = hash_file(destination)
-        record(_entry(url, size, sha, path=destination if keep else None))
+        record(_entry(_recorded(url), size, sha, path=destination if keep else None))
         return destination
     got = download(url, destination, progress)
     published = published_md5(url)
     if published and published != got.md5:
         destination.unlink()
         raise DownloadError(f"{url}: its md5 is {got.md5}, the published one {published}")
-    record(_entry(url, got.size, got.sha256, "md5" if published else None, destination if keep else None))
+    record(_entry(_recorded(url), got.size, got.sha256, "md5" if published else None, destination if keep else None))
     return destination
 
 
@@ -214,7 +225,7 @@ def _stream_lines(url: str, record: Record) -> Iterator[str]:
         raise DownloadError(f"could not download {url}: {error}") from error
     except UnicodeDecodeError as error:
         raise ValueError(f"{url} is not UTF-8 text: {error}") from error
-    record(_entry(url, size, sha.hexdigest()))
+    record(_entry(_recorded(url), size, sha.hexdigest()))
 
 
 def _download_all(urls: Sequence[str], cache_dir: str | Path | None, progress: Callable | None, tmp: str, record: Record) -> list[Path]:
@@ -332,7 +343,7 @@ def ncbi_assemblies(cache_dir: str | Path | None = None, record: Record = lambda
     ``excluded_from_refseq``, ``asm_not_live_date``; ``na`` and empty ones left out).  NCBI keeps no older versions of these files: what was built can
     only be told by the checksums that ``record`` gets (see ``Taxonomy.provenance``), not rebuilt."""
     for url in NCBI_ASSEMBLIES:
-        lines = Files([_fetch(url, cache_dir, None, record, keep=True)]).lines(url.rsplit("/", 1)[1]) if cache_dir else _stream_lines(url, record)
+        lines = Files([_fetch(url, cache_dir, None, record, keep=True)]).lines(_url_name(url)) if cache_dir else _stream_lines(url, record)
         for line in lines:
             if not line.startswith("#"):
                 fields = line.rstrip("\r\n").split("\t")
@@ -577,7 +588,7 @@ def gtdb_links(
     with tempfile.TemporaryDirectory() as tmp:
         bundle = Files(_local(files, record) if files else _download_all(urls or _gtdb_urls(version, metadata=True), cache_dir, progress, tmp, record))
         for accession, taxid, organism in _metadata(bundle, bundle.names(), "accession", "ncbi_taxid", "ncbi_organism_name"):
-            if taxid and taxid.isdigit():  # "none", "n/a" and empty mean no NCBI genome
+            if taxid and taxid.isascii() and taxid.isdigit():  # "none", "n/a" and empty mean no NCBI genome
                 yield Link(accession, taxid, organism, f"gtdb:{version}")
 
 
@@ -601,7 +612,7 @@ def _ott(files: Files) -> Rows:
     return Rows(
         (Rec(f[0], f[1], f[3], f[2]) for f in _dmp(files, "taxonomy.tsv", skip=1)),
         ((f[1], f[0], f[2]) for f in _dmp(files, "synonyms.tsv", skip=1)) if "synonyms.tsv" in files else (),
-        files.rows("forwards.tsv", skip=1) if "forwards.tsv" in files else (),  # type: ignore[arg-type]
+        (f for f in files.rows("forwards.tsv", skip=1) if f != [""]) if "forwards.tsv" in files else (),  # type: ignore[arg-type]
     )
 
 
@@ -781,7 +792,7 @@ def _where(kind: str, version: str | None, files: Sequence[str | Path] | None, u
         urls = spec.urls(version)
         if options.get("representatives"):
             urls += _gtdb_urls(version, metadata=True)
-    if options.get("representatives") and urls and not any("metadata" in url.rsplit("/", 1)[-1] for url in urls):
+    if options.get("representatives") and urls and not any("metadata" in _url_name(url) for url in urls):
         raise ValueError("gtdb+representatives needs the metadata files too: add their URLs (names with 'metadata') to the source URLs")
     if (linked := options.get("gtdb_links")) and not link_own and linked not in _GTDB:
         raise ValueError(f"gtdb version {linked!r}; choose from {', '.join(_GTDB)}")

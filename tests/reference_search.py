@@ -111,7 +111,7 @@ class ReferenceSearch:
                 probes.append((initial[1], lambda e: e.lc[0] == initial[0] and e.lc.find(" " + initial[1]) == e.lc.find(" ") >= 0))
             for after, matches in probes:
                 take(e for e in self.after_words(after) if matches(e))
-        if match == "substring" and any(len(w) >= 3 for w in re.findall(r"[^\W_]+", query)):
+        if match == "substring" and any(len(w) >= 3 and w.strip("0123456789") for w in re.findall(r"[^\W_]+", query)):  # (the trigram index has no word of digits only)
             take(e for e in self.entries if query in e.lc and e.cls != "authority")
         return list(found.values())
 

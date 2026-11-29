@@ -123,6 +123,11 @@ class TestCommand:
         assert cli.main(["annotate", str(table), "--sep", ";", "--add", "rank"]) == 0 and capsys.readouterr().out == "id;x;rank\n562;a;species\n"
         assert cli.main(["annotate", str(table), "--sep", ";", "--column", "nope"]) == 1 and "no column 'nope' (the header has id, x)" in capsys.readouterr().err
 
+    def test_a_column_of_superscript_digits_is_no_number(self, tmp_path, capsys) -> None:
+        table = tmp_path / "t.txt"
+        table.write_text("id\n562\n")
+        assert cli.main(["annotate", str(table), "--column", "²"]) == 1 and "no column '²'" in capsys.readouterr().err
+
     def test_added_columns_that_clash_with_the_header_get_a_prefix(self, tmp_path, capsys) -> None:
         table = tmp_path / "t.tsv"
         table.write_text("id\tname\n562\tx\n")

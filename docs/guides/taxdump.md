@@ -20,7 +20,7 @@ It writes:
 
 | file | content |
 |---|---|
-| `nodes.dmp`, `names.dmp` | the tree and its names: scientific names, and for NCBI's own ids every other class as stored (synonyms, common names, authorities, unique names) |
+| `nodes.dmp`, `names.dmp` | the tree and its names: scientific names, and every other class as stored (synonyms, common names, authorities, unique names), with kept or hashed ids alike; a taxonomy that has only scientific names (GTDB) gives the same files as TaxonKit's |
 | `merged.dmp`, `delnodes.dmp` | the aliases of the taxonomy that have numbers as ids (merged and deleted taxids) |
 | `taxid.map` | `key<TAB>taxid[,taxid...]` of the links of one kind (`--kind`, default `genome`) and sources (`--source`, repeatable), like gtdb-taxdump's: the genome accession and its taxid |
 

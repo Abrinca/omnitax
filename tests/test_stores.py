@@ -42,7 +42,7 @@ def adversarial_rows() -> Rows:
         *long_chain,
         *((f"s{i}", f"s{i + 1}") for i in range(MAX_ALIAS_HOPS - 1)), (f"s{MAX_ALIAS_HOPS - 1}", "5"),  # exactly as many hops as allowed
     ]
-    names = [("3", "Tres", "synonym"), ("3", "Drei", "common name"), ("5", "Cinco", "synonym"), ("nope", "Ghost", "synonym"), ("A", "Alias name", "synonym"), ("4", "Four", "synonym"), ("m1", "Mueller <fly>", "unique name"), ("m2", "E. coli str. K-12", "equivalent name"), ("m3", "Escherichia coli (Migula) Castellani", "authority"), ("m3", "Cinco de mayo", "common name")]
+    names = [("3", "Tres", "synonym"), ("3", "Drei", "common name"), ("5", "Cinco", "synonym"), ("nope", "Ghost", "synonym"), ("A", "Alias name", "synonym"), ("4", "Four", "synonym"), ("5", "Strain 91234", "synonym"), ("m1", "Mueller <fly>", "unique name"), ("m2", "E. coli str. K-12", "equivalent name"), ("m3", "Escherichia coli (Migula) Castellani", "authority"), ("m3", "Cinco de mayo", "common name")]
     genomes = [
         ("RS_GCF_1.1", "A"),  # through a chain
         ("GCF_1.2", "4", "Organism 1"),
@@ -114,16 +114,16 @@ def test_ancestors_children_names(stores, reference) -> None:
     assert names["6"] == [] and names["4"] == [("Four", "name"), ("Four", "synonym")] and "nope" not in names
 
 
-QUERIES = ["three", "t", "ur", "tres", "x", "", " ", "t ", "e. coli", "e coli k", "escherichia coli", "escherichia ", "escherichia-coli", "mueller", "müller", "muller s", "mayo", "de mayo", "cinco de", "four", "f", "o s", "coli k 12", "k-12", "m", "\U0010ffff"]
+QUERIES = ["three", "t", "ur", "tres", "x", "", " ", "t ", "e. coli", "e coli k", "escherichia coli", "escherichia ", "escherichia-coli", "mueller", "müller", "muller s", "mayo", "de mayo", "cinco de", "four", "f", "o s", "coli k 12", "k-12", "m", "\U0010ffff", "migula", "castellani", "escherichia coli m", "e. coli m", "1234", "91234", "strain 1234", "12345 four"]  # (an authority's word inside; digits only)
 
 
-@pytest.mark.parametrize("cap", [(3000, 20_000), (0, 0)])  # (0, 0): every prefix is one of very many names, every rank and class one of many
+@pytest.mark.parametrize("cap", [(3000, 20_000), (0, 0), (3000, 0)])  # (0, 0): every prefix is one of very many names, every rank and class one of many; the plans must agree with the reference whatever the size
 @pytest.mark.parametrize("match", ["exact", "prefix", "substring"])  # fuzzy has no reference
 def test_search_agrees_with_the_reference(stores, reference, match, cap, monkeypatch) -> None:
     monkeypatch.setattr("omnitax.sqlite.CAP_STARTS", cap[0])
     monkeypatch.setattr("omnitax.sqlite.SMALL", cap[1])
     for text in QUERIES:
-        for rank, classes in ((None, None), ("species", None), (None, ["name"]), ("strain", ["equivalent name", "authority"]), (None, ["synonym", "unique name"])):
+        for rank, classes in ((None, None), ("species", None), (None, ["name"]), ("strain", ["equivalent name", "authority"]), (None, ["synonym", "unique name"]), (None, ["authority"]), ("species", ["authority", "synonym"])):
             for limit in (1, 10):
                 assert stores["sqlite"].search(text, rank, match, limit, classes, None) == reference.search(text, rank, match, limit, classes, None), (text, rank, classes, limit)
         for within in ("3", "2", "c0"):  # inside a subtree, also with a rank

@@ -161,6 +161,11 @@ class Taxon:
         return self.taxonomy.get(self._rec.parent) if self._rec.parent else None
 
     @property
+    def parent_id(self) -> str | None:
+        """The id of :attr:`parent` (``None`` for a root), without fetching it."""
+        return self._rec.parent or None
+
+    @property
     def children(self) -> list[Taxon]:
         return [self.taxonomy._taxon(r) for r in self.taxonomy.store.children([self.id]).get(self.id, [])]
 
@@ -275,9 +280,11 @@ class Taxonomy:
         :mod:`omnitax.overlay` and the guide *Adding your own taxa*."""
         from .overlay import apply_all, apply_overlay, from_data
 
-        rows, entries = apply_all(self.store.rows(), [overlay] if isinstance(overlay, str | os.PathLike) else list(overlay))
+        kinds = {label: source.kind for label, source in self.link_sources.items()}
+        rows, entries = apply_all(self.store.rows(), [overlay] if isinstance(overlay, str | os.PathLike) else list(overlay), kinds)
         if nodes or links or remove or uninformative:
-            rows = apply_overlay(rows, from_data(nodes, links, _ids(remove), _ids(uninformative)))
+            data = from_data(nodes, links, _ids(remove), _ids(uninformative))
+            rows = apply_overlay(rows, data, kinds)
         whole = self._whole_provenance()
         return self._derive(rows, {**whole, "files": [*whole.get("files", ()), *entries]})
 
@@ -379,7 +386,7 @@ class Taxonomy:
         :class:`Match`, with the name that matched and its class).  ``rank`` keeps one rank and ``classes``
         the name classes to look in (a class, or classes); both must be there in the taxonomy (:attr:`ranks`,
         :attr:`name_classes`).  Without ``classes``, an exact match looks in all classes and the others in
-        all but ``authority`` (NCBI's "Name Author, 1870": noise for autocomplete).  ``within`` (an id or taxon;
+        all but ``authority`` (NCBI's "Name Author, 1870": noise for autocomplete); asked for, they are found by an exact match and by the start of the name, not by a word inside it or a substring.  ``within`` (an id or taxon;
         ``KeyError`` when unknown) keeps the nodes at or below it.  Searching several taxonomies at once is not supported.
 
         ``text`` is compared as ``omnitax.names.normalize`` makes it: case, diacritics and the whitespace
@@ -394,7 +401,7 @@ class Taxonomy:
           boundary: ``homo`` finds *Homo sapiens* before *Homola*), then names with a word that starts with it
           (``sapiens`` finds *Homo sapiens*), then abbreviated binomials (``e. coli`` finds *Escherichia
           coli*, ``e``, ``e.`` or nothing after the initial);
-        * ``"substring"``: then names that contain it (needs a word of three letters or more, and the
+        * ``"substring"``: then names that contain it (needs a word of three letters or more that is not only digits, and the
           trigram index of a stored taxonomy; otherwise it is ``"prefix"``);
         * ``"fuzzy"``: then names that resemble it, typos included (needs the fuzzy index).
 
@@ -496,8 +503,8 @@ class Taxonomy:
             if kind in rank and source in rank[kind] and rank[kind][source] < best[kind].get(key, (len(rank[kind]), ""))[0]:
                 best[kind][key] = (rank[kind][source], node)
         for kind in kinds:
-            if later := [k for k, (r, _) in best[kind].items() if r > 0]:
-                for links in self.store.links(kind, link_bases(kind, later), attrs=False).values():
+            for chunk in batched([k for k, (r, _) in best[kind].items() if r > 0], MATCH_BATCH):
+                for links in self.store.links(kind, link_bases(kind, chunk), attrs=False).values():
                     for link in links:
                         if link.key in best[kind] and link.source in rank[kind] and rank[kind][link.source] < best[kind][link.key][0]:
                             del best[kind][link.key]
@@ -525,6 +532,7 @@ class Taxonomy:
         if kind == self.kind:
             if sources is not None or gca_gcf:
                 raise ValueError(f"the links of this taxonomy's own kind ({kind}) are its ids: there are no sources, and no GCA_/GCF_ to join")
+            keys = list(keys)  # (twice read)
             found = self._own_nodes(link_key(kind, k) for k in keys)
             taxa = dict(zip(found, self.many(list(found.values())), strict=True))
             return {k: Linked(link_key(kind, k), taxa[link_key(kind, k)], None, IMPLICIT, kind) for k in keys if link_key(kind, k) in found}

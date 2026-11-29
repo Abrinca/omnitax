@@ -193,7 +193,7 @@ loaded, hashed again with the recipe, has all 20,850 of its ids.  No native ICTV
 **Overlays** (`omnitax.overlay`).  Changes kept as data and applied again to every new version: the format of the `custom` loader in `nodes.tsv` (`id parent rank name`, `parent_name` guard, other columns are
 attributes), `links.tsv` (`key node kind name source`) and `remove.tsv`.  Declarative: a new id adds a node, an existing id changes it, so applying twice or in another order gives the same taxonomy (a JSON operation
 log was rejected: no comments, not spreadsheet friendly).  `_Apply` stages every change on the base's nodes and aliases (in memory; names and links stay streams), collects **every** problem with its file and line, and only
-then lets the rows through, so the SQLite write (one transaction, `FILE.PID.RANDOM.part` + rename for a new file) never starts on a bad overlay.  Rules: merged parents followed (info), deleted or unknown parent, `parent_name` mismatch, numeric new
+then lets the rows through, so the SQLite write (a private copy of the file, one transaction, renamed over the path when done: see *Reading and writing*) never starts on a bad overlay.  Rules: merged parents followed (info), deleted or unknown parent, `parent_name` mismatch (also of a merged parent and of a node the overlay adds), a link source of two kinds (also of a kind other than the base's under that label; `Taxonomy.apply` knows the base's, `build --overlay` only the overlays'), an empty id, numeric new
 ids in a taxonomy of numbers (the majority of ids are digits), merged or deleted ids, cycles, nodes with children removed (an error unless the overlay deals with the children: the least surprising, nothing moves silently),
 links to missing nodes; changes to the base's own nodes are one summary warning (a count and three examples; each at DEBUG); `uninformative.tsv` / `apply(uninformative=)` extend `meta["uninformative"]`, the list the loader of a taxonomy declares (NCBI's three nodes: the one NCBI fact that was a constant in `core`) and `Taxonomy.uninformative` reads.  `Taxonomy.apply(overlay)` and `omnitax build --overlay` (repeatable); the files' sha256 are in the provenance with `"role": "overlay"`.  Links
 keep the order they were given in (`link.seq`), which makes the taxdump export of a file the same as that of the files it came from.  In a taxdump, nodes with ids that are not numbers of an otherwise numeric
@@ -398,9 +398,15 @@ and `rank` the rank, both inside the query; unknown ones are errors, the stores 
   vocabulary of `ft` and its trigrams), which `--no-fuzzy` leaves out: substring behaves as prefix then, fuzzy is an error.
 * Authorities (1.16 million NCBI names such as `Homo sapiens Linnaeus, 1758`) are left out of the word index and of
   default searches: they drown the real names (`escherichia` found *Leclercia* through "Escherich's ...").  An exact
-  match still finds them and `classes=["authority"]` asks for them (prefix and exact only).
-* Substring on SQLite needs a word of three letters or more (the trigram index narrows the names); otherwise there is
-  nothing to narrow by, a scan per keystroke is not acceptable, and it behaves as `prefix`.
+  match still finds them and `classes=["authority"]` asks for them: exact and *starts with* only, not a word inside
+  them or a substring (the indexes have none).  Every plan answers so, whatever the size of the taxonomy: a prefix with
+  3000 names or more that asks for authorities reads the names of their class (`name_by_class`, in order of rank) or,
+  with other classes too, all names, not the word index; on the full NCBI file (1.16 million authorities) such a search takes
+  about 0.2 s at most (measured on the 2026-11-26 build: `pseudomonas`, `p`, `escherichia c`, alone and with `synonym`), and
+  the small-scope plan leaves them out of the word kinds.
+* Substring on SQLite needs a word of three letters or more that is not only digits (the trigram index narrows the
+  names, and it has no word of digits only: `strain 91234` is found by `strain`, not by `1234`); otherwise there is
+  nothing to narrow by, a scan per keystroke is not acceptable, and it behaves as `prefix`.  All plans follow this rule.
 * Fuzzy search (words and trigrams) has no reference to compare with; the other three modes are compared with `tests/reference_search.py`.
 
 **Links** may carry a name (the organism of a genome: NCBI assembly summaries, GTDB `ncbi_organism_name`).  `link(key)`

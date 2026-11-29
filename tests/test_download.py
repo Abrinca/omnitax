@@ -183,6 +183,20 @@ def test_stream_lines_reads_a_big_file_without_keeping_it(http_server, tmp_path)
     assert len(record) == 1
 
 
+def test_a_url_with_a_query_is_named_by_its_path_and_recorded_without_the_query(tmp_path, monkeypatch) -> None:
+    from omnitax import _download
+
+    data = b"x"
+    monkeypatch.setattr(_download, "download", lambda url, destination, progress: (destination.write_bytes(data), _download.Download(destination, 1, hashlib.sha256(data).hexdigest(), "0"))[1])
+    record: list[dict] = []
+    got = loaders._fetch("https://example.org/files/metadata.tsv.gz?token=SECRET#frag", tmp_path, None, record.append, keep=True)
+    assert got == tmp_path / "metadata.tsv.gz"  # (so that it is read as gzip)
+    assert record[0]["source"] == "https://example.org/files/metadata.tsv.gz" and "SECRET" not in str(record)
+    record.clear()
+    loaders._fetch("https://example.org/files/metadata.tsv.gz?token=OTHER", tmp_path, None, record.append)  # found in the cache
+    assert record[0]["source"] == "https://example.org/files/metadata.tsv.gz"
+
+
 def test_a_missing_file_fails(http_server, tmp_path) -> None:
     url, _, _, _ = http_server
     with pytest.raises(DownloadError, match="could not download"):

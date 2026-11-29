@@ -96,7 +96,7 @@ def _attempt(client: httpx.Client, url: str, partial: Path, progress: ProgressCa
                 sidecar.unlink(missing_ok=True)
         done, sha, md5 = _hashed(partial if resumed else None)  # a resumed file is read once, for what is there already
         length = response.headers.get("Content-Length")
-        total = done + int(length) if length and length.isdigit() else None
+        total = done + int(length) if length and length.isascii() and length.isdigit() else None
         with open(partial, "ab" if resumed else "wb") as handle:
             for chunk in response.iter_raw(CHUNK_SIZE):
                 handle.write(chunk)

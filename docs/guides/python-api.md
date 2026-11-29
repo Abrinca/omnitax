@@ -43,7 +43,7 @@ For anything you open often, `omnitax.load(kind, version, path="taxonomies.sqlit
 
 ```python
 t = ncbi["562"]                      # KeyError if unknown; ncbi.get("562") gives None; ints work too
-t.name, t.rank, t.parent, t.children, t.attrs   # attrs: specified_species, genetic_code, division, ...
+t.name, t.rank, t.parent, t.parent_id, t.children, t.attrs   # attrs: specified_species, genetic_code, division, ...
 t.lineage()                          # root ... t
 t.lineage(ranks=omnitax.GTDB_RANKS)   # one slot per rank, None where missing
 t.lineage(root="2")                  # from that ancestor down (empty if it is not an ancestor)
@@ -112,7 +112,7 @@ ncbi.search("sapiens", classes=["name", "common name"], details=True)   # [Match
 | `"substring"` | then names that contain it (needs a word of three letters or more and the trigram index; otherwise it behaves as `prefix`) |
 | `"fuzzy"` | then names that resemble it (typos) |
 
-Case, diacritics and whitespace do not matter, `_` `-` and brackets are blanks, quotes are dropped. Empty text finds nothing, text over 200 characters is an error, and a trailing space ends the last word (`homo ` finds what follows *Homo*, not the genus itself). Without `classes`, an exact match looks in all name classes and the others in all but `authority` (NCBI's 1.2 million "Name Author, 1870" names are noise for autocomplete). `rank=` and `classes=` restrict the search; an unknown rank or class is a `ValueError` (`ncbi.ranks` and `ncbi.name_classes` list them). Substring and fuzzy search need the trigram index (`fuzzy=True`, the default of `save` and `build`). Search always runs within one taxonomy. The ordering rules are in the [design](../project/design.md#consensus-lca-and-translation).
+Case, diacritics and whitespace do not matter, `_` `-` and brackets are blanks, quotes are dropped. Empty text finds nothing, text over 200 characters is an error, and a trailing space ends the last word (`homo ` finds what follows *Homo*, not the genus itself). Without `classes`, an exact match looks in all name classes and the others in all but `authority` (NCBI's 1.2 million "Name Author, 1870" names are noise for autocomplete). Authorities are found by an exact match and by the start of the name, not by a word inside it or a substring. A substring needs a word of three characters or more that is not only digits (`1234` does not find `strain 91234`). `rank=` and `classes=` restrict the search; an unknown rank or class is a `ValueError` (`ncbi.ranks` and `ncbi.name_classes` list them). Substring and fuzzy search need the trigram index (`fuzzy=True`, the default of `save` and `build`). Search always runs within one taxonomy. The ordering rules are in the [design](../project/design.md#consensus-lca-and-translation).
 
 ## LCA and consensus
 

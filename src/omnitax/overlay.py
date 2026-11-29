@@ -127,14 +127,14 @@ _LINK_KEYS = ("key", "node", "kind", "name", "source")
 
 def _node(row: Mapping[str, Any], where: str, value: Callable[[Any], Any] = lambda v: v) -> OverlayNode:
     """A node of ``{column: cell}``; a ``parent`` of ``None`` (data only: a file's blank cell leaves the parent as it is) makes a root."""
-    if "id" not in row:
+    if row.get("id") is None or not str(row["id"]).strip():
         raise OverlayError(f"{where}: no id")
     parent = row.get("parent", "")
     return OverlayNode(str(row["id"]), parent if parent is None else str(parent), row.get("rank", ""), row.get("name", ""), row.get("parent_name", ""), {k: value(v) for k, v in row.items() if k not in _NODE_KEYS}, where)
 
 
 def _link(row: Mapping[str, Any], where: str, value: Callable[[Any], Any] = lambda v: v) -> OverlayLink:
-    if "key" not in row or "node" not in row:
+    if any(row.get(k) is None or not str(row[k]).strip() for k in ("key", "node")):
         raise OverlayError(f"{where}: a link needs a key and a node")
     kind = row.get("kind", GENOME)
     return OverlayLink(str(row["key"]), str(row["node"]), kind, row.get("name", ""), row.get("source", "overlay" if kind == GENOME else f"overlay/{kind}"), {k: value(v) for k, v in row.items() if k not in _LINK_KEYS}, where)
@@ -203,12 +203,13 @@ def _followed(id: str, is_node: Callable[[str], bool], aliases: Mapping[str, str
 class _Apply:
     """One overlay on the nodes and aliases of a taxonomy: stages every change, checks them all, and only then lets them through."""
 
-    def __init__(self, rows: Rows, overlay: Overlay) -> None:
+    def __init__(self, rows: Rows, overlay: Overlay, kinds: Mapping[str, str] = {}) -> None:
         self.rows, self.overlay, self.check = rows, overlay, _Check()
+        self.kinds = dict(kinds)  # the kind of the keys of each link source the base has
         self.nodes = {rec.id: rec for rec in rows.nodes}
         self.aliases = list(rows.aliases)
         self.alias_of = dict(self.aliases)
-        self.numbers = 2 * sum(i.isdigit() for i in self.nodes) > len(self.nodes)  # the ids of this taxonomy are numbers (NCBI): new ones are not
+        self.numbers = 2 * sum(i.isascii() and i.isdigit() for i in self.nodes) > len(self.nodes)  # the ids of this taxonomy are numbers (NCBI): new ones are not
         self.removed: set[str] = set()
         self.changed: list[tuple[str, str, str]] = []  # (where, id, what) of the nodes of the taxonomy the overlay changes
         for id, where in overlay.remove:
@@ -217,27 +218,30 @@ class _Apply:
             else:
                 log.warning("%s: %s is no node (removed already?)", where, id)
         self.new = {n.id for n in overlay.nodes if n.id not in self.nodes}
+        self.added = {n.id: n.name or n.id for n in overlay.nodes if n.id in self.new}
 
     def parent(self, row: OverlayNode) -> str | None:
         """The node ``row`` hangs from: its parent, or the node the parent was merged into; ``None`` (and a problem) when there is none."""
         nodes, parent = self.nodes, row.parent
         if parent in self.removed:
             self.check.add(row.where, f"the parent {parent} is removed by the overlay")
-        elif parent in nodes or parent in self.new:
-            if row.parent_name and parent in nodes and nodes[parent].name != row.parent_name:
-                self.check.add(row.where, f"the parent {parent} is called {nodes[parent].name!r} here, not {row.parent_name!r} (was the id reused?)")
-            return parent
-        elif (merged := _followed(parent, lambda i: i in nodes or i in self.new, self.alias_of)) is not None and parent in self.alias_of:
-            log.info("%s: the parent %s was merged into %s", row.where, parent, merged)
-            return merged
+            return None
+        if parent in nodes or parent in self.new:
+            found = parent
+        elif (found := _followed(parent, lambda i: i in nodes or i in self.new, self.alias_of)) is not None and parent in self.alias_of:
+            log.info("%s: the parent %s was merged into %s", row.where, parent, found)
         else:
             self.check.add(row.where, f"the parent {parent} is {'deleted' if parent in self.alias_of else 'unknown'}")
-        return None
+            return None
+        called = self.added[found] if found in self.new else nodes[found].name  # (a node added by the overlay is called what its row says)
+        if row.parent_name and called != row.parent_name:
+            self.check.add(row.where, f"the parent {found} is called {called!r} here, not {row.parent_name!r} (was the id reused?)")
+        return found
 
     def add(self, row: OverlayNode) -> Rec:
         if row.id in self.alias_of:
             self.check.add(row.where, f"the id {row.id} is a {'merged' if self.alias_of[row.id] else 'deleted'} id of this taxonomy")
-        elif self.numbers and row.id.isdigit():
+        elif self.numbers and row.id.isascii() and row.id.isdigit():
             self.check.add(row.where, f"the new id {row.id} is a number, which are NCBI's: use an id of your own such as <slug>:{row.id}")
         if row.parent == "":
             self.check.add(row.where, f"the new node {row.id} needs a parent")
@@ -273,7 +277,7 @@ class _Apply:
 
     def links(self) -> list[Link]:
         found: list[Link] = []
-        kinds: dict[str, str] = {}
+        kinds = self.kinds
         for link in self.overlay.links:
             node = _followed(link.node, self.nodes.__contains__, self.alias_of)
             if node is None:
@@ -326,10 +330,11 @@ class _Apply:
         return Rows(list(self.nodes.values()), names, aliases, chain(base, links), meta)
 
 
-def apply_overlay(rows: Rows, overlay: Overlay) -> Rows:
+def apply_overlay(rows: Rows, overlay: Overlay, kinds: Mapping[str, str] = {}) -> Rows:
     """``rows`` with the ``overlay`` applied.  Everything that can be wrong (see :class:`OverlayError`) is found first, with the base's nodes
-    and aliases in memory; the names and links of the base stay streams.  Changes to nodes the base has are logged as warnings."""
-    return _Apply(rows, overlay).run()
+    and aliases in memory; the names and links of the base stay streams.  Changes to nodes the base has are logged as warnings.  ``kinds``: the
+    kind of the keys of each link source of the base, when known (a link of another kind under such a source is an error)."""
+    return _Apply(rows, overlay, kinds).run()
 
 
 def overlay_entries(overlay: Overlay) -> list[dict]:
@@ -343,11 +348,13 @@ def overlay_entries(overlay: Overlay) -> list[dict]:
     return entries
 
 
-def apply_all(rows: Rows, overlays: Iterable[str | os.PathLike[str] | Sequence[str | os.PathLike[str]]]) -> tuple[Rows, list[dict]]:
-    """``rows`` with each of ``overlays`` applied in turn (a directory, or files, each), and the entries for their files."""
+def apply_all(rows: Rows, overlays: Iterable[str | os.PathLike[str] | Sequence[str | os.PathLike[str]]], kinds: dict[str, str] | None = None) -> tuple[Rows, list[dict]]:
+    """``rows`` with each of ``overlays`` applied in turn (a directory, or files, each), and the entries for their files; ``kinds`` as for :func:`apply_overlay` (a ``dict``: the sources of the overlays are added to it)."""
     entries: list[dict] = []
+    kinds = {} if kinds is None else kinds
     for item in overlays:
         overlay = read_overlay(item)
-        rows = apply_overlay(rows, overlay)
+        rows = apply_overlay(rows, overlay, kinds)
+        kinds.update((link.source, link.kind) for link in overlay.links)
         entries += overlay_entries(overlay)
     return rows, entries

@@ -119,8 +119,11 @@ def test_ncbi_ids_stay_and_the_dump_reads_back_the_same(backend, tmp_path) -> No
 def test_ids_are_kept_or_hashed_as_asked(backend, tmp_path) -> None:
     ncbi = backend("ncbi:current")
     assert ncbi.write_taxdump(tmp_path / "hash", ids="hash")["ids"] == "hash"  # a numeric taxonomy can be hashed too
-    names = {r[0]: r[1] for r in dmp(tmp_path / "hash" / "names.dmp")}
+    names = {r[0]: r[1] for r in dmp(tmp_path / "hash" / "names.dmp") if r[3] == "scientific name"}
     assert names[str(taxid_hash("species", "Escherichia coli"))] == "Escherichia coli" and "562" not in names
+    kept = ncbi.write_taxdump(tmp_path / "keep", ids="keep")
+    others = lambda where: sorted(r[1:] for r in dmp(tmp_path / where / "names.dmp") if r[3] != "scientific name")  # noqa: E731
+    assert others("hash") == others("keep") != [] and kept["names"] == ncbi.write_taxdump(tmp_path / "again", ids="hash")["names"]  # the synonyms and the like are written either way
     with pytest.raises(ValueError, match="ids are not numbers"):
         backend("gtdb:232").write_taxdump(tmp_path / "x", ids="keep")
     with pytest.raises(ValueError, match="need ids='hash'"):

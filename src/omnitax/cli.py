@@ -237,8 +237,7 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 def _taxon_row(taxon: Taxon, *front: object, back: tuple = ()) -> None:
-    parent = taxon.parent
-    _row(*front, taxon.id, taxon.name, taxon.rank, parent.id if parent else None, *back)
+    _row(*front, taxon.id, taxon.name, taxon.rank, taxon.parent_id, *back)
 
 
 def cmd_lookup(args: argparse.Namespace) -> int:
@@ -262,14 +261,15 @@ def cmd_lineage(args: argparse.Namespace) -> int:
     missing = 0
     with _connect(args) as tax:
         _row("query", "id", "name", "rank")
-        for query, taxon in zip(args.queries, tax.many(args.queries)):
+        taxa, lineages = tax.many(args.queries), tax.lineages(args.queries, GTDB_RANKS if args.standard else None)  # two batched calls
+        for query, taxon, lineage in zip(args.queries, taxa, lineages):
             if taxon is None:
                 _say(f"not found: {query}")
                 missing += 1
                 continue
             if taxon.id != query:
                 _say(f"merged: {query} is now {taxon.id}")
-            for step in taxon.lineage(GTDB_RANKS if args.standard else None):
+            for step in lineage or ():
                 _row(query, *((step.id, step.name, step.rank) if step else (None, None, None)))
     return 1 if missing else 0
 
@@ -372,7 +372,7 @@ def _column(spec: str, header: list[str] | None) -> int:
     """The index of the column ``spec`` names: a header name, else a number from 1."""
     if header is not None and spec in header:
         return header.index(spec)
-    if spec.isdigit() and int(spec) >= 1:
+    if spec.isascii() and spec.isdigit() and int(spec) >= 1:
         return int(spec) - 1
     raise ValueError(f"no column {spec!r}" + (f" (the header has {', '.join(header)})" if header else " (without a header give its number from 1)"))
 

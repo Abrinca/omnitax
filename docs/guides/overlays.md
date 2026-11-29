@@ -90,7 +90,7 @@ Everything is checked **before anything is written**; all the problems are repor
 |---|---|
 | the parent is a node of the taxonomy, or of the overlay | else an error: *deleted* (NCBI deleted it) or *unknown* |
 | the parent was merged into another taxid | the new one is used, logged at `info` |
-| `parent_name` is not the name of the parent | error (was the id reused?) |
+| `parent_name` is not the name of the parent (a merged parent is followed first; a parent the overlay adds is called what its row says) | error (was the id reused?) |
 | a new id is a number, in a taxonomy of numbers | error |
 | a new id is a merged or deleted id of the taxonomy | error |
 | a node is its own ancestor after the overlay | error |
@@ -98,10 +98,10 @@ Everything is checked **before anything is written**; all the problems are repor
 | a node is removed that has children | error, unless the overlay removes them too or gives them another parent in `nodes.tsv` (nothing moves silently) |
 | the same id (or link, or removal) twice in the overlay | error |
 | an id in `nodes.tsv` and in `remove.tsv` | error |
-| a row of `nodes.tsv` with a blank `id` | error, with the line |
+| a row of `nodes.tsv` with a blank `id` (also an empty `id` in `apply(nodes=...)`) | error, with the line |
 | a file that is not UTF-8 text | error, naming the file |
 | a link to a removed, deleted or unknown node (a merged one is followed) | error |
-| the links of one source are of two kinds | error |
+| the links of one source are of two kinds, or of another kind than the taxonomy has under that label (`Taxonomy.apply`; `build --overlay` only sees the overlays' own sources) | error |
 | the overlay changes nodes of the taxonomy itself (parent, rank, name, attributes) | allowed, **one warning** for all of them (how many, and three examples); every node at `DEBUG` |
 | an `uninformative.tsv` id that is no node (merged ids are followed) | error |
 | removing an id that is no node (removed already) | warning |

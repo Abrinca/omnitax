@@ -337,9 +337,13 @@ def _write_hashed(
     with open(target / "nodes.dmp", "w") as out:
         out.write(_ROOT_NODE)
         out.writelines(f"{t}\t|\t{assigner.parent[t]}\t|\t{assigner.rank[t]}\t|\tXX\t|\t{_TAXONKIT}\n" for t in taxids)
-    with open(target / "names.dmp", "w") as out:
-        out.write(_ROOT_NAME)
-        out.writelines(f"{t}\t|\t{assigner.name[t]}\t|\t\t|\tscientific name\t|\n" for t in taxids)
     if top is not None:
         taxid_of[top] = 1
-    return {"nodes": len(taxids) + 1, "names": len(taxids) + 1, "collisions": assigner.collisions}, taxid_of, genome_taxid
+    names = [(taxid_of[node], name, cls) for node, name, cls in taxonomy.store.rows().names if node in taxid_of]  # the synonyms and the like (GTDB has none)
+    unique = {t: name for t, name, cls in names if cls == "unique name"}
+    others = [n for n in names if n[2] != "unique name"]
+    with open(target / "names.dmp", "w") as out:
+        out.write(_ROOT_NAME)
+        out.writelines(f"{t}\t|\t{assigner.name[t]}\t|\t{unique.get(t, '')}\t|\tscientific name\t|\n" for t in taxids)
+        out.writelines(f"{t}\t|\t{name}\t|\t\t|\t{cls}\t|\n" for t, name, cls in others)
+    return {"nodes": len(taxids) + 1, "names": len(taxids) + 1 + len(others), "collisions": assigner.collisions}, taxid_of, genome_taxid

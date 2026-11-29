@@ -136,6 +136,7 @@ def test_lineages_and_names_of_large_batches_over_max_batch(ncbi) -> None:
 
 def test_tree_walks(ncbi) -> None:
     assert ncbi[561].parent.id == "2" and ncbi[1].parent is None
+    assert ncbi[561].parent_id == "2" and ncbi[1].parent_id is None  # the id of the parent, without fetching it
     assert {t.id for t in ncbi[561].children} == {"562", "564", "999"}
     assert {t.id for t in ncbi[561].descendants()} == {"562", "83333", "564", "999"}
     assert {t.id for t in ncbi[561].leaves()} == {"83333", "564", "999"}
@@ -534,6 +535,12 @@ def test_sources_that_agree_give_one_genome_and_that_disagree_are_ambiguous(mult
     assert at(multi, "GCF_000000002.1") is None
     candidates = multi.links(["GCF_000000002"])["GCF_000000002"]  # ambiguous, like versions are
     assert [(g.key, g.node, g.source) for g in candidates] == [("GCF_000000002.1", "X", "A"), ("GCF_000000002.1", "Y", "B")]
+
+
+def test_links_below_a_node_are_asked_for_in_chunks(multi, monkeypatch) -> None:
+    whole = multi._links_under("R", ["genome"], ["B", "A"])  # A's links are all later than B's or the same: they are asked for
+    monkeypatch.setattr("omnitax.core.MATCH_BATCH", 1)
+    assert multi._links_under("R", ["genome"], ["B", "A"]) == whole and whole["genome"]
 
 
 def test_sources_by_precedence(multi) -> None:
@@ -1054,6 +1061,7 @@ def test_every_taxonomy_carries_its_own_ids_as_implicit_links(ott, ncbi_cur, ncb
     merged = ncbi_cur.link("12", "ncbi")  # 12 was merged into 562
     assert merged.taxon.id == "562" and merged.source == IMPLICIT and merged.kind == "ncbi" and merged.key == "12"
     assert ncbi_cur.link("nope", "ncbi") is None and set(ncbi_cur.links(["562", "nope", "564"], "ncbi")) == {"562", "564"}
+    assert set(ncbi_cur.links((k for k in ["562", "nope", "564"]), "ncbi")) == {"562", "564"}  # keys from a generator
     stored = ott.link("12", "ncbi")  # an OTT node that carries the taxid
     assert stored.taxon.id == "O4" and stored.source == "ott:t/ncbi" and ott.link("562", "ncbi").taxon.id == "O3"
     assert ott.links(["O3"], "ott")["O3"].taxon.id == "O3"  # and its own ids

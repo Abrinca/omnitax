@@ -110,6 +110,39 @@ def test_links_are_checked_too(backend, tmp_path) -> None:
     assert fixed.link("A_1.1").taxon.id == "562"
 
 
+def test_a_source_of_the_taxonomy_keeps_its_kind(backend, tmp_path) -> None:
+    base = backend("ncbi:current").with_links([("G1.1", "562", None, "s", "genome")])
+    with pytest.raises(OverlayError, match="source s has links of two kinds"):
+        base.apply(overlay(tmp_path, "id\tparent\n", "key\tnode\tkind\tsource\nmag\t562\tseq\ts\n"))
+    with pytest.raises(OverlayError, match="source s has links of two kinds"):  # as data, and after an overlay of files that made the source
+        base.apply(links=[{"key": "mag", "node": "562", "kind": "seq", "source": "s"}])
+    first, second = tmp_path / "a", tmp_path / "b"
+    first.mkdir()
+    second.mkdir()
+    with pytest.raises(OverlayError, match="source t has links of two kinds"):
+        base.apply([overlay(first, "id\tparent\n", "key\tnode\tsource\nG2\t562\tt\n"), overlay(second, "id\tparent\n", "key\tnode\tkind\tsource\nmag\t562\tseq\tt\n")])
+    assert base.apply(links=[{"key": "G2.1", "node": "562", "source": "s"}]).link("G2.1").source == "s"  # the same kind: fine
+
+
+def test_the_parent_name_is_checked_for_merged_parents_and_parents_the_overlay_adds(backend, tmp_path) -> None:
+    base = backend("ncbi:current")
+    with pytest.raises(OverlayError, match=r"the parent 562 is called .* not 'Nothing like it'"):  # 12 was merged into 562
+        base.apply(overlay(tmp_path, "id\tparent\tparent_name\nx:a\t12\tNothing like it\n", None))
+    with pytest.raises(OverlayError, match="the parent x:p is called 'Parent' here, not 'Other'"):
+        base.apply(overlay(tmp_path, "id\tparent\tname\tparent_name\nx:p\t2\tParent\t\nx:c\tx:p\t\tOther\n", None))
+    fine = base.apply(overlay(tmp_path, "id\tparent\tname\tparent_name\nx:p\t2\tParent\t\nx:c\tx:p\t\tParent\nx:d\t12\t\tEscherichia coli\n", None))
+    assert fine["x:c"].parent.id == "x:p" and fine["x:d"].parent.id == "562"
+
+
+def test_an_empty_id_in_data_is_an_error(backend) -> None:
+    for node in ({"id": "", "parent": "2"}, {"id": "  ", "parent": "2"}, {"id": None, "parent": "2"}, {"parent": "2"}):
+        with pytest.raises(OverlayError, match=r"nodes\[0\]: no id"):
+            backend("ncbi:current").apply(nodes=[node])
+    for link in ({"key": None, "node": "562"}, {"key": "GCF_1.1", "node": None}, {"key": "", "node": "562"}, {"key": " ", "node": "562"}, {"key": "GCF_1.1", "node": ""}, {"node": "562"}):  # None is no key and no node, not the text "None"
+        with pytest.raises(OverlayError, match=r"links\[0\]: a link needs a key and a node"):
+            backend("ncbi:current").apply(links=[link])
+
+
 def test_taxonomies_of_strings_may_have_new_ids_that_are_numbers(backend, tmp_path) -> None:
     gtdb = backend("gtdb:232")
     root = gtdb.store.rows().nodes

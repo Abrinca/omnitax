@@ -380,14 +380,15 @@ def _report_links(db: sqlite3.Connection, tid: int, ids: dict[str, int], provena
         log.info("links from %s: %s", label, f"{counts.get(ident, 0):,}")
         db.execute("UPDATE link_source SET links = ?, provenance = ? WHERE id = ?", (counts.get(ident, 0), json.dumps(provenance.get(label, {})), ident))
     if len(ids) > 1:
-        sql = ("SELECT l.key, group_concat(l.source || '=' || l.node) FROM link l JOIN link_source s ON s.id = l.source WHERE l.taxonomy = ? "
-               "GROUP BY l.key, s.kind HAVING count(DISTINCT l.node) > 1")
-        disagree = db.execute(sql, (tid,)).fetchall()
+        disagree = db.execute(
+            "SELECT l.key, s.kind FROM link l JOIN link_source s ON s.id = l.source WHERE l.taxonomy = ? GROUP BY l.key, s.kind HAVING count(DISTINCT l.node) > 1", (tid,)
+        ).fetchall()
         if disagree:
             log.warning("the sources disagree on the node of %s links (the first source wins in translations)", f"{len(disagree):,}")
             labels = {ident: label for label, ident in ids.items()}
-            for key, nodes in disagree[:5]:
-                log.debug("disagreement: %s %s", key, ", ".join(f"{labels[int(s)]}={n}" for s, n in (p.split("=") for p in nodes.split(","))))
+            for key, kind in disagree[: 5 if log.isEnabledFor(logging.DEBUG) else 0]:
+                rows = db.execute("SELECT l.source, l.node FROM link l JOIN link_source s ON s.id = l.source WHERE l.taxonomy = ? AND l.key = ? AND s.kind = ? ORDER BY l.source", (tid, key, kind))
+                log.debug("disagreement: %s %s", key, ", ".join(f"{labels[source]}={node}" for source, node in rows))
 
 
 def _summarize(db: sqlite3.Connection, tid: int, provenance: Mapping[str, object] | None) -> None:

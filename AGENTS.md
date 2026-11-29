@@ -29,7 +29,7 @@ Reference docs as needed: `docs/reference/database.md` (SQLite schema),
 | `consensus.py` | voting, abstention, `Placement`, per-conversion `DEFAULTS` |
 | `store.py` | the `Store` protocol (batched primitives), `Rec`, `Rows`, `Link` |
 | `sqlite.py` | `SqliteStore` (reads; an internal `_View` of one taxonomy of one file and a pool of idle read-only connections), `LayoutError`, `FileChanged`, search strategies |
-| `dbwrite.py`, `schema.py` | writing files (one transaction, `FILE.PID.RANDOM.part` then rename, WAL), DDL, layout fingerprint (CRC of the DDL without comments and white space) |
+| `dbwrite.py`, `schema.py` | writing files (one transaction, `FILE.PID.RANDOM.part` then rename; a file at rest is rollback-journal mode, never WAL), DDL, layout fingerprint (CRC of the DDL without comments and white space) |
 | `remote.py`, `client.py`, `server.py`, `_serve.py` | the HTTP client/server pair, socket handling |
 | `loaders.py` | downloads and parsers for every source, `load()`, `parse_spec()` |
 | `links.py`, `names.py` | link-key matching rules, name normalisation |

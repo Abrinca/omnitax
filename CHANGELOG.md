@@ -6,6 +6,23 @@ All notable changes to `omnitax` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Search gives the same answer whatever the size of the taxonomy or of the scope. Authorities (`classes=["authority"]`) are found by an exact match and by the start of the name, not by a word inside it or a substring; before, a small taxonomy also found them by a word or a substring, and the full NCBI file with a prefix of 3000 names or more found none. A substring needs a word of three characters or more that is not only digits (`1234` no longer finds `strain 91234` when a rank is given). On the full NCBI file an authority search takes about 0.2 s at most.
+- A build no longer fails at the end when two link sources disagree on nodes whose ids contain `=` or `,`.
+- `Taxonomy.links(keys, kind=<its own kind>)` accepts a generator of keys (it returned `{}`).
+- Overlays: a link of another kind under a source the taxonomy already has (`Taxonomy.apply`), a `parent_name` that does not fit a merged parent or a parent the overlay adds, and an empty `id` in `apply(nodes=[...])` are an `OverlayError` before anything is written.
+- Digits that are not ASCII (`²`) are no numbers in a version, a `--column`, a download size, an overlay id or a GTDB taxid (`int()` failed on them).
+- A blank line at the end of a `.dmp` file or of OTT's `forwards.tsv` is ignored.
+- A source URL with a `?query` gives a file named by its path (so `.gz` is recognised), and the provenance records the URL without its query and fragment.
+- `omnitax lookup`, `search` and `lineage` ask the store for the parents and lineages of all rows at once instead of once per row (the output is the same).
+- `translate` on a taxonomy with several link sources asks for the links of a source in chunks of 20,000 keys.
+- `write_taxdump(ids="hash")` writes the synonyms and other names too, as `ids="keep"` does (GTDB has none: its files are unchanged).
+
+### Added
+
+- `Taxon.parent_id`: the id of the parent without fetching it.
+
 ## [0.2.0] - 2026-11-27
 
 Files built with 0.1.1 or older must be converted once (the error message gives the command), and two translation defaults changed. Clients and servers of 0.1.x work with this version.
