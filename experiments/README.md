@@ -23,6 +23,15 @@ A pair with no clade split cannot get an entry, whatever its numbers: its only h
 5. **The rule, the split and the grid are written in the experiment summary before the held-out results are scored.**
 6. **An entry that fails a rule is allowed only by owner decision.** The summary's Decision names the rule, by how much it failed, and who decided; the `DEFAULTS` comment points to the summary; the exception is listed here.
 
+## When a pair is a lookup, not a vote
+
+A pair needs no `DEFAULTS` entry and no experiment when translation is a lookup. That holds when every link of the pair is an exact identifier (a taxid or an accession, as the source gives it) and each key matches at most one node on each side. Such a pair answers from its links; there is no vote and no threshold to measure.
+
+- A key that matches two nodes is ambiguous: it gets no link, and the load logs one warning. The pair is still a lookup, with the ambiguity reported.
+- "Exact" means the identifiers are equal, not that names or sequences are similar. A link that rests on a guess is a vote.
+- A pair that does not meet these conditions is a vote, and the six rules above apply to it.
+- Open Tree to NCBI is the one pair so far. `ott_ncbi_links` follows a retired (merged) NCBI taxid to its current node before the link is made, so every Open Tree link names a current NCBI node.
+
 ## Glossary
 
 - **Hide a genome / hide a species** (leave-one-genome-out / leave-one-species-out): a genome, or all genomes of one species, is taken out of the reference and the method must place it from what is left. The answer is known, so it can be scored.

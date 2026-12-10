@@ -74,8 +74,11 @@ def test_every_loader_builds_from_its_real_files(ncbi, gtdb, gtdb226) -> None:
 
 
 def test_open_tree_links_to_the_ncbi_taxids_its_nodes_carry(ncbi) -> None:
+    from omnitax.loaders import ott_ncbi_links
+
     ott = omnitax.load("ott", "3.7.3", files=[REAL / "ott" / "ott3.7.3.tgz"])
-    assert ott.stats()["links"] == 180  # the ncbi: entries of the subset's sourceinfo
+    ott = ott.with_links(ott_ncbi_links([REAL / "ott" / "ott3.7.3.tgz"], ncbi, source="ott:3.7.3/ncbi"))
+    assert ott.stats()["links"] == 104  # of the subset's 180 ncbi: entries, 104 are taxids of this NCBI subset; the other 76 are not in it, and give no link
     coli = ott.links(["562"], kind="ncbi")["562"]
     assert coli.taxon.id == "474506" and coli.source == "ott:3.7.3/ncbi"  # Escherichia coli, as in NCBI's taxid 562
     assert ncbi.get("562").name == "Escherichia coli" and ott.translate("474506", ncbi).id == "562"
