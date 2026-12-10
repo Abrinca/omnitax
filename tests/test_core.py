@@ -652,10 +652,28 @@ def test_consensus_details(tree) -> None:
     assert tree.consensus({"a1": 1, "U": 3}, 0.5, exclude=["U"], details=True).total == 1  # excluded votes are no votes
     empty = tree.consensus(["nope"], details=True)
     assert empty.taxon is None and empty.support == 0 and empty.total == 0 and empty.votes == [] and empty.share == 0
-    lifted = tree.consensus({"a1": 1, "b1": 1}, 1.0, ranks=["species"], details=True)  # the root has no species rank
-    assert lifted.taxon is None and lifted.total == 2
+    assert empty.reason == "no votes" and placement.reason is None  # no reason when there is an answer
+    lifted = tree.consensus({"A": 1}, 1.0, ranks=["species"], details=True)  # A's lineage has no species
+    assert lifted.taxon is None and lifted.total == 1 and lifted.reason == "no node of the ranks"  # found, then lifted to no species
     top = tree.consensus({"a1": 5, "a2": 4, "b1": 1}, top=0.5, details=True)
     assert top.taxon.id == "a1" and top.support == 5 and top.total == 10  # the whole distribution, not only the kept votes
+
+
+def test_reason_says_why_there_is_no_taxon(tmp_path) -> None:
+    """Each way to have no taxon has its reason: no votes; votes that hold no node of the ranks (``unplaced``); answers on two roots, none reaching the threshold."""
+    from omnitax.store import Rec, Rows
+
+    tax = Taxonomy.build(Rows([Rec("R", None, "domain", "R"), Rec("GG", "R", "genus", "GG")]), "custom", "p", path=tmp_path / "a.db")
+    unplaced = tax.consensus({"GG": 1}, ranks=["species"], min_informative=0.0, details=True)  # a genus has no species: the vote says nothing
+    assert unplaced.taxon is None and (unplaced.total, unplaced.unplaced) == (0, 1) and unplaced.reason == "no node of the ranks"
+    src = Taxonomy.build(Rows([Rec("X", None, "species", "X")], links=[("k1", "X", None, "s", "genome"), ("k2", "X", None, "s", "genome")]), "custom", "s", path=tmp_path / "s.db")
+    dst = Taxonomy.build(
+        Rows([Rec("D", None, "domain", "D"), Rec("E", "D", "species", "E"), Rec("H", None, "domain", "H"), Rec("F", "H", "species", "F")],
+             links=[("k1", "E", None, "d", "genome"), ("k2", "F", None, "d", "genome")]),
+        "custom", "d", path=tmp_path / "d.db")
+    split = src.translate("X", dst, threshold=0.9, weight="genome", details=True)  # half on each root: no node reaches 0.9
+    assert split.taxon is None and split.total == 2 and split.reason == "below threshold"
+    assert src.translate("X", tax, details=True).reason == "no votes"  # no key of X is in tax
 
 
 def test_translate_details_are_the_distribution_over_the_target(src, dst) -> None:

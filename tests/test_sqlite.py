@@ -830,6 +830,14 @@ def test_a_build_with_another_number_of_roots_than_its_kind_expects_warns(tmp_pa
     assert "roots" not in caplog.text
 
 
+def test_a_split_consensus_says_below_threshold(tmp_path: Path) -> None:
+    rows = Rows([Rec("1", None, "no rank", "life"), Rec("2", None, "domain", "Bacteria"), Rec("3", "1", "species", "Bacillus"), Rec("4", "2", "species", "Bacteroides")])
+    tax = Taxonomy.build(rows, "custom", "two", fuzzy=True)  # two roots: the votes can split
+    split = tax.consensus({"3": 1, "4": 1}, 0.9, details=True)  # each root holds half of the weight, not above 0.9
+    assert split.taxon is None and split.reason == "below threshold" and split.total == 2
+    assert tax.consensus({"3": 1}, 0.9).id == "3"  # one root's vote is above the threshold
+
+
 def test_parents_that_are_no_nodes_are_roots_and_a_warning_says_so(tmp_path: Path, caplog) -> None:
     with caplog.at_level(logging.WARNING, logger="omnitax"):
         write_taxonomy(tmp_path / "t.sqlite", tree(("r", None), *((f"n{i}", f"nowhere{i}") for i in range(8)), ("ok", "r")), "custom", "t")

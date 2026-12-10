@@ -61,7 +61,8 @@ class Placement(NamedTuple):
     ``(taxon, weight)``, heaviest first.  With ``min_informative`` the votes above the taxon abstained: ``abstained``
     is their weight, ``total`` the rest.  With ``ranks`` a vote whose lineage has no node of those ranks says nothing and is in neither:
     ``unplaced`` is its weight.  So ``total + abstained + unplaced`` is the weight of every vote that was cast (ids that are unknown, under
-    ``exclude`` or of weight 0 do not vote)."""
+    ``exclude`` or of weight 0 do not vote).  Without a ``taxon``, ``reason`` says why: ``"no votes"``, ``"no node of the ranks"``
+    (every vote lacked one) or ``"below threshold"`` (votes, but no node was held by enough of them)."""
 
     taxon: Taxon | None
     support: float
@@ -69,6 +70,7 @@ class Placement(NamedTuple):
     votes: list[tuple[Taxon, float]]
     abstained: float = 0.0
     unplaced: float = 0.0
+    reason: str | None = None
 
     @property
     def share(self) -> float:

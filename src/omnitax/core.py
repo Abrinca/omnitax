@@ -622,8 +622,9 @@ class Taxonomy:
         lineages = self.store.ancestors(list(weights), attrs=formal or details or min_informative is not None)  # only ids vote; attrs tell the informal species (and fill the taxa of a Placement)
         skip = {r.id for r in self.store.nodes(_ids(exclude)).values()}
         votes, unplaced = votes_of(lineages, weights, skip, min_informative is not None, ranks)
-        taxon = self._answer(decide(votes, threshold, top, min_informative), votes, ranks, formal)
-        return self._placement(taxon, votes, min_informative is not None, unplaced) if details else taxon
+        found = decide(votes, threshold, top, min_informative)
+        taxon = self._answer(found, votes, ranks, formal)
+        return self._placement(taxon, votes, found, min_informative is not None, unplaced) if details else taxon
 
     def _answer(self, found: str | None, votes: Sequence[tuple[list[Rec], float]], ranks: Sequence[str] | None, formal: bool) -> Taxon | None:
         """The node ``found`` (on the lineage of some vote), lifted to its closest of ``ranks``."""
@@ -634,7 +635,7 @@ class Taxonomy:
         rec = _closest(chain, ranks, formal) if ranks is not None or formal else chain[-1]
         return self.get(rec.id) if rec else None  # fetched again: the lineage may have come without attrs
 
-    def _placement(self, taxon: Taxon | None, votes: Sequence[tuple[list[Rec], float]], abstain: bool = False, unplaced: float = 0.0) -> Placement:
+    def _placement(self, taxon: Taxon | None, votes: Sequence[tuple[list[Rec], float]], found: str | None, abstain: bool = False, unplaced: float = 0.0) -> Placement:
         """The evidence of an answer; the lineages of the votes came with their attributes (``details``), so no fetch.  The
         weights are sums of fractions: rounded to 12 significant digits, which is far above their float noise."""
         support = sum(w for chain, w in votes if taxon and any(r.id == taxon.id for r in chain))
@@ -644,7 +645,8 @@ class Taxonomy:
             above = {r.id for r in chain[: next(i for i, r in enumerate(chain) if r.id == taxon.id)]}
         abstained = sum(w for chain, w in votes if chain[-1].id in above)
         ordered = sorted(((self._taxon(chain[-1]), tidy(w)) for chain, w in votes), key=lambda v: (-v[1], v[0].id))
-        return Placement(taxon, tidy(support), tidy(sum(w for _, w in votes) - abstained), ordered, tidy(abstained), tidy(unplaced))
+        reason = None if taxon else "no votes" if not votes and not unplaced else "no node of the ranks" if found or not votes else "below threshold"  # found: the consensus, lifted to no node of the ranks
+        return Placement(taxon, tidy(support), tidy(sum(w for _, w in votes) - abstained), ordered, tidy(abstained), tidy(unplaced), reason)
 
     @overload
     def translate(self, node: Id, other: Taxonomy, *, weight: str = "leaf", cap: bool | Sequence[str] | None = None, gca_gcf: bool = False, via: str | Sequence[str] | None = None, sources: Sources = None, other_sources: Sources = None, threshold: float | None = None, top: float | None = None, exclude: Ids | None = None, ranks: Sequence[str] | None = None, formal: bool = False, min_informative: float | Literal[False] | None = None, details: Literal[False] = False) -> Taxon | None: ...
@@ -704,10 +706,11 @@ class Taxonomy:
             for target, held in pairs:
                 counts[target] += 1 / size[held]
         votes, unplaced = votes_of(lineages, counts, skip, min_informative is not None, ranks)
-        taxon = other._answer(decide(votes, threshold, top, min_informative), votes, ranks, formal)
+        found = decide(votes, threshold, top, min_informative)
+        taxon = other._answer(found, votes, ranks, formal)
         if taxon and cap:
             taxon = self._capped(source, taxon, GTDB_RANKS if cap is True else tuple(cap))
-        return other._placement(taxon, votes, min_informative is not None, unplaced) if details else taxon
+        return other._placement(taxon, votes, found, min_informative is not None, unplaced) if details else taxon
 
     def _voters(self, other: Taxonomy, id: str, kinds: Sequence[str], gca_gcf: bool, sources: Sources, other_sources: Sources) -> list[tuple[str, str]]:
         """``(node of other, node of this)`` for each key below ``id`` of the ``kinds`` that finds exactly one node of ``other``."""
