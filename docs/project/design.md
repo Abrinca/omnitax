@@ -119,7 +119,7 @@ stored as `domain`.
 
 A **link** attaches a *key* to a node of a taxonomy: `Link(key, node, name, source, kind, attrs)`.  Translation between two taxonomies is a vote through the
 keys they share, so everything that can name the same thing in two taxonomies is a link: a genome accession (GTDB and NCBI), a sequence accession (SILVA,
-NCBI, Greengenes), the id of a node of another taxonomy (OTT nodes list `ncbi:562`).  A link table is just `key → node` of that taxonomy.
+NCBI, Greengenes), the id of a node of another taxonomy (OTT nodes list `ncbi:562`).  A link table is just `key → node` of that taxonomy.  There is no one-to-one mode by design: many keys may share a node, and a key with several matches on the other side does not vote.
 
 **Kinds.**  Each key has a *kind*, which says what it is and so how it is written and matched; all of it lives in one place, `omnitax.links` (`link_key`,
 `split_key`, `match_link`), and the stores only ever see normalised keys and *bases*:
