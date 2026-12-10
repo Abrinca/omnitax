@@ -1,0 +1,456 @@
+{
+  "genomes_with_a_silva_hit": 553365,
+  "split": "random",
+  "held_out": 277024,
+  "held_out_with_a_gtdb_node": 277024,
+  "gtdb_source": "232",
+  "silva_source": "ssu_138.2",
+  "salt": "",
+  "cutoffs": {
+    "None": {
+      "links_passing": 553365,
+      "scored_silva_nodes": 3729,
+      "scored_genomes": 233457,
+      "thresholds": {
+        "0.3": {
+          "answered_nodes": 3374,
+          "answered_share_of_nodes": 0.9048002145347278,
+          "answered_share_of_genomes": 0.9977983097529738,
+          "hit_share_of_all_genomes": 0.6930869496309813,
+          "precision_among_answers": 0.6946162795190239,
+          "yield": 4.568318791040748,
+          "answer_ranks": {
+            "species": 1740,
+            "genus": 1195,
+            "family": 348,
+            "order": 69,
+            "class": 19,
+            "phylum": 2,
+            "domain": 1
+          }
+        },
+        "0.4": {
+          "answered_nodes": 3374,
+          "answered_share_of_nodes": 0.9048002145347278,
+          "answered_share_of_genomes": 0.9977983097529738,
+          "hit_share_of_all_genomes": 0.743096159035711,
+          "precision_among_answers": 0.7447358366639049,
+          "yield": 4.804880556162376,
+          "answer_ranks": {
+            "genus": 1387,
+            "species": 1277,
+            "family": 512,
+            "order": 124,
+            "class": 59,
+            "domain": 9,
+            "phylum": 6
+          }
+        },
+        "0.5": {
+          "answered_nodes": 3374,
+          "answered_share_of_nodes": 0.9048002145347278,
+          "answered_share_of_genomes": 0.9977983097529738,
+          "hit_share_of_all_genomes": 0.8031157772095076,
+          "precision_among_answers": 0.8048878910291359,
+          "yield": 5.090723345198473,
+          "answer_ranks": {
+            "genus": 1555,
+            "species": 770,
+            "family": 702,
+            "order": 178,
+            "class": 109,
+            "domain": 35,
+            "phylum": 24,
+            "root": 1
+          }
+        },
+        "0.6": {
+          "answered_nodes": 3374,
+          "answered_share_of_nodes": 0.9048002145347278,
+          "answered_share_of_genomes": 0.9977983097529738,
+          "hit_share_of_all_genomes": 0.87171941728027,
+          "precision_among_answers": 0.87364290835097,
+          "yield": 5.306917333813079,
+          "answer_ranks": {
+            "genus": 1497,
+            "family": 763,
+            "species": 675,
+            "order": 212,
+            "class": 135,
+            "domain": 56,
+            "phylum": 35,
+            "root": 1
+          }
+        },
+        "0.7": {
+          "answered_nodes": 3374,
+          "answered_share_of_nodes": 0.9048002145347278,
+          "answered_share_of_genomes": 0.9977983097529738,
+          "hit_share_of_all_genomes": 0.921660091580034,
+          "precision_among_answers": 0.9236937791648601,
+          "yield": 5.375431021558574,
+          "answer_ranks": {
+            "genus": 1377,
+            "family": 871,
+            "species": 566,
+            "order": 243,
+            "class": 169,
+            "domain": 98,
+            "phylum": 49,
+            "root": 1
+          }
+        },
+        "0.8": {
+          "answered_nodes": 3374,
+          "answered_share_of_nodes": 0.9048002145347278,
+          "answered_share_of_genomes": 0.9977983097529738,
+          "hit_share_of_all_genomes": 0.9547239962819706,
+          "precision_among_answers": 0.956830640972255,
+          "yield": 5.44241551977452,
+          "answer_ranks": {
+            "genus": 1222,
+            "family": 927,
+            "species": 491,
+            "order": 290,
+            "class": 212,
+            "domain": 163,
+            "phylum": 64,
+            "root": 5
+          }
+        },
+        "0.9": {
+          "answered_nodes": 3374,
+          "answered_share_of_nodes": 0.9048002145347278,
+          "answered_share_of_genomes": 0.9977983097529738,
+          "hit_share_of_all_genomes": 0.9806773838437057,
+          "precision_among_answers": 0.98284129593935,
+          "yield": 5.337496840960005,
+          "answer_ranks": {
+            "genus": 986,
+            "family": 910,
+            "species": 443,
+            "domain": 322,
+            "order": 321,
+            "class": 277,
+            "phylum": 100,
+            "root": 15
+          }
+        },
+        "1.0": {
+          "answered_nodes": 3374,
+          "answered_share_of_nodes": 0.9048002145347278,
+          "answered_share_of_genomes": 0.9977983097529738,
+          "hit_share_of_all_genomes": 0.9944058220571669,
+          "precision_among_answers": 0.9966000266159533,
+          "yield": 1.4022667985967436,
+          "answer_ranks": {
+            "domain": 876,
+            "genus": 716,
+            "family": 672,
+            "species": 422,
+            "class": 261,
+            "order": 208,
+            "phylum": 140,
+            "root": 79
+          }
+        }
+      }
+    },
+    "97.0": {
+      "links_passing": 510587,
+      "scored_silva_nodes": 3729,
+      "scored_genomes": 233457,
+      "thresholds": {
+        "0.3": {
+          "answered_nodes": 3284,
+          "answered_share_of_nodes": 0.8806650576562081,
+          "answered_share_of_genomes": 0.9971686434761006,
+          "hit_share_of_all_genomes": 0.6886493015844459,
+          "precision_among_answers": 0.6906046495644255,
+          "yield": 4.5505210809699435,
+          "answer_ranks": {
+            "species": 1946,
+            "genus": 1116,
+            "family": 181,
+            "order": 30,
+            "class": 10,
+            "domain": 1
+          }
+        },
+        "0.4": {
+          "answered_nodes": 3284,
+          "answered_share_of_nodes": 0.8806650576562081,
+          "answered_share_of_genomes": 0.9971686434761006,
+          "hit_share_of_all_genomes": 0.7366581426129866,
+          "precision_among_answers": 0.7387498066977096,
+          "yield": 4.781223094616996,
+          "answer_ranks": {
+            "species": 1499,
+            "genus": 1360,
+            "family": 322,
+            "order": 66,
+            "class": 31,
+            "phylum": 4,
+            "domain": 2
+          }
+        },
+        "0.5": {
+          "answered_nodes": 3284,
+          "answered_share_of_nodes": 0.8806650576562081,
+          "answered_share_of_genomes": 0.9971686434761006,
+          "hit_share_of_all_genomes": 0.797671519808787,
+          "precision_among_answers": 0.7999364250244849,
+          "yield": 5.0735724351807825,
+          "answer_ranks": {
+            "genus": 1580,
+            "species": 964,
+            "family": 529,
+            "order": 118,
+            "class": 57,
+            "domain": 22,
+            "phylum": 13,
+            "root": 1
+          }
+        },
+        "0.6": {
+          "answered_nodes": 3284,
+          "answered_share_of_nodes": 0.8806650576562081,
+          "answered_share_of_genomes": 0.9971686434761006,
+          "hit_share_of_all_genomes": 0.8689351786410345,
+          "precision_among_answers": 0.8714024295950102,
+          "yield": 5.302578204979932,
+          "answer_ranks": {
+            "genus": 1548,
+            "species": 841,
+            "family": 611,
+            "order": 159,
+            "class": 74,
+            "domain": 30,
+            "phylum": 20,
+            "root": 1
+          }
+        },
+        "0.7": {
+          "answered_nodes": 3284,
+          "answered_share_of_nodes": 0.8806650576562081,
+          "answered_share_of_genomes": 0.9971686434761006,
+          "hit_share_of_all_genomes": 0.918905837049221,
+          "precision_among_answers": 0.9215149744840977,
+          "yield": 5.376390513028095,
+          "answer_ranks": {
+            "genus": 1467,
+            "family": 721,
+            "species": 719,
+            "order": 183,
+            "class": 95,
+            "domain": 65,
+            "phylum": 32,
+            "root": 2
+          }
+        },
+        "0.8": {
+          "answered_nodes": 3284,
+          "answered_share_of_nodes": 0.8806650576562081,
+          "answered_share_of_genomes": 0.9971686434761006,
+          "hit_share_of_all_genomes": 0.9521325126254514,
+          "precision_among_answers": 0.954835993745597,
+          "yield": 5.453128413369486,
+          "answer_ranks": {
+            "genus": 1351,
+            "family": 800,
+            "species": 636,
+            "order": 214,
+            "class": 130,
+            "domain": 104,
+            "phylum": 46,
+            "root": 3
+          }
+        },
+        "0.9": {
+          "answered_nodes": 3284,
+          "answered_share_of_nodes": 0.8806650576562081,
+          "answered_share_of_genomes": 0.9971686434761006,
+          "hit_share_of_all_genomes": 0.9783557571629893,
+          "precision_among_answers": 0.9811336964552656,
+          "yield": 5.372882372342659,
+          "answer_ranks": {
+            "genus": 1166,
+            "family": 849,
+            "species": 584,
+            "order": 234,
+            "domain": 207,
+            "class": 177,
+            "phylum": 54,
+            "root": 13
+          }
+        },
+        "1.0": {
+          "answered_nodes": 3284,
+          "answered_share_of_nodes": 0.8806650576562081,
+          "answered_share_of_genomes": 0.9971686434761006,
+          "hit_share_of_all_genomes": 0.992765262982048,
+          "precision_among_answers": 0.9955841165655768,
+          "yield": 1.5311941813695884,
+          "answer_ranks": {
+            "genus": 905,
+            "family": 688,
+            "domain": 594,
+            "species": 561,
+            "class": 197,
+            "order": 194,
+            "phylum": 93,
+            "root": 52
+          }
+        }
+      }
+    },
+    "99.0": {
+      "links_passing": 465856,
+      "scored_silva_nodes": 3729,
+      "scored_genomes": 233457,
+      "thresholds": {
+        "0.3": {
+          "answered_nodes": 3122,
+          "answered_share_of_nodes": 0.8372217752748726,
+          "answered_share_of_genomes": 0.9959392950307765,
+          "hit_share_of_all_genomes": 0.6748908792625623,
+          "precision_among_answers": 0.6776425858783961,
+          "yield": 4.481853189238275,
+          "answer_ranks": {
+            "species": 2174,
+            "genus": 802,
+            "family": 123,
+            "order": 16,
+            "class": 6,
+            "domain": 1
+          }
+        },
+        "0.4": {
+          "answered_nodes": 3122,
+          "answered_share_of_nodes": 0.8372217752748726,
+          "answered_share_of_genomes": 0.9959392950307765,
+          "hit_share_of_all_genomes": 0.7289350929721533,
+          "precision_among_answers": 0.7319071519812136,
+          "yield": 4.7473410520995305,
+          "answer_ranks": {
+            "species": 1739,
+            "genus": 1094,
+            "family": 224,
+            "order": 41,
+            "class": 18,
+            "phylum": 4,
+            "domain": 2
+          }
+        },
+        "0.5": {
+          "answered_nodes": 3122,
+          "answered_share_of_nodes": 0.8372217752748726,
+          "answered_share_of_genomes": 0.9959392950307765,
+          "hit_share_of_all_genomes": 0.7927798266918533,
+          "precision_among_answers": 0.7960121973773058,
+          "yield": 5.053868592503116,
+          "answer_ranks": {
+            "genus": 1355,
+            "species": 1182,
+            "family": 402,
+            "order": 98,
+            "class": 48,
+            "domain": 25,
+            "phylum": 11,
+            "root": 1
+          }
+        },
+        "0.6": {
+          "answered_nodes": 3122,
+          "answered_share_of_nodes": 0.8372217752748726,
+          "answered_share_of_genomes": 0.9959392950307765,
+          "hit_share_of_all_genomes": 0.8644803968182577,
+          "precision_among_answers": 0.868005109479633,
+          "yield": 5.28612121290002,
+          "answer_ranks": {
+            "genus": 1355,
+            "species": 1055,
+            "family": 480,
+            "order": 124,
+            "class": 56,
+            "domain": 34,
+            "phylum": 17,
+            "root": 1
+          }
+        },
+        "0.7": {
+          "answered_nodes": 3122,
+          "answered_share_of_nodes": 0.8372217752748726,
+          "answered_share_of_genomes": 0.9959392950307765,
+          "hit_share_of_all_genomes": 0.9145281572195308,
+          "precision_among_answers": 0.9182569276888206,
+          "yield": 5.361098617732602,
+          "answer_ranks": {
+            "genus": 1344,
+            "species": 908,
+            "family": 561,
+            "order": 156,
+            "class": 69,
+            "domain": 57,
+            "phylum": 25,
+            "root": 2
+          }
+        },
+        "0.8": {
+          "answered_nodes": 3122,
+          "answered_share_of_nodes": 0.8372217752748726,
+          "answered_share_of_genomes": 0.9959392950307765,
+          "hit_share_of_all_genomes": 0.9483330977439101,
+          "precision_among_answers": 0.952199699796567,
+          "yield": 5.445285427294962,
+          "answer_ranks": {
+            "genus": 1279,
+            "species": 814,
+            "family": 631,
+            "order": 182,
+            "class": 95,
+            "domain": 89,
+            "phylum": 29,
+            "root": 3
+          }
+        },
+        "0.9": {
+          "answered_nodes": 3122,
+          "answered_share_of_nodes": 0.8372217752748726,
+          "answered_share_of_genomes": 0.9959392950307765,
+          "hit_share_of_all_genomes": 0.9744792402883614,
+          "precision_among_answers": 0.9784524470020516,
+          "yield": 5.37762842836154,
+          "answer_ranks": {
+            "genus": 1124,
+            "species": 763,
+            "family": 697,
+            "order": 184,
+            "domain": 173,
+            "class": 127,
+            "phylum": 46,
+            "root": 8
+          }
+        },
+        "1.0": {
+          "answered_nodes": 3122,
+          "answered_share_of_nodes": 0.8372217752748726,
+          "answered_share_of_genomes": 0.9959392950307765,
+          "hit_share_of_all_genomes": 0.9895740971570782,
+          "precision_among_answers": 0.9936088495499099,
+          "yield": 1.6086988181977837,
+          "answer_ranks": {
+            "genus": 907,
+            "species": 740,
+            "family": 606,
+            "domain": 453,
+            "order": 172,
+            "class": 143,
+            "phylum": 70,
+            "root": 31
+          }
+        }
+      }
+    }
+  }
+}
