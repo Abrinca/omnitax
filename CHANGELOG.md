@@ -6,6 +6,10 @@ All notable changes to `omnitax` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-10
+
+Overlays move from TSV files to small SQLite files with JSON export and import, and can be mounted live over a read-only taxonomy without rebuilding it. Existing 0.2.0 taxonomy files open as they are, and the wire format version is unchanged.
+
 ### Changed
 
 - **Overlays now live in small SQLite files with JSON export and import; TSV overlay files (`nodes.tsv`, `links.tsv`, `remove.tsv`, `uninformative.tsv`) are removed.**

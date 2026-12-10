@@ -15,7 +15,7 @@ Importing this package needs only the standard library; ``httpx`` is imported wh
 downloaded or a server is used, ``starlette`` only by :mod:`omnitax.server`.
 """
 
-__version__ = "0.2.0"  # first: modules imported below read it
+__version__ = "0.3.0"  # first: modules imported below read it
 
 from . import loaders, overlay
 from .api import connect, open, taxonomies
