@@ -199,9 +199,9 @@ links to missing nodes; changes to the base's own nodes are one summary warning 
 keep the order they were given in (`link.seq`), which makes the taxdump export of a file the same as that of the files it came from.  In a taxdump, nodes with ids that are not numbers of an otherwise numeric
 taxonomy get the recipe's ids, avoiding every id of the export.
 
-**How SILVA, Greengenes2 and the other OTT sources could plug in** (planned; the OTT → NCBI links are implemented, nothing else of this is: see the [roadmap](https://github.com/Abrinca/omnitax/blob/main/ROADMAP.md)): each would be a *loader that emits links*, a pure addition.
+**How SILVA, Greengenes2 and the other OTT sources could plug in** (planned; the OTT → NCBI links and the SILVA ↔ NCBI sequence links are implemented, nothing else of this is: see the [roadmap](https://github.com/Abrinca/omnitax/blob/main/ROADMAP.md)): each would be a *loader that emits links*, a pure addition.
 
-* **SILVA to NCBI:** `silva_ena_links(version)` reads `taxmap_slv_*` and `ncbi/taxmap_embl-ebi_ena_*` together and emits `Link(acc.start.stop, silva id, source="silva-ena:138.2", kind="seq")` for the SILVA taxonomy and
+* **SILVA to NCBI** (implemented as two functions, `silva_seq_links` and `ena_seq_links`, not one `silva_ena_links`; the text below is the plan that they follow): `silva_ena_links(version)` reads `taxmap_slv_*` and `ncbi/taxmap_embl-ebi_ena_*` together and emits `Link(acc.start.stop, silva id, source="silva-ena:138.2", kind="seq")` for the SILVA taxonomy and
   `Link(acc.start.stop, ncbi taxid, ...)` for NCBI.  Sequences are many-to-one (510 000 for 11 000 SILVA nodes): the vote does the rest, merged taxids (1.7 %) follow the aliases.
 * **GTDB to SILVA:** `gtdb_links` also emits `Link(genome accession, silva node, "gtdb-silva:232", "genome")` from `ssu_silva_blast_subject_id` (a SILVA sequence id, resolved to its node), optionally by identity; the genome kind joins it
   to everything that has genomes (NCBI, GG2).
@@ -315,7 +315,7 @@ the number of genomes behind it):
   measured on GTDB 232 → NCBI 2026-11 (bacteria and archaea, leave-one-species-out and
   leave-one-genome-out; [experiments/gtdb_to_ncbi](https://github.com/Abrinca/omnitax/blob/main/experiments/gtdb_to_ncbi/summary.md)).  NCBI → GTDB was measured ([experiments/ncbi_to_gtdb](https://github.com/Abrinca/omnitax/blob/main/experiments/ncbi_to_gtdb/summary.md)) and nothing beat the fallback on the held-out halves, so it is not entered; one GTDB release into another was measured ([experiments/gtdb_release_to_release](https://github.com/Abrinca/omnitax/blob/main/experiments/gtdb_release_to_release/summary.md)) and is entered as threshold 0.8, leaf weights and `cap=True` (`Defaults.cap`; `translate(cap=None)` takes it from the table, `cap=False` is off).
   `Taxonomy.defaults_for(other)` shows what applies.  Translation needs keys that both taxonomies share (today genome accessions: NCBI assemblies, GTDB),
-  so SILVA and Greengenes cannot be translated yet (OTT translates to NCBI through its NCBI taxids, as a link source: a 1:1 lookup with no vote, so no `DEFAULTS` entry and no benchmark).
+  so Greengenes cannot be translated yet. SILVA translates to NCBI through its sequence links, which the caller attaches (`silva_seq_links`, `ena_seq_links`); the same links translate NCBI to SILVA with the plain rule, which the measurement found flat (no entry); no `DEFAULTS` entry is made for SILVA to NCBI: the threshold with the highest yield (0.5, [measured here](https://github.com/Abrinca/omnitax/blob/main/experiments/silva_to_ncbi/summary.md)) has lower precision than the convention requires. OTT translates to NCBI through its NCBI taxids, as a link source: a 1:1 lookup with no vote, so no `DEFAULTS` entry and no benchmark.
 * `exclude`: subtrees whose members do not vote (for NCBI: *unclassified
   sequences*, *other sequences*, *environmental samples*;
   `tax.uninformative`).

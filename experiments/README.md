@@ -6,6 +6,7 @@ Each experiment has one `summary.md`: the question, the method, the results, the
 - [`gtdb_to_ncbi`](gtdb_to_ncbi/summary.md): GTDB → NCBI: which weights, threshold and abstention give the best answer? Abstention with guard 0.3 and `cap` at threshold 0.9 is the default, by the owner's decision (the guard is still a judgement: the held-out halves disagree with the seven ranks).
 - [`ncbi_to_gtdb`](ncbi_to_gtdb/summary.md): NCBI → GTDB: how often is the answer right, and do the GTDB → NCBI settings suit? Nothing beat the plain rule, so NCBI → GTDB keeps it (threshold 0.9, leaf weights, no abstention).
 - [`gtdb_release_to_release`](gtdb_release_to_release/summary.md): GTDB release → release: how often is `translate` right, and can the old name be aliased? Threshold 0.8 with `cap` entered as the default; the `+aliases` build option.
+- [`silva_to_ncbi`](silva_to_ncbi/summary.md): SILVA 138.2 SSU → NCBI: which threshold gives the deepest correct answers on held-out sequences? The highest yield is at 0.5, but its precision among answers (70.7%) is below the convention's 95%, so nothing is entered and the plain rule applies. The reverse, NCBI → SILVA, is flat (0.4 to 0.9 within 0.04 yield), so nothing is entered for it.
 - [`ncbi_reused_ids`](ncbi_reused_ids/summary.md): NCBI `diff`: what changes between releases, and what are reused ids? `diff` labels reused ids separately (`reused_deleted`, `reused_merged`) instead of counting them as `new`.
 
 ## Glossary

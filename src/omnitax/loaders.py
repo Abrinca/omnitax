@@ -592,6 +592,39 @@ def gtdb_links(
                 yield Link(accession, taxid, organism, f"gtdb:{version}")
 
 
+def _taxmap(files: Sequence[str | Path], record: Record = lambda _: None) -> Iterator[tuple[str, str]]:
+    """``(acc.start.stop, column 6)`` of a SILVA taxmap (``taxmap_slv_*``, ``taxmap_embl-ebi_ena_*``): header skipped, one key per row."""
+    bundle = Files(_local(files, record))
+    for name in bundle.names():
+        for f in bundle.rows(name, skip=1):
+            if len(f) == 6:
+                yield f"{f[0]}.{f[1]}.{f[2]}", f[5]
+
+
+def silva_seq_links(files: Sequence[str | Path], source: str = "silva-ena:138.2", record: Record = lambda _: None) -> Iterator[Link]:
+    """The sequence links of a SILVA taxonomy: ``(acc.start.stop, SILVA node id)`` from a ``taxmap_slv_*`` file (e.g. SSU NR99 138.2), kind ``seq``.
+    Give them to ``silva.with_links(...)``, and the NCBI side to :func:`ena_seq_links`."""
+    for key, node in _taxmap(files, record):
+        if node:
+            yield Link(key, node, None, source, "seq")
+
+
+def ena_seq_links(files: Sequence[str | Path], ncbi: Taxonomy, source: str = "silva-ena:138.2", record: Record = lambda _: None) -> Iterator[Link]:
+    """The sequence links to NCBI from the ENA taxmap of the same SILVA release (``taxmap_embl-ebi_ena_*``): ``(acc.start.stop, NCBI node)``, kind
+    ``seq``.  The taxid is that of the INSDC record when SILVA was built; a taxid that ``ncbi`` no longer has under that number is followed to its
+    current node (merged), and a taxid that is not a number or that ``ncbi`` does not know gives no link (counted in one warning).
+    Give them to ``ncbi.with_links(...)``."""
+    rows = list(_taxmap(files, record))
+    taxids = sorted({t for _, t in rows if t.isascii() and t.isdigit()})
+    current = {t: (x.id if x else None) for t, x in zip(taxids, ncbi.many(taxids))}
+    unknown = sum(current.get(t) is None for _, t in rows)
+    if unknown:
+        log.warning("%s: %d sequences have an NCBI taxid that the NCBI taxonomy does not have, and give no link", source, unknown)
+    for key, taxid in rows:
+        if current.get(taxid):
+            yield Link(key, current[taxid], None, source, "seq")
+
+
 def _greengenes(files: Files) -> Rows:
     rows = (f for n in files.names() for f in files.rows(n) if len(f) > 1 and f[0] != "Feature ID")
     return _lineages(((f[0], f[1]) for f in rows), ";", links=False)

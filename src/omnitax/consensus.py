@@ -52,6 +52,8 @@ DEFAULTS: dict[tuple[str, str], Defaults] = {
     # 0.01 point of strict precision; the owner entered it nonetheless (summary.md, "Decision").  The key is the kind only, so this covers every pair of
     # releases in both directions.  Abstention and the ladder do nothing between releases (every vote is a species and every node has a rank).
     ("gtdb", "gtdb"): Defaults(0.8, False, None, False, True),
+    # silva -> ncbi through the sequence links was measured (experiments/silva_to_ncbi/): nothing is entered.  The threshold with the highest yield (0.5)
+    # has 70.7% precision among answers, below the 95% of the convention (experiments/README.md), so the plain rule applies.
 }
 
 

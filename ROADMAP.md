@@ -34,7 +34,7 @@ here under "Decided against" so they are not re-proposed.
 
 ## Taxonomies and translation
 
-- **SILVA ↔ NCBI / GTDB** through `seq` links. SILVA publishes
+- **SILVA ↔ NCBI** is done (SSU 138.2 through `seq` links, `silva_seq_links` and `ena_seq_links`; the threshold is measured, see `experiments/silva_to_ncbi`). **SILVA ↔ GTDB** (the GTDB metadata's `ssu_silva_blast_subject_id`) is next, and needs its own measurement. Background: SILVA publishes
   `taxmap_slv_*` (sequence → SILVA node) and `ncbi/taxmap_embl-ebi_ena_*`
   (same sequences → NCBI taxid); GTDB metadata already has
   `ssu_silva_blast_subject_id` (best SILVA hit per genome, with identity).

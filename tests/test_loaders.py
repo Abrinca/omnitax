@@ -460,3 +460,26 @@ def test_ott_sourceinfo_takes_a_very_long_digit_string_without_crashing(tmp_path
     (tmp_path / "taxonomy.tsv").write_text(head + row, encoding="utf-8")
     tax = omnitax.load("ott", "3.7.3", files=[tmp_path])
     assert tax.stats()["links"] == 2  # 562, and the long value (no NCBI node has that id, so it never matches)
+
+
+def test_silva_sequence_links_meet_ncbi_through_the_shared_accessions(tmp_path: Path, caplog) -> None:
+    """The SILVA and ENA taxmaps (header, then ``acc, start, stop, path, name, taxid``): a key is a link on each side, a taxid that NCBI does
+    not have (or is not a number) gives no link and one warning, and the SILVA node answers with the NCBI node that holds most of its keys."""
+    from omnitax import Taxonomy
+    from omnitax.loaders import ena_seq_links, silva_seq_links
+    from omnitax.store import Rec, Rows
+
+    head = "primaryAccession\tstart\tstop\tpath\tname\ttaxid\n"
+    silva_map = tmp_path / "taxmap_slv_ssu_ref_nr_138.2.txt"
+    silva_map.write_text(head + "A1\t1\t100\tBacteria;\tx\t2\nA2\t1\t100\tBacteria;\tx\t2\n")
+    ena_map = tmp_path / "taxmap_embl-ebi_ena_ssu_ref_nr99_138.2.txt"
+    ena_map.write_text(head + "A1\t1\t100\tp\tn\t562\nA2\t1\t100\tp\tn\t561\nA3\t1\t100\tp\tn\tabc\nA4\t1\t100\tp\tn\t999\n")
+
+    silva = Taxonomy.build(Rows([Rec("1", None, "no rank", "root"), Rec("2", "1", "genus", "Escherichia")]), "silva", "ssu_138.2")
+    ncbi = Taxonomy.build(Rows([Rec("1", None, "no rank", "life"), Rec("561", "1", "genus", "Escherichia"), Rec("562", "561", "species", "Escherichia coli")]), "ncbi", "2026-11-26")
+    assert [link.key for link in silva_seq_links([silva_map])] == ["A1.1.100", "A2.1.100"]
+    with caplog.at_level("WARNING", logger="omnitax"):
+        ncbi = ncbi.with_links(ena_seq_links([ena_map], ncbi))
+    assert "2 sequences have an NCBI taxid that the NCBI taxonomy does not have" in caplog.text
+    silva = silva.with_links(silva_seq_links([silva_map]))
+    assert silva.translate("2", ncbi).id == "561"  # half of the keys on 562, half on 561: the genus is the deepest node above the threshold

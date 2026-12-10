@@ -22,6 +22,7 @@ All notable changes to `omnitax` are documented here. The format follows
 ### Added
 
 - `Taxon.parent_id`: the id of the parent without fetching it.
+- SILVA ↔ NCBI sequence links: `silva_seq_links(files)` (a `taxmap_slv_*` file, to `silva.with_links(...)`) and `ena_seq_links(files, ncbi)` (the ENA taxmap of the same release, to `ncbi.with_links(...)`; taxids are followed to their current node, and those NCBI does not have give no link and one warning). `translate` from SILVA to NCBI uses the plain rule: no default is entered for `("silva", "ncbi")`, because the threshold with the highest yield on the measured splits has lower precision than the convention requires (`experiments/silva_to_ncbi`). Only SSU 138.2 was measured.
 - `Taxonomy.roots()` and `POST /{taxonomy}/roots`: the nodes without a parent, in tree order. A new endpoint, so the wire format version is unchanged; an older server answers `404`.
 - `Placement.reason` (`details=True`): why there is no `taxon`: `"no votes"`, `"no node of the ranks"` or `"below threshold"`. A new field at the end, so positional use is unchanged.
 - A build checks the number of roots against what its kind expects (`NCBI`, `OTT`, `GTDB`, `SILVA`, `Greengenes` each have one): another number logs a warning. Other kinds, and overlays, are not refused.
