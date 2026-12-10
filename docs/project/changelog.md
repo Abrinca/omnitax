@@ -10,7 +10,7 @@ All notable changes to `omnitax` are documented here. The format follows
 
 - **Overlays now live in small SQLite files with JSON export and import; TSV overlay files (`nodes.tsv`, `links.tsv`, `remove.tsv`, `uninformative.tsv`) are removed.**
   - `omnitax.overlay`: `write_overlay`, `update_overlay`, `read_overlay`, `export_json`, `import_json`, `to_json`, `from_json`, `materialize`. Only the overlay itself is exported to JSON (never the base taxonomy).
-  - Live overlays via `OverlayStore`: `omnitax.open(path, taxonomy, overlay=...)`, `omnitax.connect(db=..., overlay=...)`, `omnitax serve --overlay TAXONOMY=FILE`, and `--overlay FILE` on `--db` CLI query commands mount a permanent overlay SQLite file over a read-only base taxonomy without modifying or rebuilding the base file. Uses Delta-Interval Algebra for `subtree`, `links_under` and `search(within=...)`, query-split FTS5/trigram search across base and overlay indexes, and dual-inode hot-reload. `Taxonomy.save()` and `omnitax.overlay.materialize()` materialise an overlaid taxonomy into a flat SQLite file and atomically hot-swap it.
+  - Live overlays (`OverlayStore`): `omnitax.open(path, taxonomy, overlay=...)`, `omnitax.connect(db=..., overlay=...)`, `omnitax serve --overlay TAXONOMY=FILE`, and `--overlay FILE` on `--db` CLI query commands (`--to-overlay FILE` on `translate`) mount an overlay SQLite file over a read-only base taxonomy without modifying or rebuilding the base file, and follow both files when either is replaced. `Taxonomy.save()` and `omnitax.overlay.materialize()` write an overlaid taxonomy into a flat SQLite file and replace it atomically.
   - CLI: `omnitax overlay export`, `omnitax overlay import`, `omnitax overlay check`, `omnitax overlay materialize`.
 
 ### Fixed

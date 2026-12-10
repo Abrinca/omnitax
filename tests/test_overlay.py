@@ -901,3 +901,71 @@ def test_json_strict_types_normalised_drop_links_and_provenance(tmp_path, capsys
     listed = json.loads(capsys.readouterr().out)[0]
     assert listed["nodes"] == omnitax.taxonomies(base_db)[0]["nodes"] + 4
     assert cli.main(["serve", str(base_db), "--overlay", f"ncbi={ov_live}", "--overlay", f"ncbi={ov_live}"]) == 1
+
+
+def test_sequential_materialize_rank_demotion_multiversion_catalog_and_merged_removed(tmp_path) -> None:
+    from omnitax.store import Rec, Rows
+
+    # 1. Sequential materialize() onto two taxonomies in served.sqlite preserves both overlays
+    multi_base = tmp_path / "multi_base.sqlite"
+    omnitax.Taxonomy.build(Rows([Rec("1", None, "no rank", "root"), Rec("2", "1", "domain", "Bacteria")]), "ncbi", "1", path=multi_base).close()
+    omnitax.Taxonomy.build(Rows([Rec("root", None, "root", "root"), Rec("d__Bacteria", "root", "domain", "d__Bacteria")]), "gtdb", "232", path=multi_base).close()
+    ncbi_ov = make_overlay(tmp_path / "ncbi_ov.sqlite", [{"id": "my:1", "parent": "2", "rank": "species", "name": "My ncbi sp"}], None)
+    gtdb_ov = make_overlay(tmp_path / "gtdb_ov.sqlite", [{"id": "s__My_gtdb", "parent": "d__Bacteria", "rank": "species", "name": "s__My_gtdb"}], None)
+    served = tmp_path / "served.sqlite"
+    materialize(multi_base, ncbi_ov, served, "ncbi")
+    materialize(multi_base, gtdb_ov, served, "gtdb")
+    with omnitax.open(served, "ncbi") as n, omnitax.open(served, "gtdb") as g:
+        assert n["my:1"].name == "My ncbi sp"
+        assert g["s__My_gtdb"].name == "s__My_gtdb"
+
+    # 2. Rank demotion (species -> subspecies) with rank=None, limit=1 matches materialised search
+    dem_db = tmp_path / "dem.sqlite"
+    omnitax.Taxonomy.build(
+        Rows([Rec("r", None, "domain", "Root"), Rec("n1", "r", "species", "Beta aaa"), Rec("n2", "r", "species", "Beta zzz")]),
+        "custom",
+        "1",
+        path=dem_db,
+        fuzzy=True,
+    ).close()
+    dem_ov = make_overlay(tmp_path / "dem_ov.sqlite", [{"id": "n1", "rank": "subspecies"}], None)
+    with omnitax.open(dem_db, "custom") as pure:
+        mat = pure.apply(dem_ov)
+        with omnitax.open(dem_db, "custom", overlay=dem_ov) as live:
+            assert [h.rec.id for h in live.store.search("beta", None, "prefix", 1, None, None)] == ["n2"]
+            assert live.store.search("beta", None, "prefix", 1, None, None) == mat.store.search("beta", None, "prefix", 1, None, None)
+            assert live.store.search("beta", None, "prefix", 2, None, None) == mat.store.search("beta", None, "prefix", 2, None, None)
+        mat.close()
+
+    # 3. Catalog with two versions of a taxonomy binds bare kind only to the newest version, and rejects JSON overlay files
+    ver_db = tmp_path / "versions.sqlite"
+    omnitax.Taxonomy.build(Rows([Rec("r", None, "domain", "Root")]), "custom", "1", path=ver_db).close()
+    omnitax.Taxonomy.build(Rows([Rec("r", None, "domain", "Root"), Rec("p2", "r", "genus", "P2")]), "custom", "2", path=ver_db).close()
+    ver_ov = make_overlay(tmp_path / "ver_ov.sqlite", [{"id": "x:1", "parent": "p2", "rank": "species", "name": "S"}], None)
+    cat = Catalog(ver_db, overlays={"custom": ver_ov})
+    assert "x:1" in cat.store("custom").nodes(["x:1"])
+    assert "x:1" not in cat.store("custom:1").nodes(["x:1"])
+    with pytest.raises(ValueError, match="targets 'custom:2' twice"):
+        Catalog(ver_db, overlays={"custom": ver_ov, "custom:2": ver_ov})
+    json_ov = tmp_path / "ver_ov.json"
+    json_ov.write_text('{"nodes": []}')
+    with pytest.raises(OverlayError, match="not an overlay SQLite file"):
+        Catalog(ver_db, overlays={"custom": json_ov})
+
+    # 4. Merged-into-removed references report "removed" identically in apply() and live open()
+    m_db = tmp_path / "merged.sqlite"
+    omnitax.Taxonomy.build(
+        Rows([Rec("1", None, "no rank", "root"), Rec("562", "1", "species", "E. coli")], aliases=[("12", "562")]),
+        "ncbi",
+        "1",
+        path=m_db,
+    ).close()
+    for bad_ov, expected in (
+        (make_overlay(tmp_path / "m_parent.sqlite", [{"id": "x:1", "parent": "12"}], None, remove=["562"]), "the parent 12 is removed by the overlay"),
+        (make_overlay(tmp_path / "m_link.sqlite", [], [{"key": "GCA_1.1", "node": "12"}], remove=["562"]), "the node 12 of the link GCA_1.1 is removed"),
+        (make_overlay(tmp_path / "m_uninf.sqlite", [], None, remove=["562"], uninformative=["12"]), "the uninformative node 12 is removed"),
+    ):
+        with omnitax.open(m_db, "ncbi") as base, pytest.raises(OverlayError, match=expected):
+            base.apply(bad_ov)
+        with pytest.raises(OverlayError, match=expected):
+            omnitax.open(m_db, "ncbi", overlay=bad_ov)

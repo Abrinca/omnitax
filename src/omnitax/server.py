@@ -41,7 +41,7 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from . import __version__
-from .overlay import OverlayError
+from .overlay import OverlayError, is_sqlite_file
 from .overlay_store import OverlayStore
 from .sqlite import FileChanged, LayoutError, SqliteStore, StaleFile, TaxonomyGone, _identity, list_taxonomies, pick
 from .store import API_VERSION, to_wire
@@ -145,32 +145,50 @@ class Catalog:
         self._lock = threading.Lock()
         self._seen = _identity(self.path)
         entries = self._raw_entries()
-        known = {e["label"] for e in entries} | {e["kind"] for e in entries}
-        if bad := [k for k in self.overlays if k not in known]:
-            raise KeyError(f"no taxonomy {', '.join(map(repr, bad))} in {self.path} for --overlay (there is: {', '.join(e['label'] for e in entries) or 'none'})")
+        self._resolved_overlays(entries, strict=True)
+        for ov_path in self.overlays.values():
+            if ov_path.is_file() and not is_sqlite_file(ov_path):
+                raise OverlayError(f"{ov_path} is not an overlay SQLite file (convert JSON overlays first with 'omnitax overlay import')")
         self.list()  # fails now when the file is missing or not an omnitax file (or an overlay is invalid)
 
-    def _overlay_for(self, entry: dict[str, Any]) -> Path | None:
-        return self.overlays.get(entry["label"]) or self.overlays.get(entry["kind"])
+    def _resolved_overlays(self, entries: list[dict[str, Any]], *, strict: bool = False) -> dict[str, Path]:
+        resolved: dict[str, Path] = {}
+        for key, ov_path in self.overlays.items():
+            try:
+                target = pick(entries, key)["label"]
+            except KeyError:
+                if strict:
+                    raise KeyError(f"no taxonomy {key!r} in {self.path} for --overlay (there is: {', '.join(e['label'] for e in entries) or 'none'})") from None
+                continue
+            if target in resolved:
+                raise ValueError(f"--overlay targets {target!r} twice")
+            resolved[target] = ov_path
+        return resolved
 
     def _raw_entries(self) -> list[dict[str, Any]]:
         return list_taxonomies(self.path)
 
-    def _get_store(self, entries: list[dict[str, Any]], entry: dict[str, Any]) -> SqliteStore | OverlayStore:
+    def _get_store(self, entries: list[dict[str, Any]], entry: dict[str, Any], resolved: dict[str, Path] | None = None) -> SqliteStore | OverlayStore:
         found = entry["label"]
+        active = self._resolved_overlays(entries) if resolved is None else resolved
+        ov = active.get(found)
         with self._lock:
             if (now := _identity(self.path)) != self._seen:  # a build replaced the file: every store lets go of the old one now, not at its next request (an idle one would pin it)
                 self._seen = now
                 for store in self._stores.values():
                     store.close()
-            for gone in [name for name in self._stores if name not in {e["label"] for e in entries}]:
+            present = {e["label"] for e in entries}
+            for gone in [name for name in self._stores if name not in present or getattr(self._stores[name], "overlay_path", None) != active.get(name)]:
                 self._stores.pop(gone).close()
             if found not in self._stores:
                 try:
                     base = SqliteStore(self.path, found)
                 except KeyError as error:  # gone between the listing and now
                     raise RequestError(error.args[0], 404) from None
-                if (ov := self._overlay_for(entry)) is not None:
+                if ov is not None:
+                    if ov.is_file() and not is_sqlite_file(ov):
+                        base.close()
+                        raise OverlayError(f"{ov} is not an overlay SQLite file (convert JSON overlays first with 'omnitax overlay import')")
                     try:
                         self._stores[found] = OverlayStore(base, ov)
                     except BaseException:
@@ -184,12 +202,13 @@ class Catalog:
         entries = self._raw_entries()
         if not self.overlays:
             return entries
+        resolved = self._resolved_overlays(entries)
         out: list[dict[str, Any]] = []
         for entry in entries:
-            if self._overlay_for(entry) is None:
+            if entry["label"] not in resolved:
                 out.append(entry)
                 continue
-            store = self._get_store(entries, entry)
+            store = self._get_store(entries, entry, resolved)
             ranks = dict(store.ranks)
             name_classes = dict(store.name_classes)
             sources = {label: {"kind": s.kind, "links": s.links, "provenance": dict(s.provenance)} for label, s in store.link_sources.items()}

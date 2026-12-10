@@ -858,7 +858,7 @@ def test_the_layout_number_ignores_comments_and_whitespace() -> None:
 def test_the_ddl_of_the_docs_is_the_one_of_the_schema() -> None:
     import re
 
-    from omnitax.schema import INDEXES, TABLES
+    from omnitax.schema import INDEXES, OVERLAY_TABLES, TABLES
 
     def normal(ddl: str) -> str:
         ddl = re.sub(r"--[^\n]*", "", ddl)
@@ -867,8 +867,9 @@ def test_the_ddl_of_the_docs_is_the_one_of_the_schema() -> None:
         return re.sub(r"\s+", "", ddl)
 
     doc = (Path(__file__).parent.parent / "docs" / "reference" / "database.md").read_text()
-    (block,) = re.findall(r"```sql\n(.*?)```", doc, re.S)
+    block, overlay_block = re.findall(r"```sql\n(.*?)```", doc, re.S)
     assert normal(block) == normal(TABLES + "".join(INDEXES.values()))
+    assert normal(overlay_block) == normal(OVERLAY_TABLES)
 
 
 def test_a_path_may_hold_characters_that_a_uri_gives_a_meaning(tmp_path: Path) -> None:

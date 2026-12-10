@@ -444,10 +444,15 @@ def update_overlay(
         node_map[parsed.id] = parsed
 
     link_map: dict[tuple[str, str], OverlayLink] = {}
+    drop_by_kind: dict[str, tuple[set[str], set[tuple[str, str]]]] = {}
     for link in existing.links:
+        if link.kind not in drop_by_kind:
+            drop_by_kind[link.kind] = (
+                {link_key(link.kind, k) for k in dropped_link_keys},
+                {(link_key(link.kind, k), s) for k, s in dropped_link_pairs},
+            )
+        drop_keys_norm, drop_pairs_norm = drop_by_kind[link.kind]
         norm = link_key(link.kind, link.key)
-        drop_keys_norm = {link_key(link.kind, k) for k in dropped_link_keys}
-        drop_pairs_norm = {(link_key(link.kind, k), s) for k, s in dropped_link_pairs}
         if (norm, link.source) in drop_pairs_norm or norm in drop_keys_norm:
             continue
         link_map[(norm, link.source)] = link
@@ -536,9 +541,9 @@ def materialize(
         base_entries = list_taxonomies(src)
         label = f"{tax.kind}:{tax.version}" if tax.version else tax.kind
         seed: Path | bool | None
-        if len(base_entries) > 1 and dst != src:
-            seed = src
-        elif len(base_entries) == 1 and (not dst_exists or dst == src or {e["label"] for e in list_taxonomies(dst)} <= {label}):
+        if not dst_exists:
+            seed = src if len(base_entries) > 1 else False
+        elif {e["label"] for e in list_taxonomies(dst)} <= {label}:
             seed = False
         else:
             seed = None
@@ -594,20 +599,23 @@ class _Apply:
         self.new = {n.id for n in overlay.nodes if n.id not in self.nodes}
         self.added = {n.id: n.name or n.id for n in overlay.nodes if n.id in self.new}
 
+    def _target(self, id: str, *, include_removed: bool = False) -> str | None:
+        return _followed(id, lambda i: i in self.nodes or i in self.new or (include_removed and i in self.removed), self.alias_of)
+
     def parent(self, row: OverlayNode) -> str | None:
         """The node ``row`` hangs from: its parent, or the node the parent was merged into; ``None`` (and a problem) when there is none."""
-        nodes, parent = self.nodes, row.parent
-        if parent in self.removed:
+        parent = row.parent
+        assert parent is not None
+        found = self._target(parent, include_removed=True)
+        if parent in self.removed or found in self.removed:
             self.check.add(row.where, f"the parent {parent} is removed by the overlay")
             return None
-        if parent in nodes or parent in self.new:
-            found = parent
-        elif (found := _followed(parent, lambda i: i in nodes or i in self.new, self.alias_of)) is not None and parent in self.alias_of:
-            log.info("%s: the parent %s was merged into %s", row.where, parent, found)
-        else:
+        if found is None:
             self.check.add(row.where, f"the parent {parent} is {'deleted' if parent in self.alias_of else 'unknown'}")
             return None
-        called = self.added[found] if found in self.new else nodes[found].name  # (a node added by the overlay is called what its row says)
+        if found != parent:
+            log.info("%s: the parent %s was merged into %s", row.where, parent, found)
+        called = self.added[found] if found in self.new else self.nodes[found].name  # (a node added by the overlay is called what its row says)
         if row.parent_name and called != row.parent_name:
             self.check.add(row.where, f"the parent {found} is called {called!r} here, not {row.parent_name!r} (was the id reused?)")
         return found
@@ -657,9 +665,10 @@ class _Apply:
         found: list[Link] = []
         kinds = self.kinds
         for link in self.overlay.links:
-            node = _followed(link.node, self.nodes.__contains__, self.alias_of)
+            node = self._target(link.node)
             if node is None:
-                why = "removed" if link.node in self.removed else "deleted" if link.node in self.alias_of else "unknown"
+                removed = link.node in self.removed or self._target(link.node, include_removed=True) in self.removed
+                why = "removed" if removed else "deleted" if link.node in self.alias_of else "unknown"
                 self.check.add(link.where, f"the node {link.node} of the link {link.key} is {why}")
             else:
                 if node != link.node:
@@ -683,9 +692,11 @@ class _Apply:
             return self.rows.meta
         found = [i for i in self.rows.meta.get("uninformative", ()) if i in self.nodes]  # type: ignore[attr-defined]
         for id, where in self.overlay.uninformative:
-            node = _followed(id, lambda i: i in self.nodes, self.alias_of)
+            node = self._target(id)
             if node is None:
-                self.check.add(where, f"the uninformative node {id} is {'deleted' if id in self.alias_of else 'unknown'}")
+                removed = id in self.removed or self._target(id, include_removed=True) in self.removed
+                why = "removed" if removed else "deleted" if id in self.alias_of else "unknown"
+                self.check.add(where, f"the uninformative node {id} is {why}")
             elif node not in found:
                 found.append(node)
         return {**self.rows.meta, "uninformative": found} if found or "uninformative" in self.rows.meta else self.rows.meta

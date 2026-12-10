@@ -149,7 +149,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--no-export", action="store_true", help="refuse to stream whole taxonomies (the rows endpoints)")
     serve.add_argument("--log-level", default="info", choices=LOG_LEVELS)
 
-    ov = sub.add_parser("overlay", help="export, import or check an overlay SQLite database", description="Manage overlay SQLite files: export only the overlay to JSON, import JSON into an overlay SQLite file, or validate an overlay against a base taxonomy.")
+    ov = sub.add_parser("overlay", help="export, import, check or materialise an overlay SQLite database", description="Manage overlay SQLite files: export only the overlay to JSON, import JSON into an overlay SQLite file, validate an overlay against a base taxonomy, or materialise an overlay into a flat taxonomy file.")
     ov_sub = ov.add_subparsers(dest="overlay_command", required=True)
 
     ov_export = ov_sub.add_parser("export", help="export only the overlay to JSON")

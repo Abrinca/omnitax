@@ -162,3 +162,50 @@ substring search then behaves as prefix search and fuzzy search is an error; `ft
 file in **one transaction**, so a failure (also a tree that is not one, see above) leaves the published file as it was, and readers see the old or the new taxonomy, never half of one.
 `Taxonomy.save` of a taxonomy that was built into a temporary file (it holds it alone) to a path that does not exist copies that file (and adds the fuzzy index to the copy if it has
 none) instead of writing it again; if the path appeared meanwhile it writes into that file instead.
+
+## Overlay files
+
+An overlay SQLite file (`omnitax.overlay`, `omnitax overlay import`) follows the same file rules — rollback-journal mode, never modified in place, written into `FILE.PID.RANDOM.part` and atomically renamed — with its own `PRAGMA user_version` (`omnitax.schema.OVERLAY_LAYOUT`, the fingerprint of `OVERLAY_TABLES + OVERLAY_SEARCH`). It holds only the overlay's own rows, never the base taxonomy:
+
+```sql
+CREATE TABLE overlay_node (
+    id TEXT PRIMARY KEY,
+    parent TEXT,                            -- NULL when parent_set=1 makes a root; ignored when parent_set=0
+    parent_set INTEGER NOT NULL DEFAULT 1,  -- 1: parent given (NULL = root); 0: keep base parent
+    rank TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    parent_name TEXT NOT NULL DEFAULT '',
+    attrs TEXT NOT NULL DEFAULT '{}'
+) WITHOUT ROWID;
+
+CREATE TABLE overlay_link (
+    key TEXT NOT NULL,                      -- normalised link_key(kind, key)
+    source TEXT NOT NULL,
+    base TEXT NOT NULL,                     -- split_key(kind, key)[0]
+    node TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'genome',
+    name TEXT NOT NULL DEFAULT '',
+    attrs TEXT NOT NULL DEFAULT '{}',
+    seq INTEGER NOT NULL,
+    PRIMARY KEY (key, source)
+) WITHOUT ROWID;
+
+CREATE TABLE overlay_remove (id TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE overlay_uninformative (id TEXT PRIMARY KEY) WITHOUT ROWID;
+
+CREATE TABLE overlay_name (
+    id INTEGER PRIMARY KEY,
+    node TEXT NOT NULL,
+    name TEXT NOT NULL,
+    lc TEXT NOT NULL,
+    fallback INTEGER NOT NULL DEFAULT 0     -- 1 when overlay_node.name was empty (used only for new nodes)
+);
+
+CREATE INDEX overlay_node_by_parent ON overlay_node (parent);
+CREATE INDEX overlay_link_by_base ON overlay_link (base);
+CREATE INDEX overlay_link_by_node ON overlay_link (node);
+CREATE INDEX overlay_name_by_lc ON overlay_name (lc);
+CREATE INDEX overlay_name_by_node ON overlay_name (node);
+```
+
+`overlay_name` is indexed by `overlay_ft` (FTS5 words), `overlay_fw` (vocabulary) and `overlay_fg` (trigram FTS5), matching the base taxonomy's word and trigram tables so a live `OverlayStore` searches both files with the same rules.

@@ -16,8 +16,9 @@ agents and reviewed by a human, one real downstream user (sylphd), on PyPI.
 3. **Benchmarked translation between taxonomies**, with the method and the
    results published (NCBI ↔ GTDB first).
 4. **Changing taxonomies**: declarative overlays that survive taxonomy
-   updates (add, change and remove nodes and links, from files or Python
-   data, in one rebuild), export and import (taxdump).
+   updates (add, change and remove nodes and links, kept in a small overlay
+   SQLite file with JSON export/import, mounted live or materialised), export
+   and import (taxdump).
 5. **Reproducibility built in**: dated, checksummed snapshots of several
    taxonomies and versions in one file; NCBI rebuilt from its monthly archive.
 
@@ -68,10 +69,10 @@ maintenance of many loaders.
   and GTDB; OTT ↔ NCBI links (`ott_ncbi_links`), SILVA ↔ NCBI sequence links (`silva_seq_links`, `ena_seq_links`) and GTDB ↔ SILVA genome links (`gtdb_silva_links`) are Python helper functions attached by the caller (`with_links`); Greengenes2 links and the other OTT sources are designed but not implemented.
 
 ### 2. Backends
-- Done and tested against each other. A loaded or edited taxonomy lives in a
+- Done and tested against each other. A loaded or copied taxonomy (`load`, `subset`, `prune`, `apply`) lives in a
   temporary SQLite file (NCBI about 1.2 GB, in RAM if `/tmp` is a RAM
-  disk; `$OMNITAX_TMPDIR` moves it) and an edit is a rebuild (NCBI about
-  90 s). Missing: authentication beyond passing headers, Windows (Unix
+  disk; `$OMNITAX_TMPDIR` moves it) and a materialised copy is a rebuild (NCBI about
+  90 s), while a live overlay (`open(..., overlay=...)`, `serve --overlay`) mounts without rebuilding the base file. Missing: authentication beyond passing headers, Windows (Unix
   sockets), macOS.
 
 ### 3. Translation
@@ -96,7 +97,7 @@ maintenance of many loaders.
   half and 0.2 on the other with the seven ranks; see ROADMAP.md.
 
 ### 4. Changing taxonomies
-- Done: `apply` (overlay files or Python data), `subset`/`prune`, taxdump
+- Done: live overlays (`OverlayStore`), overlay SQLite files with JSON export/import (`omnitax.overlay`), materialised `apply` / `materialize`, `subset`/`prune`, taxdump
   export and import; `gtdb:V+aliases:W` derives aliases of old GTDB names.
   Missing: release-to-release history in exported merged.dmp / delnodes.dmp,
   and GTDB aliases in `merged.dmp`.

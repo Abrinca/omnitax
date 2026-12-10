@@ -6,7 +6,7 @@ omnitax lookup    ID_OR_NAME...                   [WHERE]
 omnitax lineage   ID... [--standard]              [WHERE]
 omnitax search    TEXT [--match exact|prefix|substring|fuzzy] [--rank RANK] [--class CLASS]... [--within ID] [--limit N]   [WHERE]
 omnitax link      KEY... [--kind KIND] [--gca-gcf] [--source LABEL]...   [WHERE]
-omnitax translate ID... --to NAME [--weight leaf|genome] [--gca-gcf] [--source LABEL]... [--to-source LABEL]... [--via KIND]... [--cap | --no-cap] [--ranks RANKS|gtdb] [--exclude IDS|uninformative]... [--formal] [--details] [--threshold T | --top P] [--min-informative F|off]  [WHERE]
+omnitax translate ID... --to NAME [--weight leaf|genome] [--gca-gcf] [--source LABEL]... [--to-source LABEL]... [--to-overlay FILE] [--via KIND]... [--cap | --no-cap] [--ranks RANKS|gtdb] [--exclude IDS|uninformative]... [--formal] [--details] [--threshold T | --top P] [--min-informative F|off]  [WHERE]
 ```
 
 Questions about taxonomies in a file made by [`build`](build.md) (no server needed) or on a running
@@ -49,7 +49,7 @@ stderr, nothing else on one line); wrong options give 2.
   - `--exclude ID,...|uninformative|none` (repeatable): ids of the taxonomy translated into whose members do not vote; `uninformative` is that taxonomy's own list (NCBI: unclassified, other, environmental samples); `none` excludes nothing. Default: the conversion's.
   - `--formal`: skip informally named species when lifting the answer.
   - `--details`: adds `support` (the weight at or below the answer) and `total` (the weight that counted).
-  - `--gca-gcf`, `--via KIND`, `--source`, `--to-source`: which keys join the two taxonomies, and which link sources count.
+  - `--gca-gcf`, `--via KIND`, `--source`, `--to-source`, `--to-overlay FILE`: which keys join the two taxonomies, which link sources count, and an optional live overlay for the `--to` taxonomy (with `--db`).
 
   The defaults are those of the conversion (the command and Python have the same ones): GTDB 232 → NCBI has a measured configuration; NCBI → GTDB, SILVA 138.2 SSU ↔ NCBI and SILVA 138.2 SSU → GTDB 232 were measured too and keep the plain rule; one GTDB release into another was measured and has `cap` on; nothing else was measured. `omnitax build` builds genome links for NCBI and GTDB (see [`build`](build.md#genomes-and-translation)); SILVA and Open Tree links (`silva_seq_links`, `ena_seq_links`, `gtdb_silva_links`, `ott_ncbi_links`) are attached in Python with `with_links` and saved to a file, and Greengenes2 has none. For GTDB → NCBI the ladder and the exclusion are part of the measured configuration: with `--ranks none --exclude none --min-informative off`, a clade such as GTDB's *Arenimonas* comes out as *Gammaproteobacteria* where the defaults give *Arenimonas* ([details](../guides/translation.md#the-command-line)).
 

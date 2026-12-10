@@ -14,7 +14,7 @@ run all algorithms themselves; the server only answers lookups, so it stays smal
 | `FILE` | the taxonomy file [`$OMNITAX_DB`]. Taxonomies added or replaced in it (by `build` or `Taxonomy.save`), and a file renamed over it, are served from the next request on, without a restart; a taxonomy that is no longer in it is a `404` |
 | `--socket PATH` | Unix socket to listen on; the default when `--tcp` is not given: `$XDG_RUNTIME_DIR/omnitax.sock` |
 | `--tcp HOST:PORT` | also (or, without `--socket`, only) listen on TCP; `[::1]:9000` and `:9000` work |
-| `--overlay TAXONOMY=FILE` | mount an overlay SQLite file live over `TAXONOMY` (a kind or `kind:version`, e.g. `ncbi=collection.sqlite`; repeatable). Both files hot-reload when replaced |
+| `--overlay TAXONOMY=FILE` | mount an overlay SQLite file live over `TAXONOMY` (a kind — picking its newest version in the file, as `-t` does — or `kind:version`, e.g. `ncbi=collection.sqlite`; repeatable). Both files hot-reload when replaced |
 | `--no-export` | refuse the `rows` endpoints that stream a whole taxonomy (which `subset`, `prune`, `stats` and `save` of a remote taxonomy use) |
 | `--log-level LEVEL` | `critical`, `error`, `warning`, `info` or `debug` [info] |
 

@@ -28,6 +28,7 @@ nav = [
     { "query" = "commands/query.md" },
     { "annotate" = "commands/annotate.md" },
     { "diff" = "commands/diff.md" },
+    { "overlay" = "commands/overlay.md" },
     { "serve" = "commands/serve.md" },
   ] },
   { "Reference" = [

@@ -61,7 +61,7 @@ log = logging.getLogger("omnitax")
 
 def _node_sort_key(node: str) -> tuple[int, int, str]:
     """Same tie-break order as :data:`omnitax.dbwrite._NODE_ORDER`: numeric ids by value, then text."""
-    return (0, int(node), "") if node.isascii() and node.isdigit() and len(node) <= 18 else (1, 0, node)
+    return (0, int(node), node) if node.isascii() and node.isdigit() and len(node) <= 18 else (1, 0, node)
 
 
 def _subtract_intervals(base: tuple[int, int], cuts: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -231,6 +231,10 @@ class _BoundView:
                 log.warning("%s: %s is no node (removed already?)", where, i)
         return removed
 
+    @staticmethod
+    def _is_removed_ref(ref: str, alias_targets: Mapping[str, Rec], removed: set[str]) -> bool:
+        return ref in removed or (ref in alias_targets and alias_targets[ref].id in removed)
+
     def _resolve_ref(
         self,
         ref: str,
@@ -262,7 +266,7 @@ class _BoundView:
         numbers = _is_numeric_taxonomy(self.base, db) if any(i.isascii() and i.isdigit() for i in new_ids) else False
 
         def resolve_parent(where: str, parent: str, parent_name: str) -> str | None:
-            if parent in removed:
+            if self._is_removed_ref(parent, alias_targets, removed):
                 check.add(where, f"the parent {parent} is removed by the overlay")
                 return None
             found, merged = self._resolve_ref(parent, base_direct, alias_targets, removed, new_ids)
@@ -363,7 +367,7 @@ class _BoundView:
         for link in ov.links:
             node, merged = self._resolve_ref(link.node, base_direct, alias_targets, removed, new_ids)
             if node is None:
-                why = "removed" if link.node in removed else "deleted" if link.node in base_aliases else "unknown"
+                why = "removed" if self._is_removed_ref(link.node, alias_targets, removed) else "deleted" if link.node in base_aliases else "unknown"
                 check.add(link.where, f"the node {link.node} of the link {link.key} is {why}")
             else:
                 if merged:
@@ -390,7 +394,8 @@ class _BoundView:
         for i, where in ov.uninformative:
             node, _ = self._resolve_ref(i, base_direct, alias_targets, removed, new_ids)
             if node is None:
-                check.add(where, f"the uninformative node {i} is {'deleted' if i in base_aliases else 'unknown'}")
+                why = "removed" if self._is_removed_ref(i, alias_targets, removed) else "deleted" if i in base_aliases else "unknown"
+                check.add(where, f"the uninformative node {i} is {why}")
             elif node not in found:
                 found.append(node)
         return {**base_meta, "uninformative": found} if found or "uninformative" in base_meta else base_meta
@@ -438,15 +443,20 @@ class _BoundView:
                 kids = base_kids.get(p, ())
                 if kids and all(k.id in self.cut_children_by_old_parent[p] for k in kids):
                     self.became_leaf.add(p)
+        self._index_changes(resolved_links)
 
+    def _index_changes(self, resolved_links: list[Link]) -> None:
         self.renamed: set[str] = {nid for nid, rec in self.modified.items() if rec.name != self.base_old[nid].name}
         self.rank_changed: dict[str, tuple[str, str]] = {nid: (self.base_old[nid].rank, rec.rank) for nid, rec in self.modified.items() if rec.rank != self.base_old[nid].rank}
         self.rank_gained: dict[str, list[str]] = {}
-        self.rank_promoted: list[str] = []
+        self.rank_standard_changed: list[str] = []
+        self.rank_demoted: set[str] = set()
         for nid, (old_r, new_r) in self.rank_changed.items():
             self.rank_gained.setdefault(new_r, []).append(nid)
-            if old_r not in GTDB_RANKS and new_r in GTDB_RANKS:
-                self.rank_promoted.append(nid)
+            if (old_r in GTDB_RANKS) != (new_r in GTDB_RANKS):
+                self.rank_standard_changed.append(nid)
+                if old_r in GTDB_RANKS:
+                    self.rank_demoted.add(nid)
 
         self.overlay_links = resolved_links
         self.replaced_links: set[tuple[str, str]] = {link_id(link) for link in resolved_links}
@@ -475,30 +485,39 @@ class _BoundView:
         if named_new:
             name_classes["name"] = name_classes.get("name", 0) + named_new
         self.name_classes: dict[str, int] = {c: n for c, n in name_classes.items() if n > 0}
-
-        src_counts: dict[str, int] = {label: s.links for label, s in base.link_sources.items()}
-        src_kinds: dict[str, str] = {label: s.kind for label, s in base.link_sources.items()}
-        src_prov: dict[str, Mapping[str, object]] = {label: s.provenance for label, s in base.link_sources.items()}
-        if self.removed:
-            for sid, cnt in base._in(db, "SELECT source, count(*) FROM link WHERE taxonomy = ? AND node IN ({marks}) GROUP BY source", self.removed):
-                src_counts[base._source_label[sid]] = src_counts.get(base._source_label[sid], 0) - cnt
-        for key, label in self.replaced_links:
-            if (sid := base._source_ids.get(label)) is not None:
-                row = db.execute("SELECT node FROM link WHERE taxonomy = ? AND key = ? AND source = ?", (base.id, key, sid)).fetchone()
-                if row is not None and row[0] not in self.removed:
-                    src_counts[label] = src_counts.get(label, 0) - 1
-        for link in resolved_links:
-            src_kinds.setdefault(link.source, link.kind)
-            src_prov.setdefault(link.source, {})
-            src_counts[link.source] = src_counts.get(link.source, 0) + 1
-        self.link_sources: dict[str, LinkSource] = {label: LinkSource(src_kinds[label], cnt, src_prov[label]) for label, cnt in src_counts.items() if cnt > 0}
-        self._source_order: dict[str, int] = {label: idx for idx, label in enumerate(self.link_sources)}
+        self._compute_link_sources(db, resolved_links)
 
         if self.provenance_files is not None:
             entries = overlay_entries(ov._replace(files=self.provenance_files)) if self.provenance_files else []
         else:
             entries = overlay_entries(ov) if (ov.files and self.ov_identity is not None) else []
         self.provenance: dict[str, Any] = {**base.provenance, "files": [*base.provenance.get("files", ()), *entries]}
+
+    def _compute_link_sources(self, db: sqlite3.Connection, resolved_links: list[Link]) -> None:
+        base = self.base
+        src_counts: dict[str, int] = {label: s.links for label, s in base.link_sources.items()}
+        src_kinds: dict[str, str] = {label: s.kind for label, s in base.link_sources.items()}
+        src_prov: dict[str, Mapping[str, object]] = {label: s.provenance for label, s in base.link_sources.items()}
+        if self.removed:
+            for sid, cnt in base._in(db, "SELECT source, count(*) FROM link WHERE taxonomy = ? AND node IN ({marks}) GROUP BY source", self.removed):
+                src_counts[base._source_label[sid]] = src_counts.get(base._source_label[sid], 0) - cnt
+        replaced_by_source: dict[str, list[str]] = {}
+        for key, label in self.replaced_links:
+            if label in base._source_ids:
+                replaced_by_source.setdefault(label, []).append(key)
+        for label, keys in replaced_by_source.items():
+            sid = base._source_ids[label]
+            for chunk in batched(keys, CHUNK):
+                marks = ",".join("?" * len(chunk))
+                for (node,) in db.execute(f"SELECT node FROM link WHERE taxonomy = ? AND source = ? AND key IN ({marks})", [base.id, sid, *chunk]):
+                    if node not in self.removed:
+                        src_counts[label] = src_counts.get(label, 0) - 1
+        for link in resolved_links:
+            src_kinds.setdefault(link.source, link.kind)
+            src_prov.setdefault(link.source, {})
+            src_counts[link.source] = src_counts.get(link.source, 0) + 1
+        self.link_sources: dict[str, LinkSource] = {label: LinkSource(src_kinds[label], cnt, src_prov[label]) for label, cnt in src_counts.items() if cnt > 0}
+        self._source_order: dict[str, int] = {label: idx for idx, label in enumerate(self.link_sources)}
 
     # -- Delta-Interval Algebra ----------------------------------------------
 
@@ -958,7 +977,7 @@ class _BoundView:
 
         if (classes is None or "name" in classes) and (self.added or self.renamed):
             self._search_overlay_db(query, match, in_scope, record)
-        rank_nodes = self.rank_gained.get(rank, ()) if rank is not None else self.rank_promoted
+        rank_nodes = self.rank_gained.get(rank, ()) if rank is not None else self.rank_standard_changed
         if rank_nodes:
             self._search_rank_gained(db, query, rank_nodes, match, in_scope, record)
         return found
@@ -983,7 +1002,11 @@ class _BoundView:
             raise ValueError("this taxonomy has no fuzzy-search index; save it with fuzzy=True")
 
         def skip_base(nid: str, cls: str) -> bool:
-            return nid in self.removed or (nid in self.renamed and cls == "name") or (rank is not None and nid in self.rank_changed and self.rank_changed[nid][1] != rank)
+            if nid in self.removed or (nid in self.renamed and cls == "name"):
+                return True
+            if rank is None:
+                return nid in self.rank_demoted
+            return nid in self.rank_changed and self.rank_changed[nid][1] != rank
 
         base_raw: list[tuple[int, float, Hit]] = []
         if (rank is None or rank in self.base.ranks) and (classes is None or any(c in self.base.name_classes for c in classes)) and within_intervals != []:

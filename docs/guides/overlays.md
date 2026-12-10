@@ -82,7 +82,7 @@ In Python, `omnitax.overlay` provides `write_overlay`, `update_overlay`, `export
 import omnitax
 
 with omnitax.open("ncbi.sqlite", "ncbi") as base:
-    # Create or incrementally update the overlay SQLite file in milliseconds (base is untouched)
+    # Create or incrementally update the overlay SQLite file (base is untouched)
     omnitax.overlay.update_overlay(
         "collection.sqlite",
         nodes=[

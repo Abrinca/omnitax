@@ -23,7 +23,7 @@ gtdb.translate("g__Escherichia", ncbi)     # the NCBI node that holds the same g
 1. **Many taxonomies, handled the same way**: download, parse, one set of Python objects, conversion, export to standard formats. "All taxonomies" is not the aim; the common ones for microbiome work, and a pattern to add more, is.
 2. **One API, several backends**: a SQLite file, or a server on a Unix socket or HTTP, with the same answers.
 3. **Benchmarked translation between taxonomies**, with the method and results published. NCBI ↔ GTDB first.
-4. **Taxonomies you can change**: your own taxa as a small set of files that is applied again to every new release.
+4. **Taxonomies you can change**: your own taxa in a small overlay SQLite file (with JSON export and import), mounted live over a read-only taxonomy or materialised into a single file, and checked again on every new release.
 5. **Reproducibility**: dated, checksummed snapshots of several taxonomies and versions in one file.
 
 ## What works today
