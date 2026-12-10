@@ -464,16 +464,21 @@ def test_a_genome_whose_version_changed_is_still_the_same_genome() -> None:
 
 
 def test_ott_sourceinfo_takes_a_very_long_digit_string_without_crashing(tmp_path: Path) -> None:
-    """A long digits-only value (no leading zero) is a taxid like any other: no exception (``int()`` refuses such strings, so the check does not
-    use it).  NCBI does not have it, so it gives no link; 562 does."""
+    """A long digits-only value (no leading zero) is a taxid like any other: no exception (``int()`` refuses such strings, so neither the check
+    nor the sort uses it), and an overlaid non-numeric target id in NCBI sorts cleanly too."""
+    from omnitax import Taxonomy
     from omnitax.loaders import ott_ncbi_links
+    from omnitax.store import Rec, Rows
 
+    long_id = "1" * 5000
     head = "uid\t|\tparent_uid\t|\tname\t|\trank\t|\tsourceinfo\t|\tuniqname\t|\tflags\t|\n"
-    row = "1\t|\t\t|\tlife\t|\tno rank\t|\tncbi:" + "1" * 5000 + ",ncbi:562\t|\t\t|\t\t|\n"
+    row = f"1\t|\t\t|\tlife\t|\tno rank\t|\tncbi:{long_id},ncbi:562,ncbi:99\t|\t\t|\t\t|\n"
     (tmp_path / "taxonomy.tsv").write_text(head + row, encoding="utf-8")
     ncbi = omnitax.load("ncbi", "current", files=[DATA / "ncbi"])
     tax = omnitax.load("ott", "3.7.3", files=[tmp_path]).with_links(ott_ncbi_links([tmp_path], ncbi))
     assert tax.stats()["links"] == 1
+    custom_ncbi = Taxonomy.build(Rows([Rec("1", None, "no rank", "life"), Rec(long_id, "1", "species", "Long"), Rec("custom_node", "1", "species", "Custom")], aliases=[("99", "custom_node")]), "ncbi", "1")
+    assert [link.key for link in ott_ncbi_links([tmp_path], custom_ncbi)] == [long_id, "custom_node"]
 
 
 def test_silva_sequence_links_meet_ncbi_through_the_shared_accessions(tmp_path: Path, caplog) -> None:

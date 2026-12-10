@@ -55,13 +55,13 @@ The full rank counts are in the result files.
 
 The experiment uses the package's link readers (`silva_seq_links` and `ena_seq_links` in `omnitax.loaders`). The 95% floor is not the main reason: the convention's rule 1 says random salt splits never count as held-out passes, and this experiment has no clade split, so it cannot support an entry on its own. The two splits are a stability check.
 
-**Not measured:** the reverse direction (NCBI → SILVA). `translate` from NCBI to SILVA uses its own pair, and its settings need their own measurement before an entry is added.
+The reverse direction (NCBI → SILVA) is checked below on split a: its yield is flat from 0.4 to 0.9, so nothing is entered for `("ncbi", "silva")` either.
 
 ## Limits
 
 - Two splits of one dataset. They share the sequences, so they show stability, not independent validation.
 - The NCBI taxids are the submitters' at INSDC time, checked against the current taxonomy 2026-11-26. A taxid's current node can differ from the submitter's intent.
-- Only SILVA SSU NR99 is measured. LSU, the `ref` and `parc` variants, and the reverse direction (NCBI → SILVA) are not.
+- Only SILVA SSU NR99 is measured (and NCBI → SILVA on random split a only). LSU and the `ref` and `parc` variants are not.
 - Truth is the held-out sequences' own NCBI taxids, not an independent classification. The result measures consistency with the submitters' taxids.
 
 ## Commands

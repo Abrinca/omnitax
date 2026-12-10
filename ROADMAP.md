@@ -34,16 +34,15 @@ here under "Decided against" so they are not re-proposed.
 
 ## Taxonomies and translation
 
-- **SILVA ↔ NCBI** is done (SSU 138.2 through `seq` links, `silva_seq_links` and `ena_seq_links`; the threshold is measured, see `experiments/silva_to_ncbi`). **SILVA ↔ GTDB** (the GTDB metadata's `ssu_silva_blast_subject_id`) is next, and needs its own measurement. Background: SILVA publishes
+- **SILVA ↔ NCBI** (`silva_seq_links` and `ena_seq_links`, SSU 138.2 `seq` links; `experiments/silva_to_ncbi`) and **SILVA → GTDB** (`gtdb_silva_links`, GTDB r232 `ssu_silva_blast_subject_id` as `genome` links; `experiments/gtdb_silva`) have link helpers and measurements; none met the convention for a `DEFAULTS` entry, so they keep the plain rule. Open: `omnitax build` integration for these link helpers, whether a genus-level clade split rather than phylum is the right holdout for SILVA → GTDB, a clade split for SILVA ↔ NCBI, and measuring GTDB → SILVA. Background: SILVA publishes
   `taxmap_slv_*` (sequence → SILVA node) and `ncbi/taxmap_embl-ebi_ena_*`
   (same sequences → NCBI taxid); GTDB metadata already has
   `ssu_silva_blast_subject_id` (best SILVA hit per genome, with identity).
   Details: research report (scratch/mappings/report.md, not in git) and
-  "How SILVA, Greengenes2 and OTT plug in" in `docs/project/design.md`.
+  "How SILVA, Greengenes2 and the other OTT sources could plug in" in `docs/project/design.md`.
 - **OTT ↔ NCBI / GBIF / SILVA** through `sourceinfo` cross-references
-  (`ncbi:` on the nodes that carry an NCBI taxid; the NCBI date they were made from is unverified: the 2019-10-15 in older notes is not an archive date). One-to-one, no
-  voting needed (so no `DEFAULTS` entry; the conversion is not benchmarked, and no benchmark is planned: NCBI changes rarely). The NCBI links are done (`ott:VERSION/ncbi`, see the
-  changelog); the other sources in `sourceinfo` are listed under "Possible
+  (`ncbi:` on the nodes that carry an NCBI taxid; the NCBI date they were made from is unverified: the 2019-10-15 in older notes is not an archive date). `ott_ncbi_links` builds the NCBI links (`ott:VERSION/ncbi`, attached with `with_links`; see the
+  changelog): `link()` / `links()` looks up an exact NCBI taxid in OTT, while `translate` between OTT and NCBI is an unmeasured subtree vote on the plain rule (no `DEFAULTS` entry). The other sources in `sourceinfo` are listed under "Possible
   future releases" below.
 - **Greengenes2 ↔ GTDB / NCBI / SILVA** through the genome and INSDC
   accessions inside its feature ids (2024.09 = GTDB r220). ASVs cannot be

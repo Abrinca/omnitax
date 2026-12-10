@@ -64,8 +64,8 @@ maintenance of many loaders.
   PR2, LTP, RDP, BOLD.
 - Export formats: taxdump only. Missing: lineage-string tables
   (QIIME2 / MetaPhlAn-style), Newick.
-- Links (keys shared with other taxonomies) only loaded for NCBI assemblies
-  and GTDB; OTT ↔ NCBI links are loaded (`ott:VERSION/ncbi`); SILVA ↔ NCBI sequence links are helper functions (SSU 138.2, attached by the caller); Greengenes2 links and the other OTT sources are designed but not implemented.
+- Links (keys shared with other taxonomies) are loaded by `load` / `omnitax build` only for NCBI assemblies
+  and GTDB; OTT ↔ NCBI links (`ott_ncbi_links`), SILVA ↔ NCBI sequence links (`silva_seq_links`, `ena_seq_links`) and GTDB ↔ SILVA genome links (`gtdb_silva_links`) are Python helper functions attached by the caller (`with_links`); Greengenes2 links and the other OTT sources are designed but not implemented.
 
 ### 2. Backends
 - Done and tested against each other. A loaded or edited taxonomy lives in a
@@ -85,7 +85,8 @@ maintenance of many loaders.
 - Also measured: GTDB release → release (214.1 → 232, 226 → 232, 232 → 226), where
   threshold 0.8 with `cap` is the default (entered by decision: one half of one pair
   broke the rule written in advance by 0.01 point), and the alias rule of `+aliases`.
-- Not measured: eukaryotes and viruses, any SILVA / OTT /
+- Also measured: SILVA 138.2 SSU ↔ NCBI (`experiments/silva_to_ncbi`, random splits) and SILVA 138.2 SSU → GTDB 232 (`experiments/gtdb_silva`, random and phylum splits); none met the convention for a `DEFAULTS` entry, so all keep the plain rule.
+- Not measured: eukaryotes and viruses, GTDB → SILVA, SILVA LSU, Open Tree ↔ NCBI `translate`, any
   Greengenes2 pair, comparison with gtdb_to_taxdump's `ncbi-gtdb_map.py` as an
   external baseline (multitax's rule is in the benchmark as `top=`).
 - The method and the results are on the translation page of the docs

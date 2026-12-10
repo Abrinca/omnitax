@@ -23,14 +23,9 @@ A pair with no clade split cannot get an entry, whatever its numbers: its only h
 5. **The rule, the split and the grid are written in the experiment summary before the held-out results are scored.**
 6. **An entry that fails a rule is allowed only by owner decision.** The summary's Decision names the rule, by how much it failed, and who decided; the `DEFAULTS` comment points to the summary; the exception is listed here.
 
-## When a pair is a lookup, not a vote
+## Cross-reference links and voting
 
-A pair needs no `DEFAULTS` entry and no experiment when translation is a lookup. That holds when every link of the pair is an exact identifier (a taxid or an accession, as the source gives it) and each key matches at most one node on each side. Such a pair answers from its links; there is no vote and no threshold to measure.
-
-- A key that matches two nodes is ambiguous: it gets no link, and the load logs one warning. The pair is still a lookup, with the ambiguity reported.
-- "Exact" means the identifiers are equal, not that names or sequences are similar. A link that rests on a guess is a vote.
-- A pair that does not meet these conditions is a vote, and the six rules above apply to it.
-- Open Tree to NCBI is the one pair so far. `ott_ncbi_links` follows a retired (merged) NCBI taxid to its current node before the link is made, so every Open Tree link names a current NCBI node.
+Even when links are exact node identifiers of another taxonomy (such as Open Tree's `ncbi:` entries in `sourceinfo`, read by `ott_ncbi_links` with retired NCBI taxids followed to their current nodes), only `link()` / `links()` is a lookup. `translate` still votes over every linked node in the queried subtree: synthesis clades without an `ncbi:` tag of their own, barren stub nodes, topological differences between the two trees, and lopsided clade sizes all go through the threshold vote. Any `DEFAULTS` entry for such a pair therefore still needs an experiment that meets the six rules above; until one is run, the plain rule applies.
 
 ## Glossary
 

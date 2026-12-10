@@ -592,29 +592,29 @@ def gtdb_links(
                 yield Link(accession, taxid, organism, f"gtdb:{version}")
 
 
-def _taxmap(files: Sequence[str | Path], record: Record = lambda _: None) -> Iterator[tuple[str, str]]:
+def _taxmap(files: Sequence[str | Path]) -> Iterator[tuple[str, str]]:
     """``(acc.start.stop, column 6)`` of a SILVA taxmap (``taxmap_slv_*``, ``taxmap_embl-ebi_ena_*``): header skipped, one key per row."""
-    bundle = Files(_local(files, record))
+    bundle = Files(files)
     for name in bundle.names():
         for f in bundle.rows(name, skip=1):
             if len(f) == 6:
                 yield f"{f[0]}.{f[1]}.{f[2]}", f[5]
 
 
-def silva_seq_links(files: Sequence[str | Path], source: str = "silva-ena:138.2", record: Record = lambda _: None) -> Iterator[Link]:
+def silva_seq_links(files: Sequence[str | Path], source: str = "silva-ena:138.2") -> Iterator[Link]:
     """The sequence links of a SILVA taxonomy: ``(acc.start.stop, SILVA node id)`` from a ``taxmap_slv_*`` file (e.g. SSU NR99 138.2), kind ``seq``.
     Give them to ``silva.with_links(...)``, and the NCBI side to :func:`ena_seq_links`."""
-    for key, node in _taxmap(files, record):
+    for key, node in _taxmap(files):
         if node:
             yield Link(key, node, None, source, "seq")
 
 
-def ena_seq_links(files: Sequence[str | Path], ncbi: Taxonomy, source: str = "silva-ena:138.2", record: Record = lambda _: None) -> Iterator[Link]:
+def ena_seq_links(files: Sequence[str | Path], ncbi: Taxonomy, source: str = "silva-ena:138.2") -> Iterator[Link]:
     """The sequence links to NCBI from the ENA taxmap of the same SILVA release (``taxmap_embl-ebi_ena_*``): ``(acc.start.stop, NCBI node)``, kind
     ``seq``.  The taxid is that of the INSDC record when SILVA was built; a taxid that ``ncbi`` no longer has under that number is followed to its
     current node (merged), and a taxid that is not a number or that ``ncbi`` does not know gives no link (counted in one warning).
     Give them to ``ncbi.with_links(...)``."""
-    rows = list(_taxmap(files, record))
+    rows = list(_taxmap(files))
     taxids = sorted({t for _, t in rows if t.isascii() and t.isdigit()})
     current = {t: (x.id if x else None) for t, x in zip(taxids, ncbi.many(taxids))}
     unknown = sum(current.get(t) is None for _, t in rows)
@@ -626,14 +626,14 @@ def ena_seq_links(files: Sequence[str | Path], ncbi: Taxonomy, source: str = "si
 
 
 def gtdb_silva_links(
-    metadata: Sequence[str | Path], silva_taxmap: Sequence[str | Path], source: str = "gtdb-silva:232", min_identity: float | None = None, record: Record = lambda _: None
+    metadata: Sequence[str | Path], silva_taxmap: Sequence[str | Path], source: str = "gtdb-silva:232", min_identity: float | None = None
 ) -> Iterator[Link]:
     """The genome links to SILVA of GTDB's metadata files: ``(accession, SILVA node)`` for each genome whose best SSU hit
     (``ssu_silva_blast_subject_id``) is a sequence of the SILVA taxmap (``taxmap_slv_*``), kind ``genome``.  ``min_identity``: the
     least percent identity of that hit (``ssu_silva_blast_perc_identity``); ``None`` keeps every hit.  A BLAST best hit, not a
     classification.  Give them to ``silva.with_links(...)``; the GTDB side has its own genome links."""
-    nodes = dict(_taxmap(silva_taxmap, record))
-    bundle = Files(_local(metadata, record))
+    nodes = dict(_taxmap(silva_taxmap))
+    bundle = Files(metadata)
     for accession, subject, identity in _metadata(bundle, bundle.names(), "accession", "ssu_silva_blast_subject_id", "ssu_silva_blast_perc_identity"):
         node = nodes.get(subject or "")
         if node is None or (min_identity is not None and not _at_least(identity, min_identity)):
@@ -690,13 +690,18 @@ def _ott_taxids(files: Files) -> list[tuple[str, str]]:
     return pairs
 
 
-def ott_ncbi_links(files: Sequence[str | Path], ncbi: Taxonomy, source: str = "ott/ncbi", record: Record = lambda _: None) -> Iterator[Link]:
+def _taxid_key(key: str) -> tuple[int, int, str, str]:
+    """Numeric ids by value (without ``int()``, which refuses >4300 digits), then non-numeric ids."""
+    return (0, len(stripped := key.lstrip("0")), stripped, key) if key.isascii() and key.isdigit() else (1, 0, key, key)
+
+
+def ott_ncbi_links(files: Sequence[str | Path], ncbi: Taxonomy, source: str = "ott/ncbi") -> Iterator[Link]:
     """The links from NCBI taxids to the nodes of an Open Tree taxonomy: ``ncbi:562`` in ``sourceinfo`` is the link ``562 -> node``, kind
     ``ncbi``.  ``ncbi`` is the NCBI taxonomy the taxids are read against: a taxid that it no longer has under that number is followed to its
     current node (merged), as in ``ena_seq_links``.  A taxid that ``ncbi`` does not know gives no link, and one warning counts them.  Two OTT
     nodes that come to the same NCBI node are ambiguous, as a key of several nodes is anywhere in omnitax: no link, and one warning.  Give them
     to ``ott.with_links(...)``; ``source`` labels them (``ott:3.7.3/ncbi`` says which Open Tree version they come from)."""
-    pairs = _ott_taxids(Files(_local(files, record)))
+    pairs = _ott_taxids(Files(files))
     taxids = sorted({t for t, _ in pairs})
     current = {t: (x.id if x else None) for t, x in zip(taxids, ncbi.many(taxids))}
     unknown = sum(current[t] is None for t, _ in pairs)
@@ -706,11 +711,11 @@ def ott_ncbi_links(files: Sequence[str | Path], ncbi: Taxonomy, source: str = "o
     for taxid, node in pairs:
         if current[taxid] is not None:
             owners.setdefault(current[taxid], set()).add(node)
-    ambiguous = sorted((k for k, nodes in owners.items() if len(nodes) > 1), key=int)
+    ambiguous = sorted((k for k, nodes in owners.items() if len(nodes) > 1), key=_taxid_key)
     if ambiguous:
         log.warning("%s: %d NCBI nodes are carried by more than one OTT node and get no link (%s)", source, len(ambiguous), ", ".join(ambiguous[:5]))
-    for key in sorted(owners, key=int):
-        if key not in ambiguous:
+    for key in sorted(owners, key=_taxid_key):
+        if len(owners[key]) == 1:
             yield Link(key, next(iter(owners[key])), None, source, "ncbi")
 
 

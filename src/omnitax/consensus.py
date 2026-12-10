@@ -52,8 +52,11 @@ DEFAULTS: dict[tuple[str, str], Defaults] = {
     # 0.01 point of strict precision; the owner entered it nonetheless (summary.md, "Decision").  The key is the kind only, so this covers every pair of
     # releases in both directions.  Abstention and the ladder do nothing between releases (every vote is a species and every node has a rank).
     ("gtdb", "gtdb"): Defaults(0.8, False, None, False, True),
-    # silva -> ncbi through the sequence links was measured (experiments/silva_to_ncbi/): nothing is entered.  The threshold with the highest yield (0.5)
-    # has 70.7% precision among answers, below the 95% of the convention (experiments/README.md), so the plain rule applies.
+    # silva -> ncbi and ncbi -> silva through the sequence links were measured (experiments/silva_to_ncbi/): nothing is entered.  For silva -> ncbi the
+    # threshold with the highest yield (0.5) has 70.7% precision among answers, below the 95% of the convention (experiments/README.md), and the random
+    # split is not a clade split; for ncbi -> silva the yield is flat from 0.4 to 0.9.
+    # silva -> gtdb through GTDB's SSU hits was measured (experiments/gtdb_silva/): nothing is entered.  Threshold 0.8 failed the pre-registered phylum
+    # split (and its random-split margin over 0.9 is 0.099 on split b, below 0.1), so the plain rule applies.
 }
 
 
