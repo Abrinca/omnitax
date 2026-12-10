@@ -1,7 +1,7 @@
 # build
 
 ```text
-omnitax build -o FILE SPEC... [--file KIND=PATH]... [--source-url KIND=URL]... [--cache-dir DIR] [--overlay DIR|FILE]...
+omnitax build -o FILE SPEC... [--file KIND=PATH]... [--source-url KIND=URL]... [--cache-dir DIR] [--overlay FILE]...
               [--no-fuzzy] [--columns COLS] [--sep SEP] [--custom-header] [-q] [--log-level LEVEL]
 ```
 
@@ -22,7 +22,7 @@ A `SPEC` is `kind[:version][+modifier]...`. **Each taxonomy is one spec**, and i
 | `custom:NAME` | your own table, from `--file custom=PATH` |
 | `taxdump:NAME` | an NCBI-style taxdump (a TaxonKit `create-taxdump` one: [gtdb-taxdump](https://github.com/shenwei356/gtdb-taxdump), [ictv-taxdump](https://github.com/shenwei356/ictv-taxdump); or NCBI's), from `--file taxdump=DIRECTORY-OR-TARBALL`; its `taxid.map` becomes genome links (see [taxdumps](../guides/taxdump.md)) |
 
-Add `--overlay DIR` (repeatable, applied in order to each SPEC) to change the taxonomy with your own taxa; it is checked before anything is written and its files are recorded in the provenance (see [Adding your own taxa](../guides/overlays.md)).
+Add `--overlay FILE` (an overlay SQLite or JSON file; repeatable, applied in order to each SPEC) to change the taxonomy with your own taxa; it is checked before anything is written and its file is recorded in the provenance (see [Adding your own taxa](../guides/overlays.md)).
 
 Modifiers: `ncbi+assemblies` and `ncbi+gtdb:VERSION` add genomes (below), and `gtdb:VERSION+representatives`
 keeps only the species-representative genomes of that release (it also reads the release's metadata
@@ -35,7 +35,7 @@ files; with `--file`, pass them too).
 | `-o`, `--output FILE` | required | the SQLite file |
 | `--file KIND=PATH` | download | a local file instead of a download; repeatable (`--file gtdb=bac120.tsv.gz --file gtdb=ar53.tsv.gz`). Plain, `.gz`, tarballs and directories (the files directly in them) work; two files of one name are an error. `KIND` is the kind of a SPEC (`ncbi`, `gtdb`, `custom`, `taxdump`, ...), or `gtdb-links` for the GTDB metadata of `ncbi+gtdb:VERSION` (the bacteria and the archaea file). Without `KIND=`, or with a kind that no SPEC has, it is an error (nothing is downloaded) |
 | `--source-url KIND=URL` | the default | download from this URL instead of the default; repeatable, one per file (`--source-url gtdb-links=URL --source-url gtdb-links=URL`: the bacteria and the archaea metadata file); `KIND` as for `--file`, and a kind is given `--file` or `--source-url`, not both. The version of the SPEC is then only a label (`ncbi+gtdb:mine`), and every URL is recorded in the provenance like a default one, but without its `?query` and `#fragment` (a signed URL's token is not written to the file); the downloaded file is named by the path of the URL |
-| `--overlay DIR\|FILE` | none | apply an overlay to every SPEC, in the order given; repeatable ([Adding your own taxa](../guides/overlays.md)) |
+| `--overlay FILE` | none | apply an overlay (SQLite or JSON file) to every SPEC, in the order given; repeatable ([Adding your own taxa](../guides/overlays.md)) |
 | `--cache-dir DIR` | temporary | keep downloads there and reuse them (delete a file to refresh it) |
 | `--no-fuzzy` | off | skip the trigram index, which fuzzy and substring search need (about 5 % of an NCBI file); the word index (word starts, abbreviations) stays |
 | `--columns`, `--sep`, `--custom-header` | `id,parent,rank,name`, tab, no | `custom`: the columns of the table (`id` and `parent` are required; name any others `-`), its separator, whether it has a header |

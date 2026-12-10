@@ -107,3 +107,60 @@ def fingerprint(ddl: str) -> int:
 #: ``PRAGMA user_version`` of the layout: derived from the DDL above, so any change of the layout makes the files of the old one be refused
 #: at open (``LayoutError``) instead of failing in the middle of a query.  Comments and whitespace of the DDL are not part of it.
 LAYOUT = fingerprint(SCHEMA + WORD_INDEX + TRIGRAM_INDEX)
+
+
+OVERLAY_TABLES = """
+CREATE TABLE IF NOT EXISTS overlay_node (
+    id TEXT PRIMARY KEY,
+    parent TEXT,                                                -- NULL when parent_set=1 makes a root; ignored when parent_set=0
+    parent_set INTEGER NOT NULL DEFAULT 1,                      -- 1: parent given (NULL = root); 0: leave existing parent unchanged
+    rank TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    parent_name TEXT NOT NULL DEFAULT '',
+    attrs TEXT NOT NULL DEFAULT '{}'
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS overlay_link (
+    key TEXT NOT NULL,
+    source TEXT NOT NULL,
+    base TEXT NOT NULL,
+    node TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'genome',
+    name TEXT NOT NULL DEFAULT '',
+    attrs TEXT NOT NULL DEFAULT '{}',
+    seq INTEGER NOT NULL,
+    PRIMARY KEY (key, source)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS overlay_remove (
+    id TEXT PRIMARY KEY
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS overlay_uninformative (
+    id TEXT PRIMARY KEY
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS overlay_name (
+    id INTEGER PRIMARY KEY,
+    node TEXT NOT NULL,
+    name TEXT NOT NULL,
+    lc TEXT NOT NULL,
+    fallback INTEGER NOT NULL DEFAULT 0                         -- 1 when overlay_node.name was empty (lc is normalize(id), used only for new nodes)
+);
+CREATE INDEX IF NOT EXISTS overlay_node_by_parent ON overlay_node (parent);
+CREATE INDEX IF NOT EXISTS overlay_link_by_base ON overlay_link (base);
+CREATE INDEX IF NOT EXISTS overlay_link_by_node ON overlay_link (node);
+CREATE INDEX IF NOT EXISTS overlay_name_by_lc ON overlay_name (lc);
+CREATE INDEX IF NOT EXISTS overlay_name_by_node ON overlay_name (node);
+"""
+
+OVERLAY_SEARCH = """
+CREATE VIRTUAL TABLE overlay_ft USING fts5(lc, content='', detail='none', tokenize='unicode61 remove_diacritics 2');
+INSERT INTO overlay_ft(rowid, lc) SELECT id, lc FROM overlay_name WHERE lc != '';
+CREATE VIRTUAL TABLE overlay_fv USING fts5vocab(overlay_ft, 'row');
+CREATE TABLE overlay_fw (id INTEGER PRIMARY KEY, w TEXT NOT NULL);
+INSERT INTO overlay_fw(w) SELECT term FROM overlay_fv WHERE length(term) >= 3 AND term GLOB '*[^0-9]*';
+CREATE VIRTUAL TABLE overlay_fg USING fts5(w, content='', tokenize='trigram');
+INSERT INTO overlay_fg(rowid, w) SELECT id, w FROM overlay_fw;
+CREATE INDEX overlay_fw_by_w ON overlay_fw(w);
+DROP TABLE overlay_fv;
+"""
+
+#: ``PRAGMA user_version`` of an overlay SQLite file: derived from the overlay DDL above.
+OVERLAY_LAYOUT = fingerprint(OVERLAY_TABLES + OVERLAY_SEARCH)

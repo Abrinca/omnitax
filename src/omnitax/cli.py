@@ -46,6 +46,7 @@ def _address_options(parser: argparse.ArgumentParser) -> None:
     one.add_argument("--tcp", metavar="HOST:PORT", help="address of a server")
     one.add_argument("--url", metavar="URL", help="base URL of a server, http:// or https://, with an optional path prefix")
     where.add_argument("-t", "--taxonomy", metavar="NAME", help="kind or kind:version, e.g. ncbi or gtdb:232 [default: $OMNITAX_TAXONOMY, or the only one]")
+    where.add_argument("--overlay", metavar="FILE", help="mount an overlay SQLite or JSON file live over --db (the base file is untouched)")
     where.add_argument("--timeout", type=float, metavar="SECONDS", help="read timeout [default: none]")
     where.add_argument("--path-prefix", default="", metavar="PATH", help="the path the server's routes are mounted under, e.g. /taxonomy (after the path of --url)")
     where.add_argument("--header", action="append", type=_header, default=[], metavar="'NAME: VALUE'", help="send this header with every request to a server (repeatable)")
@@ -64,7 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--file", action="append", default=[], metavar="KIND=PATH", help="use a local file instead of downloading (repeatable; KIND is a kind, or gtdb-links for the GTDB metadata)")
     build.add_argument("--source-url", action="append", default=[], metavar="KIND=URL", help="download from this URL instead of the default (repeatable; KIND is a kind, or gtdb-links for the GTDB metadata)")
     build.add_argument("--cache-dir", metavar="DIR", help="keep downloads here and reuse them [default: temporary]")
-    build.add_argument("--overlay", action="append", default=[], metavar="DIR|FILE", help="apply an overlay (a directory with nodes.tsv, links.tsv, remove.tsv, or such files) to every SPEC, in the order given (repeatable); checked before anything is written")
+    build.add_argument("--overlay", action="append", default=[], metavar="FILE", help="apply an overlay (an overlay SQLite or JSON file) to every SPEC, in the order given (repeatable); checked before anything is written")
     build.add_argument("--no-fuzzy", action="store_true", help="skip the trigram index: fuzzy and substring search (about 5%% of an NCBI file)")
     build.add_argument("--columns", default="id,parent,rank,name", help="custom: the columns of the file [id,parent,rank,name]")
     build.add_argument("--sep", default="\t", help="custom: the column separator [tab]")
@@ -107,6 +108,7 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "translate":
             command.add_argument("--via", action="append", metavar="KIND", help="go through links of this kind only (genome, seq, ncbi, ...); repeat for several [every kind the two taxonomies share]")
             command.add_argument("--to-source", action="append", metavar="LABEL", help="as --source, for the taxonomy translated into")
+            command.add_argument("--to-overlay", metavar="FILE", help="as --overlay, for the taxonomy translated into")
 
     diff = sub.add_parser("diff", help="what changed between two versions of a taxonomy", description="Compares two versions of one taxonomy (-t OLD, and NEW) and writes one line per change: new, deleted, merged and reused ids, renamed nodes, rank and parent changes.")
     _address_options(diff)
@@ -143,8 +145,36 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("file", nargs="?", metavar="FILE", help="[default: $OMNITAX_DB]")
     serve.add_argument("--socket", metavar="PATH", help="[default, without --tcp: $XDG_RUNTIME_DIR/omnitax.sock]")
     serve.add_argument("--tcp", metavar="HOST:PORT", help="also (or only) listen on TCP")
+    serve.add_argument("--overlay", action="append", default=[], metavar="TAXONOMY=FILE", help="mount an overlay SQLite file live over TAXONOMY (kind or kind:version; repeatable)")
     serve.add_argument("--no-export", action="store_true", help="refuse to stream whole taxonomies (the rows endpoints)")
     serve.add_argument("--log-level", default="info", choices=LOG_LEVELS)
+
+    ov = sub.add_parser("overlay", help="export, import or check an overlay SQLite database", description="Manage overlay SQLite files: export only the overlay to JSON, import JSON into an overlay SQLite file, or validate an overlay against a base taxonomy.")
+    ov_sub = ov.add_subparsers(dest="overlay_command", required=True)
+
+    ov_export = ov_sub.add_parser("export", help="export only the overlay to JSON")
+    ov_export.add_argument("source", metavar="OVERLAY", help="an overlay SQLite file")
+    ov_export.add_argument("-o", "--output", metavar="FILE", help="write JSON to FILE [default: standard output]")
+
+    ov_import = ov_sub.add_parser("import", help="import a JSON overlay file into an overlay SQLite file")
+    ov_import.add_argument("source", metavar="JSON_FILE", help="the JSON overlay file to import")
+    ov_import.add_argument("-o", "--output", required=True, metavar="OVERLAY_DB", help="the overlay SQLite file to write")
+    ov_import.add_argument("--db", metavar="FILE", help="validate the overlay against this base taxonomy file before writing")
+    ov_import.add_argument("-t", "--taxonomy", metavar="NAME", help="taxonomy inside --db (kind or kind:version)")
+
+    ov_check = ov_sub.add_parser("check", help="validate an overlay against a base taxonomy file")
+    ov_check.add_argument("source", metavar="OVERLAY", help="an overlay SQLite or JSON file")
+    ov_check.add_argument("--db", required=True, metavar="FILE", help="the base taxonomy SQLite file")
+    ov_check.add_argument("-t", "--taxonomy", metavar="NAME", help="taxonomy inside --db (kind or kind:version)")
+
+    ov_mat = ov_sub.add_parser("materialize", help="materialise an overlay onto a base taxonomy and atomically hot-swap the output file")
+    ov_mat.add_argument("source", metavar="OVERLAY", help="an overlay SQLite or JSON file")
+    ov_mat.add_argument("--db", required=True, metavar="FILE", help="the base taxonomy SQLite file (untouched unless equal to -o)")
+    ov_mat.add_argument("-t", "--taxonomy", metavar="NAME", help="taxonomy inside --db (kind or kind:version)")
+    ov_mat.add_argument("-o", "--output", required=True, metavar="FILE", help="the output SQLite file to write and atomically replace")
+    ov_mat.add_argument("--no-fuzzy", action="store_true", help="skip the trigram index (no fuzzy or substring search)")
+    ov_mat.add_argument("-q", "--quiet", action="store_true", help="no progress, only warnings")
+    ov_mat.add_argument("--log-level", default="info", choices=LOG_LEVELS)
     return parser
 
 
@@ -210,18 +240,45 @@ def cmd_build(args: argparse.Namespace) -> int:
     return 0
 
 
-def _connect(args: argparse.Namespace, taxonomy: str | None = None) -> Taxonomy:
+def _connect(args: argparse.Namespace, taxonomy: str | None = None, *, overlay: str | None = None) -> Taxonomy:
     return api.connect(
         url=args.url or args.tcp, socket=args.socket, db=args.db,
-        taxonomy=taxonomy or args.taxonomy, timeout=args.timeout, retries=args.retries, headers=dict(args.header), prefix=args.path_prefix,
+        taxonomy=taxonomy or args.taxonomy,
+        overlay=args.overlay if overlay is None and taxonomy is None else overlay,
+        timeout=args.timeout, retries=args.retries, headers=dict(args.header), prefix=args.path_prefix,
     )
 
 
 def cmd_list(args: argparse.Namespace) -> int:
     kind, where = api.resolve_address(args.url or args.tcp, args.socket, args.db)
     if kind == "db":
-        entries = api.taxonomies(where)
+        if args.overlay:
+            with api.open(where, args.taxonomy, overlay=args.overlay) as tax:
+                label = f"{tax.kind}:{tax.version}" if tax.version else tax.kind
+                base_entries = api.taxonomies(where)
+                entries = []
+                for e in base_entries:
+                    if e["label"] == label:
+                        ranks = dict(tax.store.ranks)
+                        name_classes = dict(tax.store.name_classes)
+                        sources = {lbl: {"kind": s.kind, "links": s.links, "provenance": dict(s.provenance)} for lbl, s in tax.link_sources.items()}
+                        entries.append({
+                            **e,
+                            "nodes": sum(ranks.values()),
+                            "names": sum(name_classes.values()),
+                            "links": sum(s["links"] for s in sources.values()),
+                            "ranks": ranks,
+                            "name_classes": name_classes,
+                            "link_sources": sources,
+                            "provenance": tax.provenance,
+                        })
+                    else:
+                        entries.append(e)
+        else:
+            entries = api.taxonomies(where)
     else:
+        if args.overlay:
+            raise ValueError("--overlay is only supported with --db")
         client = api.client_for(kind, where, timeout=args.timeout, retries=args.retries, headers=dict(args.header), prefix=args.path_prefix)
         with client:
             entries = client.get("taxonomies")["taxonomies"]
@@ -384,7 +441,7 @@ def _ranks(text: str) -> tuple[str, ...]:
 
 def cmd_translate(args: argparse.Namespace) -> int:
     missing = 0
-    with _connect(args) as tax, _connect(args, args.to) as other:
+    with _connect(args) as tax, _connect(args, args.to, overlay=args.to_overlay) as other:
         _row("id", "name", "to_id", "to_name", "to_rank", *(("support", "total") if args.details else ()))
         listed = [i for item in args.exclude or () for i in item.split(",") if i]
         exclude = None if args.exclude is None else [i for i in listed if i not in ("uninformative", "none")] + (list(other.uninformative) if "uninformative" in listed else [])  # None: the conversion's default
@@ -401,6 +458,46 @@ def cmd_translate(args: argparse.Namespace) -> int:
     return 1 if missing else 0
 
 
+def _parse_serve_overlays(entries: Sequence[str]) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for entry in entries:
+        label, equals, path = entry.partition("=")
+        if not equals or not label.strip() or not path.strip():
+            raise ValueError(f"--overlay {entry!r}: give TAXONOMY=FILE (e.g. ncbi=overlay.sqlite)")
+        key = label.strip()
+        if key in found:
+            raise ValueError(f"--overlay given twice for {key!r}")
+        found[key] = path.strip()
+    return found
+
+
+def cmd_overlay(args: argparse.Namespace) -> int:
+    from . import overlay as ov_mod
+
+    if args.overlay_command == "export":
+        text = ov_mod.export_json(args.source, args.output)
+        if args.output is None:
+            sys.stdout.write(text)
+        return 0
+    if args.overlay_command == "import":
+        if args.db:
+            with api.open(args.db, args.taxonomy) as base:
+                ov_mod.import_json(args.source, args.output, base=base)
+        else:
+            ov_mod.import_json(args.source, args.output)
+        return 0
+    if args.overlay_command == "check":
+        ov = ov_mod.read_overlay(args.source)
+        with api.open(args.db, args.taxonomy) as base:
+            ov_mod._validate_against_base(base, ov)
+        return 0
+    if args.overlay_command == "materialize":
+        _log_to_stderr("warning" if args.quiet else args.log_level)
+        ov_mod.materialize(args.db, args.source, args.output, args.taxonomy, fuzzy=not args.no_fuzzy)
+        return 0
+    raise ValueError(f"unknown overlay command {args.overlay_command!r}")
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     from ._serve import serve  # the server extra is only needed here
     from .server import Catalog, create_app
@@ -411,7 +508,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
     logger = _log_to_stderr(args.log_level)
     tcp = parse_tcp(args.tcp) if args.tcp is not None else None
     socket_path = check_socket_path(args.socket or default_socket_path()) if args.socket is not None or tcp is None else None
-    catalog = Catalog(path, export=not args.no_export)
+    overlays = _parse_serve_overlays(args.overlay)
+    catalog = Catalog(path, export=not args.no_export, overlays=overlays or None)
     app = create_app(catalog)
     where = ", ".join(p for p in (f"socket {socket_path}" if socket_path else "", f"tcp {args.tcp}" if tcp else "") if p)
     logger.info("serving %s on %s", ", ".join(e["label"] for e in catalog.list()), where)
@@ -426,7 +524,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if extra:
         files = [e for e in extra if not e.startswith("-") and os.path.isfile(e)]
         parser.error(f"unrecognized arguments: {' '.join(extra)}" + (f" (did you mean --db {files[0]}? A taxonomy file is given with --db, not as an argument)" if files else ""))
-    commands = {"build": cmd_build, "list": cmd_list, "lookup": cmd_lookup, "lineage": cmd_lineage, "search": cmd_search, "translate": cmd_translate, "link": cmd_link, "annotate": cmd_annotate, "diff": cmd_diff, "export-taxdump": cmd_export_taxdump, "serve": cmd_serve}
+    commands = {"build": cmd_build, "list": cmd_list, "lookup": cmd_lookup, "lineage": cmd_lineage, "search": cmd_search, "translate": cmd_translate, "link": cmd_link, "annotate": cmd_annotate, "diff": cmd_diff, "export-taxdump": cmd_export_taxdump, "overlay": cmd_overlay, "serve": cmd_serve}
     try:
         return int(commands[args.command](args))
     except KeyboardInterrupt:

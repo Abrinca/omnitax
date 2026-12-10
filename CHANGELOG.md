@@ -6,6 +6,13 @@ All notable changes to `omnitax` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Overlays now live in small SQLite files with JSON export and import; TSV overlay files (`nodes.tsv`, `links.tsv`, `remove.tsv`, `uninformative.tsv`) are removed.**
+  - `omnitax.overlay`: `write_overlay`, `update_overlay`, `read_overlay`, `export_json`, `import_json`, `to_json`, `from_json`, `materialize`. Only the overlay itself is exported to JSON (never the base taxonomy).
+  - Live overlays via `OverlayStore`: `omnitax.open(path, taxonomy, overlay=...)`, `omnitax.connect(db=..., overlay=...)`, `omnitax serve --overlay TAXONOMY=FILE`, and `--overlay FILE` on `--db` CLI query commands mount a permanent overlay SQLite file over a read-only base taxonomy without modifying or rebuilding the base file. Uses Delta-Interval Algebra for `subtree`, `links_under` and `search(within=...)`, query-split FTS5/trigram search across base and overlay indexes, and dual-inode hot-reload. `Taxonomy.save()` and `omnitax.overlay.materialize()` materialise an overlaid taxonomy into a flat SQLite file and atomically hot-swap it.
+  - CLI: `omnitax overlay export`, `omnitax overlay import`, `omnitax overlay check`, `omnitax overlay materialize`.
+
 ### Fixed
 
 - Search gives the same answer whatever the size of the taxonomy or of the scope. Authorities (`classes=["authority"]`) are found by an exact match and by the start of the name, not by a word inside it or a substring; before, a small taxonomy also found them by a word or a substring, and the full NCBI file with a prefix of 3000 names or more found none. A substring needs a word of three characters or more that is not only digits (`1234` no longer finds `strain 91234` when a rank is given). On the full NCBI file an authority search takes about 0.2 s at most.

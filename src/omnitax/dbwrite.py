@@ -431,11 +431,14 @@ def write_taxonomy(
     provenance: Mapping[str, object] | None = None,
     *,
     fuzzy: bool = True,
+    seed: str | os.PathLike[str] | bool | None = None,
 ) -> dict:
     """Add ``rows`` to the file ``path`` as ``kind:version`` (replacing that taxonomy if it is
     there) and return its entry of :func:`omnitax.sqlite.list_taxonomies`.  ``provenance``: where the rows came from (the
     files, see :mod:`omnitax.loaders`); the version of omnitax that wrote the file is added.  ``fuzzy`` adds
-    the trigram index of fuzzy and substring search (about a third of the size of a taxonomy of names).  A key listed
+    the trigram index of fuzzy and substring search (about a third of the size of a taxonomy of names).  ``seed``:
+    ``None`` copies ``path`` if it exists; ``False`` writes a fresh file; a path copies that file into the part first
+    (preserving its other taxonomies) before replacing ``kind:version`` and atomically renaming over ``path``.  A key listed
     twice by one source is a ``ValueError``, and so is a source of links of two kinds.  Progress goes to the ``omnitax`` logger (INFO)."""
     version = version or ""
     path = Path(path).resolve()  # (a symlink keeps pointing at the file that is replaced)
@@ -443,9 +446,15 @@ def write_taxonomy(
         raise IsADirectoryError(f"{path} is a directory: give the SQLite file to write")
     path.parent.mkdir(parents=True, exist_ok=True)
     with aside(path) as part:
-        existing = path.exists() and path.stat().st_size > 0  # (an empty file is a new one)
-        if existing:
-            _copy_of(path, part)
+        if seed is False:
+            existing = False
+        elif seed is not None and seed is not True:
+            _copy_of(Path(seed).resolve(), part)
+            existing = True
+        else:
+            existing = path.exists() and path.stat().st_size > 0  # (an empty file is a new one)
+            if existing:
+                _copy_of(path, part)
         db = sqlite3.connect(part, isolation_level=None)
         try:
             db.execute("PRAGMA synchronous = OFF")  # nobody reads the part and a failure throws it away: no syncs

@@ -919,7 +919,7 @@ def source(
 ) -> Iterator[tuple[Rows, str | None, dict]]:
     """``(rows, version, provenance)`` of a taxonomy; the rows are streams over files that live
     (when downloaded without ``cache_dir``) until the block ends.  Arguments as in :func:`load`;
-    ``link_files`` or ``link_urls`` are the metadata files for ``gtdb_links`` (local, or to download).  ``overlay``: overlays (directories or files, see :mod:`omnitax.overlay`) applied in turn, their files recorded with ``"role": "overlay"``.  ``provenance`` is ``{"files": [...]}``, one
+    ``link_files`` or ``link_urls`` are the metadata files for ``gtdb_links`` (local, or to download).  ``overlay``: overlays (overlay SQLite or JSON files, see :mod:`omnitax.overlay`) applied in turn, their files recorded with ``"role": "overlay"``.  ``provenance`` is ``{"files": [...]}``, one
     ``{"source", "size", "sha256", "verified"}`` for each file of the tree (the URL, or the path of a local file;
     ``verified``: ``"md5"`` when a download matched the checksum its publisher gives), and under ``"link_sources"``
     the files of each source of links by label.  Streams add theirs when they are read to the end, so

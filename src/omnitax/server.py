@@ -41,6 +41,8 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from . import __version__
+from .overlay import OverlayError
+from .overlay_store import OverlayStore
 from .sqlite import FileChanged, LayoutError, SqliteStore, StaleFile, TaxonomyGone, _identity, list_taxonomies, pick
 from .store import API_VERSION, to_wire
 
@@ -70,7 +72,7 @@ def _refusal(error: Exception) -> RequestError | None:
         return error
     if isinstance(error, TaxonomyGone):
         return RequestError(str(error), 404)  # (it was there when the request was routed)
-    if isinstance(error, FileChanged | FileNotFoundError | LayoutError | StaleFile):
+    if isinstance(error, FileChanged | FileNotFoundError | LayoutError | StaleFile | OverlayError):
         return RequestError(f"the taxonomy file cannot be read now: {error}", 503)
     if isinstance(error, sqlite3.Error):  # what SQLite says of the file (a disk error, a corrupt file): said as it is
         return RequestError(f"the taxonomy file cannot be read now: {error}", 503)
@@ -132,25 +134,30 @@ def _strings(body: dict[str, Any], key: str) -> list[str]:
 
 
 class Catalog:
-    """The taxonomies of a file, opened on demand.  A store follows its file by itself (a taxonomy replaced or added, a file renamed over it);
+    """The taxonomies of a file, opened on demand (optionally with live overlay SQLite files mounted over specific taxonomies).
+    A store follows its file by itself (a taxonomy replaced or added, a file renamed over it, an overlay file replaced);
     the catalog forgets the stores of taxonomies that are gone.  ``list`` and ``store`` read the file: call them off the event loop."""
 
-    def __init__(self, path: str | os.PathLike[str], export: bool = True) -> None:
+    def __init__(self, path: str | os.PathLike[str], export: bool = True, overlays: dict[str, str | os.PathLike[str]] | None = None) -> None:
         self.path, self.export = Path(path), export
-        self._stores: dict[str, SqliteStore] = {}
+        self.overlays: dict[str, Path] = {label: Path(p) for label, p in (overlays or {}).items()}
+        self._stores: dict[str, SqliteStore | OverlayStore] = {}
         self._lock = threading.Lock()
-        self.list()  # fails now when the file is missing or not an omnitax file
         self._seen = _identity(self.path)
+        entries = self._raw_entries()
+        known = {e["label"] for e in entries} | {e["kind"] for e in entries}
+        if bad := [k for k in self.overlays if k not in known]:
+            raise KeyError(f"no taxonomy {', '.join(map(repr, bad))} in {self.path} for --overlay (there is: {', '.join(e['label'] for e in entries) or 'none'})")
+        self.list()  # fails now when the file is missing or not an omnitax file (or an overlay is invalid)
 
-    def list(self) -> list[dict[str, Any]]:
+    def _overlay_for(self, entry: dict[str, Any]) -> Path | None:
+        return self.overlays.get(entry["label"]) or self.overlays.get(entry["kind"])
+
+    def _raw_entries(self) -> list[dict[str, Any]]:
         return list_taxonomies(self.path)
 
-    def store(self, label: str) -> SqliteStore:
-        entries = self.list()
-        try:
-            found = pick(entries, label)["label"]
-        except KeyError as error:
-            raise RequestError(error.args[0], 404) from None
+    def _get_store(self, entries: list[dict[str, Any]], entry: dict[str, Any]) -> SqliteStore | OverlayStore:
+        found = entry["label"]
         with self._lock:
             if (now := _identity(self.path)) != self._seen:  # a build replaced the file: every store lets go of the old one now, not at its next request (an idle one would pin it)
                 self._seen = now
@@ -160,10 +167,51 @@ class Catalog:
                 self._stores.pop(gone).close()
             if found not in self._stores:
                 try:
-                    self._stores[found] = SqliteStore(self.path, found)
+                    base = SqliteStore(self.path, found)
                 except KeyError as error:  # gone between the listing and now
                     raise RequestError(error.args[0], 404) from None
+                if (ov := self._overlay_for(entry)) is not None:
+                    try:
+                        self._stores[found] = OverlayStore(base, ov)
+                    except BaseException:
+                        base.close()
+                        raise
+                else:
+                    self._stores[found] = base
             return self._stores[found]
+
+    def list(self) -> list[dict[str, Any]]:
+        entries = self._raw_entries()
+        if not self.overlays:
+            return entries
+        out: list[dict[str, Any]] = []
+        for entry in entries:
+            if self._overlay_for(entry) is None:
+                out.append(entry)
+                continue
+            store = self._get_store(entries, entry)
+            ranks = dict(store.ranks)
+            name_classes = dict(store.name_classes)
+            sources = {label: {"kind": s.kind, "links": s.links, "provenance": dict(s.provenance)} for label, s in store.link_sources.items()}
+            out.append({
+                **entry,
+                "nodes": sum(ranks.values()),
+                "names": sum(name_classes.values()),
+                "links": sum(s["links"] for s in sources.values()),
+                "ranks": ranks,
+                "name_classes": name_classes,
+                "link_sources": sources,
+                "provenance": dict(store.provenance),
+            })
+        return out
+
+    def store(self, label: str) -> SqliteStore | OverlayStore:
+        entries = self._raw_entries()
+        try:
+            entry = pick(entries, label)
+        except KeyError as error:
+            raise RequestError(error.args[0], 404) from None
+        return self._get_store(entries, dict(entry))
 
 
 def _nodes(store: SqliteStore, body: dict[str, Any]) -> Any:

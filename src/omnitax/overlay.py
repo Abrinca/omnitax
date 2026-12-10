@@ -1,18 +1,10 @@
-"""Overlays: changes to a taxonomy, kept as data and applied again to every new version of it.
+"""Overlays: changes to a taxonomy, kept as a small SQLite database (with JSON export and import).
 
 An overlay says how nodes *should be*, not what to do: a new id adds a node, an existing id changes it, so applying it twice, or its rows in
-another order, gives the same taxonomy.  It is the format of the ``custom`` loader, in up to three tab-separated files with a header line
-(blank lines and lines starting with ``#`` are ignored):
-
-``nodes.tsv``
-    ``id`` and ``parent`` (required), ``rank``, ``name``, ``parent_name`` (optional: the name the parent had when you wrote the row; a different one
-    is an error, as when a taxid was reused) and any other column, which is an attribute of the node.  A blank cell of an existing node leaves
-    it as it is; a new node is ``no rank`` and named by its id when the cells are blank, and needs a parent.
-``links.tsv``
-    ``key`` and ``node`` (required), ``kind`` (default ``genome``), ``name``, ``source`` (default ``overlay``, ``overlay/<kind>`` for another kind) and
-    other columns as attributes.  A link of the same key and source in the taxonomy is replaced.
-``remove.tsv``
-    one id per line (an optional header ``id``).
+another order, gives the same taxonomy.  An overlay lives in its own small SQLite file (never touching the base taxonomy file) and can be
+mounted live on a base taxonomy (:func:`omnitax.open`, ``omnitax serve --overlay``), exported to or imported from JSON (:func:`export_json`,
+:func:`import_json` — only the overlay is exported, never the base taxonomy), or materialised into a single SQLite file (:meth:`Taxonomy.save`,
+``omnitax build --overlay``).
 
 See ``docs/guides/overlays.md``.
 """
@@ -21,30 +13,39 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import os
+import sqlite3
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from itertools import chain
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .links import link_id, link_key
+from .links import link_id, link_key, split_key
+from .names import normalize
+from .schema import OVERLAY_LAYOUT, OVERLAY_SEARCH, OVERLAY_TABLES
 from .store import EMPTY, GENOME, MAX_ALIAS_HOPS, Link, Rec, Rows
 
 log = logging.getLogger("omnitax")
 
-NODES, LINKS, REMOVE, UNINFORMATIVE = "nodes.tsv", "links.tsv", "remove.tsv", "uninformative.tsv"
 _MAX_PROBLEMS = 20
+_SQLITE_MAGIC = b"SQLite format 3\x00"
+_ERROR, _NOTADB = 1, 26
+
+_NODE_KEYS = ("id", "parent", "rank", "name", "parent_name")
+_LINK_KEYS = ("key", "node", "kind", "name", "source")
+_JSON_TOP_KEYS = frozenset(("nodes", "links", "remove", "uninformative"))
+_JSON_NODE_KEYS = frozenset((*_NODE_KEYS, "attrs"))
+_JSON_LINK_KEYS = frozenset((*_LINK_KEYS, "attrs"))
 
 
 class OverlayError(ValueError):
-    """An overlay that cannot be applied: every problem found, with the file and line of the row."""
+    """An overlay that cannot be read or applied: every problem found, with where each row is."""
 
 
 class OverlayNode(NamedTuple):
     id: str
-    parent: str | None  # "": not given; None: a root (data only)
+    parent: str | None  # "": not given (leave existing parent unchanged); None: a root
     rank: str
     name: str
     parent_name: str
@@ -70,108 +71,481 @@ class Overlay(NamedTuple):
     files: tuple[Path, ...]
 
 
-def _not_a_number(constant: str) -> float:
-    raise ValueError(constant)
+def _default_source(kind: str) -> str:
+    return "overlay" if kind == GENOME else f"overlay/{kind}"
 
 
-def _value(text: str) -> Any:
-    """An attribute value: a JSON scalar when it is one (``11``, ``true``, ``2.5``), else the text (``NaN`` and ``Infinity`` are text)."""
-    try:
-        value = json.loads(text, parse_constant=_not_a_number)
-    except ValueError:
-        return text
-    if isinstance(value, float) and not math.isfinite(value):  # 1e999
-        return text
-    return value if isinstance(value, bool | int | float | str) else text
+def _id_str(value: Any, where: str, what: str) -> str:
+    if value is None or isinstance(value, bool) or not isinstance(value, str | int) or not str(value).strip():
+        raise OverlayError(f"{where}: {what}")
+    return str(value).strip()
 
 
-def _read(path: Path) -> list[str]:
-    """The lines of an overlay file (UTF-8, a byte order mark is ignored)."""
-    try:
-        return path.read_text(encoding="utf-8-sig").splitlines()
-    except UnicodeDecodeError as error:
-        raise OverlayError(f"{path} is not UTF-8 text: {error}") from error
+def _opt_str(row: Mapping[str, Any], key: str, where: str, default: str = "") -> str:
+    val = row.get(key)
+    if val is None:
+        return default
+    if not isinstance(val, str):
+        raise OverlayError(f"{where}: {key} must be a string")
+    return val or default
 
 
-def _table(path: Path, required: Sequence[str]) -> list[tuple[dict[str, str], str]]:
-    """The rows of an overlay file, each as ``{column: cell}`` with where it is; blank cells are left out."""
-    lines = [(n, line.rstrip("\r\n")) for n, line in enumerate(_read(path), 1)]
-    lines = [(n, line) for n, line in lines if line.strip() and not line.lstrip().startswith("#")]
-    if not lines:
-        return []
-    header = [h.strip() for h in lines[0][1].split("\t")]
-    if missing := [c for c in required if c not in header]:
-        raise OverlayError(f"{path}: the header needs the columns {', '.join(required)} (no {', '.join(missing)}); it has {', '.join(header)}")
-    return [({h: c.strip() for h, c in zip(header, line.split("\t"), strict=False) if c.strip()}, f"{path.name}:{n}") for n, line in lines[1:]]
-
-
-def _files(paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]]) -> list[Path]:
-    """The overlay files of ``paths``: a directory has ``nodes.tsv``, ``links.tsv`` and ``remove.tsv`` (the ones it has), a file is named like one (or ends so)."""
-    found: list[Path] = []
-    for given in [paths] if isinstance(paths, str | os.PathLike) else paths:
-        path = Path(given)
-        if path.is_dir():
-            found += [path / name for name in (NODES, LINKS, REMOVE, UNINFORMATIVE) if (path / name).is_file()]
-            if not any(f.parent == path for f in found):
-                raise OverlayError(f"{path} has none of {NODES}, {LINKS}, {REMOVE}, {UNINFORMATIVE}")
-        elif path.is_file() and path.name.endswith((NODES, LINKS, REMOVE, UNINFORMATIVE)):
-            found.append(path)
-        else:
-            raise OverlayError(f"{path} is no overlay: a directory with {NODES}, {LINKS}, {REMOVE} or {UNINFORMATIVE}, or a file named so")
-    return found
-
-
-_NODE_KEYS = ("id", "parent", "rank", "name", "parent_name")
-_LINK_KEYS = ("key", "node", "kind", "name", "source")
-
-
-def _node(row: Mapping[str, Any], where: str, value: Callable[[Any], Any] = lambda v: v) -> OverlayNode:
-    """A node of ``{column: cell}``; a ``parent`` of ``None`` (data only: a file's blank cell leaves the parent as it is) makes a root."""
-    if row.get("id") is None or not str(row["id"]).strip():
-        raise OverlayError(f"{where}: no id")
+def _node(row: Mapping[str, Any], where: str, *, strict_json: bool = False) -> OverlayNode:
+    """A node of ``{column: value}``; ``parent`` omitted or ``""`` leaves an existing parent unchanged, ``None`` makes a root."""
+    if not isinstance(row, Mapping):
+        raise OverlayError(f"{where}: expected a JSON object")
+    if strict_json and (extra := sorted(set(row) - _JSON_NODE_KEYS)):
+        raise OverlayError(f"{where}: unknown node field(s): {', '.join(extra)}")
+    nid = _id_str(row.get("id"), where, "no id")
     parent = row.get("parent", "")
-    return OverlayNode(str(row["id"]), parent if parent is None else str(parent), row.get("rank", ""), row.get("name", ""), row.get("parent_name", ""), {k: value(v) for k, v in row.items() if k not in _NODE_KEYS}, where)
+    if parent is not None and (isinstance(parent, bool) or not isinstance(parent, str | int)):
+        raise OverlayError(f"{where}: parent must be a string or null")
+    rank = _opt_str(row, "rank", where)
+    name = _opt_str(row, "name", where)
+    parent_name = _opt_str(row, "parent_name", where)
+    if strict_json:
+        raw_attrs = row.get("attrs", {})
+        if not isinstance(raw_attrs, Mapping):
+            raise OverlayError(f"{where}: attrs must be a JSON object")
+        attrs = dict(raw_attrs)
+    else:
+        extras = {k: v for k, v in row.items() if k not in _NODE_KEYS}
+        attrs = dict(extras["attrs"]) if list(extras) == ["attrs"] and isinstance(extras["attrs"], Mapping) else extras
+    return OverlayNode(nid, parent if parent is None else str(parent).strip(), rank, name, parent_name, attrs, where)
 
 
-def _link(row: Mapping[str, Any], where: str, value: Callable[[Any], Any] = lambda v: v) -> OverlayLink:
-    if any(row.get(k) is None or not str(row[k]).strip() for k in ("key", "node")):
-        raise OverlayError(f"{where}: a link needs a key and a node")
-    kind = row.get("kind", GENOME)
-    return OverlayLink(str(row["key"]), str(row["node"]), kind, row.get("name", ""), row.get("source", "overlay" if kind == GENOME else f"overlay/{kind}"), {k: value(v) for k, v in row.items() if k not in _LINK_KEYS}, where)
+def _link(row: Mapping[str, Any], where: str, *, strict_json: bool = False) -> OverlayLink:
+    if not isinstance(row, Mapping):
+        raise OverlayError(f"{where}: expected a JSON object")
+    if strict_json and (extra := sorted(set(row) - _JSON_LINK_KEYS)):
+        raise OverlayError(f"{where}: unknown link field(s): {', '.join(extra)}")
+    key = _id_str(row.get("key"), where, "a link needs a key and a node")
+    node = _id_str(row.get("node"), where, "a link needs a key and a node")
+    kind = _opt_str(row, "kind", where, GENOME)
+    name = _opt_str(row, "name", where)
+    source = _opt_str(row, "source", where, _default_source(kind))
+    if strict_json:
+        raw_attrs = row.get("attrs", {})
+        if not isinstance(raw_attrs, Mapping):
+            raise OverlayError(f"{where}: attrs must be a JSON object")
+        attrs = dict(raw_attrs)
+    else:
+        extras = {k: v for k, v in row.items() if k not in _LINK_KEYS}
+        attrs = dict(extras["attrs"]) if list(extras) == ["attrs"] and isinstance(extras["attrs"], Mapping) else extras
+    return OverlayLink(key, node, kind, name, source, attrs, where)
 
 
-def _overlay(nodes: list[OverlayNode], links: list[OverlayLink], remove: list[tuple[str, str]], uninformative: list[tuple[str, str]], files: Sequence[Path]) -> Overlay:
-    for what, ids in (("a node", [n.id for n in nodes]), ("a link", [(link_key(link.kind, link.key), link.source) for link in links]), ("a removal", [i for i, _ in remove]), ("an uninformative node", [i for i, _ in uninformative])):
+def _overlay(
+    nodes: list[OverlayNode],
+    links: list[OverlayLink],
+    remove: list[tuple[str, str]],
+    uninformative: list[tuple[str, str]],
+    files: Sequence[Path],
+) -> Overlay:
+    for what, ids in (
+        ("a node", [n.id for n in nodes]),
+        ("a link", [(link_key(link.kind, link.key), link.source) for link in links]),
+        ("a removal", [i for i, _ in remove]),
+        ("an uninformative node", [i for i, _ in uninformative]),
+    ):
         if twice := sorted(str(i) for i, n in Counter(ids).items() if n > 1):
             raise OverlayError(f"{what} is listed twice in the overlay: {', '.join(twice[:5])}")
     if both := sorted({n.id for n in nodes} & {i for i, _ in remove}):
-        raise OverlayError(f"a node is both in {NODES} and removed: {', '.join(both[:5])} (an overlay says how nodes should be: either they are, or they are not)")
+        raise OverlayError(f"a node is both in nodes and removed: {', '.join(both[:5])} (an overlay says how nodes should be: either they are, or they are not)")
     return Overlay(tuple(nodes), tuple(links), tuple(remove), tuple(uninformative), tuple(files))
 
 
-def from_data(nodes: Iterable[Mapping[str, Any]] = (), links: Iterable[Mapping[str, Any]] = (), remove: Iterable[str] = (), uninformative: Iterable[str] = ()) -> Overlay:
-    """An overlay of Python data: the rows of ``nodes.tsv`` and ``links.tsv`` as mappings (attributes are the other keys, and keep their types), the ids to remove."""
-    return _overlay([_node(r, f"nodes[{i}]") for i, r in enumerate(nodes)], [_link(r, f"links[{i}]") for i, r in enumerate(links)], [(str(i), f"remove[{n}]") for n, i in enumerate(remove)], [(str(i), f"uninformative[{n}]") for n, i in enumerate(uninformative)], ())
+def from_data(
+    nodes: Iterable[Mapping[str, Any]] = (),
+    links: Iterable[Mapping[str, Any]] = (),
+    remove: Iterable[str] = (),
+    uninformative: Iterable[str] = (),
+) -> Overlay:
+    """An overlay of Python data: mappings for nodes and links (extra keys, or ``attrs``, become attributes), and ids to remove or mark uninformative."""
+    return _overlay(
+        [_node(r, f"nodes[{i}]") for i, r in enumerate(nodes)],
+        [_link(r, f"links[{i}]") for i, r in enumerate(links)],
+        [(str(i), f"remove[{n}]") for n, i in enumerate(remove)],
+        [(str(i), f"uninformative[{n}]") for n, i in enumerate(uninformative)],
+        (),
+    )
 
 
-def read_overlay(paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]]) -> Overlay:
-    """The overlay of a directory, or of files named ``nodes.tsv``, ``links.tsv``, ``remove.tsv`` (or ending so)."""
-    nodes: list[OverlayNode] = []
-    links: list[OverlayLink] = []
+# -- JSON export and import (only the overlay, never the base taxonomy) ------
+
+
+def to_dict(overlay: Overlay) -> dict[str, Any]:
+    """``overlay`` as a plain JSON-serialisable dictionary (only the overlay itself)."""
+    nodes: list[dict[str, Any]] = []
+    for n in overlay.nodes:
+        item: dict[str, Any] = {"id": n.id}
+        if n.parent != "":
+            item["parent"] = n.parent
+        if n.rank:
+            item["rank"] = n.rank
+        if n.name:
+            item["name"] = n.name
+        if n.parent_name:
+            item["parent_name"] = n.parent_name
+        if n.attrs:
+            item["attrs"] = dict(n.attrs)
+        nodes.append(item)
+    links: list[dict[str, Any]] = []
+    for link in overlay.links:
+        item = {"key": link.key, "node": link.node}
+        if link.kind != GENOME:
+            item["kind"] = link.kind
+        if link.name:
+            item["name"] = link.name
+        if link.source != _default_source(link.kind):
+            item["source"] = link.source
+        if link.attrs:
+            item["attrs"] = dict(link.attrs)
+        links.append(item)
+    return {
+        "nodes": nodes,
+        "links": links,
+        "remove": [i for i, _ in overlay.remove],
+        "uninformative": [i for i, _ in overlay.uninformative],
+    }
+
+
+def to_json(overlay: Overlay, *, indent: int = 2) -> str:
+    """``overlay`` formatted as UTF-8 JSON (only the overlay itself)."""
+    return json.dumps(to_dict(overlay), indent=indent, ensure_ascii=False) + "\n"
+
+
+def from_dict(data: Mapping[str, Any], where: str = "<json>", files: Sequence[Path] = ()) -> Overlay:
+    """Parse an overlay from a JSON-decoded mapping."""
+    if not isinstance(data, Mapping):
+        raise OverlayError(f"{where}: an overlay JSON document must be a JSON object")
+    if extra := sorted(set(data) - _JSON_TOP_KEYS):
+        raise OverlayError(f"{where}: unknown top-level field(s): {', '.join(extra)}")
+    for key in ("nodes", "links", "remove", "uninformative"):
+        if key in data and not isinstance(data[key], list):
+            raise OverlayError(f"{where}: {key!r} must be a JSON array")
+    nodes = [_node(r, f"{where}:nodes[{i}]", strict_json=True) for i, r in enumerate(data.get("nodes", ()))]
+    links = [_link(r, f"{where}:links[{i}]", strict_json=True) for i, r in enumerate(data.get("links", ()))]
     remove: list[tuple[str, str]] = []
+    for i, item in enumerate(data.get("remove", ())):
+        if item is None or not isinstance(item, str | int) or isinstance(item, bool) or not str(item).strip():
+            raise OverlayError(f"{where}:remove[{i}]: expected a non-empty node id")
+        remove.append((str(item).strip(), f"{where}:remove[{i}]"))
     uninformative: list[tuple[str, str]] = []
-    files = _files(paths)
-    for path in files:
-        if path.name.endswith(NODES):
-            nodes += [_node(r, where, _value) for r, where in _table(path, ("id", "parent"))]
-        elif path.name.endswith(LINKS):
-            links += [_link(r, where, _value) for r, where in _table(path, ("key", "node"))]
-        else:  # one id per line: the nodes to remove, or the uninformative ones
-            into = uninformative if path.name.endswith(UNINFORMATIVE) else remove
-            lines = [(n, line.split("\t")[0].strip()) for n, line in enumerate(_read(path), 1)]
-            lines = [(n, id) for n, id in lines if id and not id.startswith("#")]
-            into += [(id, f"{path.name}:{n}") for i, (n, id) in enumerate(lines) if not (i == 0 and id == "id")]  # the first line may be the header
+    for i, item in enumerate(data.get("uninformative", ())):
+        if item is None or not isinstance(item, str | int) or isinstance(item, bool) or not str(item).strip():
+            raise OverlayError(f"{where}:uninformative[{i}]: expected a non-empty node id")
+        uninformative.append((str(item).strip(), f"{where}:uninformative[{i}]"))
     return _overlay(nodes, links, remove, uninformative, files)
+
+
+def from_json(text: str, where: str = "<json>", files: Sequence[Path] = ()) -> Overlay:
+    """Parse an overlay from a JSON string."""
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        raise OverlayError(f"{where} is not valid JSON: {error}") from error
+    return from_dict(data, where=where, files=files)
+
+
+def read_overlay_json(path: str | os.PathLike[str]) -> Overlay:
+    """Read an overlay from a UTF-8 JSON file (a byte order mark is ignored)."""
+    p = Path(path)
+    try:
+        text = p.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise OverlayError(f"{p} is not UTF-8 text: {error}") from error
+    except OSError as error:
+        raise OverlayError(f"cannot read overlay {p}: {error}") from error
+    return from_json(text, where=p.name, files=(p,))
+
+
+# -- SQLite overlay files ----------------------------------------------------
+
+
+def is_sqlite_file(path: Path) -> bool:
+    """Whether ``path`` starts with SQLite's file header."""
+    try:
+        with open(path, "rb") as file:
+            return file.read(len(_SQLITE_MAGIC)) == _SQLITE_MAGIC
+    except OSError:
+        return False
+
+
+def open_overlay_db(path: str | os.PathLike[str]) -> sqlite3.Connection:
+    """A read-only connection to an overlay SQLite file, checked for stale side files and :data:`OVERLAY_LAYOUT`."""
+    from .sqlite import LayoutError, check_file
+
+    p = Path(path)
+    check_file(p)
+    db = sqlite3.connect(f"{p.resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False, isolation_level=None)
+    try:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        db.execute("SELECT 1 FROM overlay_node LIMIT 1")
+    except sqlite3.Error as error:
+        code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+        if code == _NOTADB or (code == _ERROR and "no such table" in str(error)):
+            version = None
+        else:
+            db.close()
+            failure = type(error)(f"{p}: {error}")
+            failure.sqlite_errorcode = getattr(error, "sqlite_errorcode", 0)  # type: ignore[attr-defined]
+            raise failure from error
+    if version != OVERLAY_LAYOUT:
+        db.close()
+        raise LayoutError(p, version, OVERLAY_LAYOUT)
+    return db
+
+
+def read_overlay_sqlite(path: str | os.PathLike[str]) -> Overlay:
+    """Read an overlay from an overlay SQLite file."""
+    p = Path(path)
+    db = open_overlay_db(p)
+    try:
+        nodes = [
+            OverlayNode(id, parent if parent_set else "", rank, name, parent_name, json.loads(attrs) if attrs else {}, f"{p.name}:node:{id}")
+            for id, parent, parent_set, rank, name, parent_name, attrs in db.execute(
+                "SELECT id, parent, parent_set, rank, name, parent_name, attrs FROM overlay_node ORDER BY id"
+            )
+        ]
+        links = [
+            OverlayLink(key, node, kind, name, source, json.loads(attrs) if attrs else {}, f"{p.name}:link:{source}:{key}")
+            for key, source, node, kind, name, attrs in db.execute(
+                "SELECT key, source, node, kind, name, attrs FROM overlay_link ORDER BY seq"
+            )
+        ]
+        remove = [(id, f"{p.name}:remove:{id}") for (id,) in db.execute("SELECT id FROM overlay_remove ORDER BY id")]
+        uninformative = [(id, f"{p.name}:uninformative:{id}") for (id,) in db.execute("SELECT id FROM overlay_uninformative ORDER BY id")]
+    finally:
+        db.close()
+    return _overlay(nodes, links, remove, uninformative, (p,))
+
+
+def read_overlay(path: str | os.PathLike[str]) -> Overlay:
+    """Read an overlay from an overlay SQLite file or a JSON overlay file."""
+    p = Path(path)
+    if not p.is_file():
+        raise OverlayError(f"{p} is not an overlay file (expected an overlay SQLite or JSON file)")
+    if is_sqlite_file(p):
+        return read_overlay_sqlite(p)
+    return read_overlay_json(p)
+
+
+def write_overlay(path: str | os.PathLike[str], overlay: Overlay) -> Path:
+    """Write ``overlay`` to a small SQLite file (atomically, rollback-journal mode, with FTS5 and trigram indexes)."""
+    from .dbwrite import _run, aside
+
+    target = Path(path).resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with aside(target) as part:
+        db = sqlite3.connect(part, isolation_level=None)
+        try:
+            db.execute("PRAGMA synchronous = OFF")
+            db.execute("BEGIN")
+            _run(db, OVERLAY_TABLES)
+            db.executemany(
+                "INSERT INTO overlay_node VALUES (?,?,?,?,?,?,?)",
+                [
+                    (
+                        n.id,
+                        None if n.parent in ("", None) else n.parent,
+                        0 if n.parent == "" else 1,
+                        n.rank,
+                        n.name,
+                        n.parent_name,
+                        json.dumps(n.attrs, separators=(",", ":"), sort_keys=True) if n.attrs else "{}",
+                    )
+                    for n in overlay.nodes
+                ],
+            )
+            db.executemany(
+                "INSERT INTO overlay_link VALUES (?,?,?,?,?,?,?,?)",
+                [
+                    (
+                        norm := link_key(link.kind, link.key),
+                        link.source,
+                        split_key(link.kind, norm)[0],
+                        link.node,
+                        link.kind,
+                        link.name,
+                        json.dumps(link.attrs, separators=(",", ":"), sort_keys=True) if link.attrs else "{}",
+                        seq,
+                    )
+                    for seq, link in enumerate(overlay.links, 1)
+                ],
+            )
+            db.executemany("INSERT INTO overlay_remove VALUES (?)", [(i,) for i, _ in overlay.remove])
+            db.executemany("INSERT INTO overlay_uninformative VALUES (?)", [(i,) for i, _ in overlay.uninformative])
+            db.executemany(
+                "INSERT INTO overlay_name (node, name, lc, fallback) VALUES (?,?,?,?)",
+                [(n.id, label := (n.name or n.id), normalize(label), int(not n.name)) for n in overlay.nodes],
+            )
+            _run(db, OVERLAY_SEARCH)
+            db.execute(f"PRAGMA user_version = {OVERLAY_LAYOUT}")
+            db.execute("COMMIT")
+            db.execute("PRAGMA synchronous = FULL")
+        except BaseException:
+            db.close()
+            raise
+        db.close()
+    return target
+
+
+def _validate_against_base(base: Any, overlay: Overlay) -> None:
+    """Validate ``overlay`` against ``base`` (a :class:`Taxonomy` or :class:`SqliteStore`) before committing changes."""
+    from .overlay_store import validate_overlay
+    from .sqlite import SqliteStore
+
+    store = base.store if hasattr(base, "store") else base
+    if isinstance(store, SqliteStore):
+        validate_overlay(store, overlay)
+    else:
+        kinds = {label: source.kind for label, source in store.link_sources.items()}
+        apply_overlay(store.rows(), overlay, kinds)
+
+
+def update_overlay(
+    path: str | os.PathLike[str],
+    *,
+    nodes: Iterable[Mapping[str, Any]] = (),
+    links: Iterable[Mapping[str, Any]] = (),
+    remove: Iterable[str] = (),
+    uninformative: Iterable[str] = (),
+    drop_nodes: Iterable[str] = (),
+    drop_links: Iterable[tuple[str, str] | str] = (),
+    drop_remove: Iterable[str] = (),
+    drop_uninformative: Iterable[str] = (),
+    base: Any = None,
+) -> Overlay:
+    """Incrementally update an overlay SQLite file (creating it if it does not exist), atomically.
+
+    Upserts ``nodes`` (by id), ``links`` (by normalised key and source), ``remove`` and ``uninformative``; drops any listed in
+    ``drop_nodes``, ``drop_links`` (``(key, source)`` pairs, or bare ``key`` across all sources), ``drop_remove`` and
+    ``drop_uninformative``.  If ``base`` (a :class:`Taxonomy` or :class:`SqliteStore`) is given, the resulting overlay is
+    validated against it before anything is written.
+    """
+    p = Path(path)
+    existing = read_overlay_sqlite(p) if p.exists() else Overlay((), (), (), (), ())
+
+    dropped_nodes = {str(i) for i in drop_nodes}
+    dropped_remove = {str(i) for i in drop_remove}
+    dropped_uninf = {str(i) for i in drop_uninformative}
+    dropped_link_pairs: set[tuple[str, str]] = set()
+    dropped_link_keys: set[str] = set()
+    for item in drop_links:
+        if isinstance(item, str):
+            dropped_link_keys.add(item)
+        else:
+            dropped_link_pairs.add((str(item[0]), str(item[1])))
+
+    node_map: dict[str, OverlayNode] = {n.id: n for n in existing.nodes if n.id not in dropped_nodes}
+    for i, row in enumerate(nodes):
+        parsed = _node(row, f"nodes[{i}]")
+        node_map[parsed.id] = parsed
+
+    link_map: dict[tuple[str, str], OverlayLink] = {}
+    for link in existing.links:
+        norm = link_key(link.kind, link.key)
+        drop_keys_norm = {link_key(link.kind, k) for k in dropped_link_keys}
+        drop_pairs_norm = {(link_key(link.kind, k), s) for k, s in dropped_link_pairs}
+        if (norm, link.source) in drop_pairs_norm or norm in drop_keys_norm:
+            continue
+        link_map[(norm, link.source)] = link
+    for i, row in enumerate(links):
+        parsed_link = _link(row, f"links[{i}]")
+        norm = link_key(parsed_link.kind, parsed_link.key)
+        link_map[(norm, parsed_link.source)] = parsed_link
+
+    remove_map: dict[str, str] = {i: where for i, where in existing.remove if i not in dropped_remove}
+    for i, item in enumerate(remove):
+        remove_map[str(item)] = f"remove[{i}]"
+
+    uninf_map: dict[str, str] = {i: where for i, where in existing.uninformative if i not in dropped_uninf}
+    for i, item in enumerate(uninformative):
+        uninf_map[str(item)] = f"uninformative[{i}]"
+
+    updated = _overlay(list(node_map.values()), list(link_map.values()), list(remove_map.items()), list(uninf_map.items()), (p,))
+    if base is not None:
+        _validate_against_base(base, updated)
+    write_overlay(p, updated)
+    return updated
+
+
+def export_json(source: str | os.PathLike[str] | Overlay | Any, path: str | os.PathLike[str] | None = None, *, indent: int = 2) -> str:
+    """Export **only the overlay** to JSON text (and write it atomically to ``path`` when given).
+
+    ``source`` is an overlay SQLite file, an :class:`Overlay`, or a :class:`Taxonomy` opened with a live overlay (a plain taxonomy without an
+    overlay is refused: only the overlay is exported).
+    """
+    if isinstance(source, Overlay):
+        overlay = source
+    elif isinstance(source, str | os.PathLike):
+        overlay = read_overlay(source)
+    elif hasattr(source, "store") and getattr(source.store, "overlay_path", None) is not None:
+        overlay = read_overlay_sqlite(source.store.overlay_path)
+    else:
+        raise OverlayError("only an overlay (SQLite overlay file, Overlay object, or overlaid Taxonomy) can be exported to JSON")
+    text = to_json(overlay, indent=indent)
+    if path is not None:
+        from .dbwrite import aside
+
+        target = Path(path).resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with aside(target) as part:
+            part.write_text(text, encoding="utf-8")
+    return text
+
+
+def import_json(json_path: str | os.PathLike[str], sqlite_path: str | os.PathLike[str], *, base: Any = None) -> Overlay:
+    """Import a JSON overlay file into an overlay SQLite file (atomically).
+
+    If ``base`` (a :class:`Taxonomy` or :class:`SqliteStore`) is given, the overlay is validated against it before anything is written.
+    """
+    overlay = read_overlay_json(json_path)
+    if base is not None:
+        _validate_against_base(base, overlay)
+    write_overlay(sqlite_path, overlay)
+    return overlay
+
+
+def materialize(
+    base_db: str | os.PathLike[str],
+    overlay: str | os.PathLike[str] | Overlay,
+    output_db: str | os.PathLike[str],
+    taxonomy: str | None = None,
+    *,
+    fuzzy: bool = True,
+) -> dict[str, Any]:
+    """Materialise ``overlay`` (an overlay SQLite file, JSON file or :class:`Overlay`) onto ``taxonomy`` of ``base_db``
+    into ``output_db``, then atomically hot-swap ``output_db``.
+
+    The overlay is validated before anything is copied or written.  If ``base_db`` holds other taxonomies besides the
+    selected one, they are copied into the staged ``output_db`` so ``output_db`` stays a complete database; if ``base_db``
+    holds only that taxonomy (and ``output_db`` has no other taxonomies), a fresh compact file is written directly.
+    ``base_db`` is untouched unless ``output_db`` points to the same file.
+    """
+    from . import api
+    from .dbwrite import write_taxonomy
+    from .sqlite import _open, list_taxonomies
+
+    src, dst = Path(base_db).resolve(), Path(output_db).resolve()
+    dst_exists = dst.exists() and dst.stat().st_size > 0
+    if dst_exists and dst != src:
+        _open(dst).close()  # refuse to overwrite a non-omnitax or stale file
+    with api.open(src, taxonomy, overlay=overlay) as tax:
+        base_entries = list_taxonomies(src)
+        label = f"{tax.kind}:{tax.version}" if tax.version else tax.kind
+        seed: Path | bool | None
+        if len(base_entries) > 1 and dst != src:
+            seed = src
+        elif len(base_entries) == 1 and (not dst_exists or dst == src or {e["label"] for e in list_taxonomies(dst)} <= {label}):
+            seed = False
+        else:
+            seed = None
+        return write_taxonomy(dst, tax.store.rows(), tax.kind, tax.version, tax._whole_provenance(), fuzzy=fuzzy, seed=seed)
+
+
+# -- Validation and materialised application on Rows -------------------------
 
 
 class _Check:
@@ -259,21 +633,25 @@ class _Apply:
 
     def cycles(self, staged: Iterable[str]) -> None:
         """No node the overlay added or changed may be its own ancestor."""
-        for id in staged:
+        staged_set = set(staged)
+        for id in staged_set:
             seen, at = set(), id
-            while at in self.nodes and at not in self.removed and self.nodes[at].parent not in (None, at):  # a root is its own parent in NCBI's files
+            while at in self.nodes and at not in self.removed and self.nodes[at].parent is not None:
                 if at in seen:
                     self.check.add(next(n.where for n in self.overlay.nodes if n.id == id), f"{id} would be its own ancestor")
                     break
                 seen.add(at)
-                at = self.nodes[at].parent  # type: ignore[assignment]
+                nxt = self.nodes[at].parent
+                if nxt == at and at not in staged_set:  # an untouched base root (NCBI's 1 -> 1)
+                    break
+                at = nxt  # type: ignore[assignment]
 
     def orphans(self) -> None:
         """A node that is removed must not leave children behind: they are removed too, or given another parent (nothing moves silently)."""
         left = [rec.id for rec in self.nodes.values() if rec.parent in self.removed and rec.id not in self.removed]
         if left:
             more = "..." if len(left) > 5 else ""
-            self.check.add(self.overlay.remove[0][1], f"removing a node leaves its children without a parent: {', '.join(left[:5])}{more} (remove them too, or give them another parent in {NODES})")
+            self.check.add(self.overlay.remove[0][1], f"removing a node leaves its children without a parent: {', '.join(left[:5])}{more} (remove them too, or give them another parent in nodes)")
 
     def links(self) -> list[Link]:
         found: list[Link] = []
@@ -348,12 +726,16 @@ def overlay_entries(overlay: Overlay) -> list[dict]:
     return entries
 
 
-def apply_all(rows: Rows, overlays: Iterable[str | os.PathLike[str] | Sequence[str | os.PathLike[str]]], kinds: dict[str, str] | None = None) -> tuple[Rows, list[dict]]:
-    """``rows`` with each of ``overlays`` applied in turn (a directory, or files, each), and the entries for their files; ``kinds`` as for :func:`apply_overlay` (a ``dict``: the sources of the overlays are added to it)."""
+def apply_all(
+    rows: Rows,
+    overlays: Iterable[str | os.PathLike[str] | Overlay],
+    kinds: dict[str, str] | None = None,
+) -> tuple[Rows, list[dict]]:
+    """``rows`` with each of ``overlays`` applied in turn (an overlay SQLite file, JSON file, or :class:`Overlay`), and the entries for their files."""
     entries: list[dict] = []
     kinds = {} if kinds is None else kinds
     for item in overlays:
-        overlay = read_overlay(item)
+        overlay = item if isinstance(item, Overlay) else read_overlay(item)
         rows = apply_overlay(rows, overlay, kinds)
         kinds.update((link.source, link.kind) for link in overlay.links)
         entries += overlay_entries(overlay)

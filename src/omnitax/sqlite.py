@@ -406,6 +406,10 @@ class _View:
         """``(lft, rgt)`` of a node (a current id): its subtree is the nodes with ``lft`` between them."""
         return db.execute("SELECT lft, rgt FROM node WHERE taxonomy = ? AND id = ?", (self.id, id)).fetchone()
 
+    def _spans(self, db: sqlite3.Connection, ids: Iterable[str]) -> dict[str, tuple[int, int]]:
+        """``{id: (lft, rgt)}`` for current base node ids in batches."""
+        return {row[0]: (row[1], row[2]) for row in self._in(db, "SELECT id, lft, rgt FROM node WHERE taxonomy = ? AND id IN ({marks})", set(ids)) if row[1] is not None}
+
     def subtree(self, id: str) -> Iterator[tuple[Rec, bool]]:
         with self.conn() as db:
             if not (start := self.nodes(db, [id])) or not (span := self._span(db, start[id].id)):
@@ -452,47 +456,75 @@ class _View:
 
     def search(self, db: sqlite3.Connection, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | None) -> list[Hit]:
         span = self._checked(db, rank, classes, within)
-        query = query_text(text)
-        found: dict[str, Hit] = {}
+        spans = None if span is None else [span]
+        return [hit for _, _, hit in self._search_tiered(db, text, rank, match, limit, classes, spans)]
+
+    def _search_scope(self, rank: str | None, classes: Sequence[str] | None, spans: Sequence[tuple[int, int]] | None) -> tuple[tuple[str, list], tuple[str, list]]:
         by_rank = ("AND m.rank = ?", [rank]) if rank else ("", [])
-        if span:
-            by_rank = (f"{by_rank[0]} AND n.lft BETWEEN ? AND ?", [*by_rank[1], *span])  # (the rank and the subtree restrict the nodes, whatever the classes)
+        if spans:
+            if len(spans) == 1:
+                by_rank = (f"{by_rank[0]} AND n.lft BETWEEN ? AND ?", [*by_rank[1], *spans[0]])
+            else:
+                clauses = " OR ".join("n.lft BETWEEN ? AND ?" for _ in spans)
+                by_rank = (f"{by_rank[0]} AND ({clauses})", [*by_rank[1], *(x for pair in spans for x in pair)])
         by_class = (f"AND m.class IN ({','.join('?' * len(classes))})", [self._class_id.get(c, -1) for c in classes]) if classes else ("AND m.class != ?", [self._class_id.get("authority", -1)])
-        scope = (f"{by_rank[0]} {by_class[0]}", [*by_rank[1], *by_class[1]])  # what every kind of match looks at
-        exact = scope if classes else by_rank  # an exact match looks in all classes unless some are asked for
+        scope = (f"{by_rank[0]} {by_class[0]}", [*by_rank[1], *by_class[1]])
+        return scope, scope if classes else by_rank
 
-        def take(sql: str | None, *params: Any) -> None:
-            """The rows of ``sql`` (:data:`_HIT` columns, in the order of rank), a node by its best name."""
-            for row in db.execute(sql, params) if sql and len(found) < limit else ():
-                found.setdefault(row[0], Hit(self._rec(row), row[5], self._class_name[row[6]]))
-                if len(found) >= limit:
-                    return
-
-        if not query:
+    def _search_tiered(
+        self,
+        db: sqlite3.Connection,
+        text: str,
+        rank: str | None,
+        match: str,
+        limit: int,
+        classes: Sequence[str] | None,
+        spans: Sequence[tuple[int, int]] | None,
+        skip: Callable[[str, str], bool] | None = None,
+    ) -> list[tuple[int, float, Hit]]:
+        """Search returning ``(tier, fuzzy_score, Hit)``; supports multiple disjoint ``spans`` (from Delta-Interval Algebra) and a ``skip(node_id, name_class)`` predicate."""
+        query = query_text(text)
+        if not query or spans == []:
             return []
-        if match != "fuzzy" and (small := self._small(rank, classes, span)):  # a few names to choose from: read them all, in one query
-            take(*self._among(query, small, scope, exact, match))
+        found: dict[str, tuple[int, float, Hit]] = {}
+        scope, exact = self._search_scope(rank, classes, spans)
+
+        def take(tier: int | None, sql: str | None, *params: Any) -> None:
+            for row in db.execute(sql, params) if sql and len(found) < limit else ():
+                cls = self._class_name[row[6]]
+                if skip is not None and skip(row[0], cls):
+                    continue
+                if row[0] not in found:
+                    found[row[0]] = (row[8] if tier is None else tier, 0.0, Hit(self._rec(row), row[5], cls))
+                    if len(found) >= limit:
+                        return
+
+        if match != "fuzzy" and (small := self._small(rank, classes, spans)):
+            take(None, *self._among(query, small, scope, exact, match))
             return list(found.values())
-        take(f"{_HIT.replace('name m', 'name m INDEXED BY name_by_lc', 1)} WHERE m.taxonomy = ? AND m.lc = ? {exact[0]} ORDER BY m.id", self.id, query, *exact[1])
+        take(0, f"{_HIT.replace('name m', 'name m INDEXED BY name_by_lc', 1)} WHERE m.taxonomy = ? AND m.lc = ? {exact[0]} ORDER BY m.id", self.id, query, *exact[1])
         if match != "exact" and len(found) < limit:
-            if not query.endswith(" "):  # the text as whole words first: "homo sapiens" before "homola"
-                take(*self._starts(db, query + " ", scope, rank, classes))
-            take(*self._starts(db, query, scope, rank, classes))
-            take(*self._through_words(query, "instr(m.lc, ?) > 0", [" " + query], scope))
-            if initial := abbreviated(query):  # "e. coli": the second word starts "coli", the first with "e"
-                take(*self._through_words(initial[1], "substr(m.lc, 1, 1) = ? AND instr(m.lc, ?) = instr(m.lc, ' ')", [initial[0], " " + initial[1]], scope))
+            if not query.endswith(" "):
+                take(1, *self._starts(db, query + " ", scope, rank, classes))
+            take(2, *self._starts(db, query, scope, rank, classes))
+            take(3, *self._through_words(query, "instr(m.lc, ?) > 0", [" " + query], scope))
+            if initial := abbreviated(query):
+                take(4, *self._through_words(initial[1], "substr(m.lc, 1, 1) = ? AND instr(m.lc, ?) = instr(m.lc, ' ') AND instr(m.lc, ' ') > 0", [initial[0], " " + initial[1]], scope))
         if match == "substring" and len(found) < limit:
-            take(*self._substring(db, query, scope, limit))
+            take(5, *self._substring(db, query, scope, limit))
         if match == "fuzzy" and len(found) < limit:
-            for hit in self._fuzzy(db, query, scope, limit):
-                found.setdefault(hit.rec.id, hit)
+            for score, hit in self._fuzzy_scored(db, query, scope, limit, skip):
+                found.setdefault(hit.rec.id, (6, score, hit))
         return list(found.values())[:limit]
 
-    def _small(self, rank: str | None, classes: Sequence[str] | None, span: tuple[int, int] | None) -> tuple[str, str, list] | None:
+    def _small(self, rank: str | None, classes: Sequence[str] | None, spans: Sequence[tuple[int, int]] | None) -> tuple[str, str, list] | None:
         """``(from, condition, params)`` that read all the names of a subtree, of a rank, or of classes, when they are few: a
         search in a kingdom or among acronyms must not walk millions of names to find them."""
-        if span and span[1] - span[0] < SMALL:
-            return "node n INDEXED BY node_by_lft CROSS JOIN name m INDEXED BY name_by_node ON m.taxonomy = n.taxonomy AND m.node = n.id", "n.lft BETWEEN ? AND ?", list(span)
+        if spans and sum(hi - lo + 1 for lo, hi in spans) < SMALL:
+            if len(spans) == 1:
+                return "node n INDEXED BY node_by_lft CROSS JOIN name m INDEXED BY name_by_node ON m.taxonomy = n.taxonomy AND m.node = n.id", "n.lft BETWEEN ? AND ?", list(spans[0])
+            clauses = " OR ".join("n.lft BETWEEN ? AND ?" for _ in spans)
+            return "node n CROSS JOIN name m INDEXED BY name_by_node ON m.taxonomy = n.taxonomy AND m.node = n.id", f"({clauses})", [x for pair in spans for x in pair]
         names = "name m INDEXED BY {} CROSS JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node"
         if rank and self.ranks.get(rank, 0) <= SMALL:
             return names.format("name_by_rank"), "m.rank = ?", [rank]
@@ -506,15 +538,20 @@ class _View:
         source, driver, driver_params = small
         authority = self._class_id.get("authority", -1)
         no_authority = "AND m.class != ?"  # (the word and trigram indexes have no authorities: the other plans do not find them by a word inside)
-        kinds = [("m.lc = ?", [query], exact), ("m.lc >= ? AND m.lc <= ?", [query + " ", query + " " + END], scope), ("m.lc >= ? AND m.lc <= ?", [query, query + END], scope), (f"instr(m.lc, ?) > 0 {no_authority}", [" " + query, authority], scope)]
+        kinds = [
+            (0, "m.lc = ?", [query], exact),
+            (1, "m.lc >= ? AND m.lc <= ?", [query + " ", query + " " + END], scope),
+            (2, "m.lc >= ? AND m.lc <= ?", [query, query + END], scope),
+            (3, f"instr(m.lc, ?) > 0 {no_authority}", [" " + query, authority], scope),
+        ]
         if match == "exact":
             kinds = kinds[:1]
         elif initial := abbreviated(query):
-            kinds.append((f"substr(m.lc, 1, 1) = ? AND instr(m.lc, ?) = instr(m.lc, ' ') AND instr(m.lc, ' ') > 0 {no_authority}", [initial[0], " " + initial[1], authority], scope))
+            kinds.append((4, f"substr(m.lc, 1, 1) = ? AND instr(m.lc, ?) = instr(m.lc, ' ') AND instr(m.lc, ' ') > 0 {no_authority}", [initial[0], " " + initial[1], authority], scope))
         if match == "substring" and self.fuzzy and _narrowing(query):
-            kinds.append((f"instr(m.lc, ?) > 0 {no_authority}", [query, authority], scope))
-        case = " ".join(f"WHEN {cond} {scoped[0]} THEN {i}" for i, (cond, _, scoped) in enumerate(kinds))
-        params = [p for _, ps, scoped in kinds for p in (*ps, *scoped[1])]
+            kinds.append((5, f"instr(m.lc, ?) > 0 {no_authority}", [query, authority], scope))
+        case = " ".join(f"WHEN {cond} {scoped[0]} THEN {tier}" for tier, cond, _, scoped in kinds)
+        params = [p for _, _, ps, scoped in kinds for p in (*ps, *scoped[1])]
         select = _SELECT.replace("m.class", f"m.class, m.id AS nid, CASE {case} END AS kind", 1)
         return f"SELECT * FROM ({select} FROM {source} {_OWN} WHERE n.taxonomy = ? AND m.taxonomy = ? AND {driver}) WHERE kind IS NOT NULL ORDER BY kind, nid", *params, self.id, self.id, *driver_params
 
@@ -596,6 +633,16 @@ class _View:
         return ([word] if exact else []) + close[: 4 if exact else 5]  # a typo's correction needs room next to the exact word
 
     def _fuzzy(self, db: sqlite3.Connection, text: str, scope: tuple[str, list], limit: int) -> list[Hit]:
+        return [hit for _, hit in self._fuzzy_scored(db, text, scope, limit)]
+
+    def _fuzzy_scored(
+        self,
+        db: sqlite3.Connection,
+        text: str,
+        scope: tuple[str, list],
+        limit: int,
+        skip: Callable[[str, str], bool] | None = None,
+    ) -> list[tuple[float, Hit]]:
         if not self.fuzzy:
             raise ValueError("this taxonomy has no fuzzy-search index; save it with fuzzy=True")
         words = re.findall(r"[^\W_]+", text)
@@ -610,20 +657,22 @@ class _View:
                 f"FROM (SELECT rowid FROM ft{t} WHERE ft{t} MATCH ?) f JOIN name m ON m.id = f.rowid "
                 f"JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node {_OWN} WHERE 1 {scope[0]} ORDER BY abs(length(m.lc) - ?) LIMIT ?"
             )
-            rows = db.execute(sql, [expression, *scope[1], len(text), FUZZY_CANDIDATES]).fetchall()
+            fetched = db.execute(sql, [expression, *scope[1], len(text), FUZZY_CANDIDATES]).fetchall()
+            rows = [r for r in fetched if skip is None or not skip(r[0], self._class_name[r[6]])]
             if rows or len(groups) == 1:
                 break
         ordered = " ".join(sorted(words))
         scored: dict[str, tuple[float, Hit]] = {}
         for row in rows:
+            cls = self._class_name[row[6]]
             lc = row[7]
             score = max(  # the same words in another order count as well
                 difflib.SequenceMatcher(None, text, lc).ratio(),
                 difflib.SequenceMatcher(None, ordered, " ".join(sorted(re.findall(r"[^\W_]+", lc)))).ratio(),
             )
             if score >= FUZZY_CUTOFF and score > scored.get(row[0], (0, None))[0]:
-                scored[row[0]] = (score, Hit(self._rec(row), row[5], self._class_name[row[6]]))
-        return [hit for _, hit in sorted(scored.values(), key=lambda s: -s[0])][:limit]
+                scored[row[0]] = (score, Hit(self._rec(row), row[5], cls))
+        return sorted(scored.values(), key=lambda s: -s[0])[:limit]
 
 
 class SqliteStore:

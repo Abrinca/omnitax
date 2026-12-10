@@ -227,7 +227,12 @@ class Taxonomy:
 
     def __init__(self, store: Store) -> None:
         self.store, self._owned = store, None  # _owned: what removes the temporary file of a built taxonomy
-        self.kind, self.version, self.provenance = store.kind, store.version or None, dict(store.provenance)
+        self.kind, self.version = store.kind, store.version or None
+
+    @property
+    def provenance(self) -> dict[str, Any]:
+        """Where the taxonomy came from (live from the store so hot-reloaded files stay current)."""
+        return dict(self.store.provenance)
 
     @classmethod
     def build(cls, rows: Rows, kind: str = "custom", version: str | None = None, provenance: Mapping[str, Any] | None = None, *, path: str | os.PathLike[str] | None = None, fuzzy: bool | None = None) -> Taxonomy:
@@ -265,23 +270,24 @@ class Taxonomy:
 
     def apply(
         self,
-        overlay: str | os.PathLike[str] | Sequence[str | os.PathLike[str]] = (),
+        overlay: str | os.PathLike[str] | Any | Sequence[str | os.PathLike[str] | Any] = (),
         *,
         nodes: Iterable[Mapping[str, Any]] = (),
         links: Iterable[Mapping[str, Any]] = (),
         remove: Ids = (),
         uninformative: Ids = (),
     ) -> Taxonomy:
-        """The taxonomy with an overlay applied (one rebuild): ``overlay`` is a directory with ``nodes.tsv``, ``links.tsv`` and ``remove.tsv`` (or
-        files named so), or several in turn; ``nodes``, ``links`` and ``remove`` are the same rows as Python data (mappings with the columns of the
-        files as keys, attributes being the other keys; ``"parent": None`` makes a root), applied last, so that a script batches its edits.  An overlay says how nodes should be (a
+        """The taxonomy with an overlay applied (one rebuild): ``overlay`` is an overlay SQLite file, a JSON overlay file or an
+        :class:`~omnitax.overlay.Overlay` (or several in turn); ``nodes``, ``links``, ``remove`` and ``uninformative`` are the same rows as Python data
+        (``"parent": None`` makes a root), applied last, so that a script batches its edits.  An overlay says how nodes should be (a
         new id adds, an existing one changes), so it applies again to a newer version of the taxonomy; everything wrong with it is an
         :class:`omnitax.overlay.OverlayError` before anything is built.  The files are recorded in the provenance (``"role": "overlay"``).  See
         :mod:`omnitax.overlay` and the guide *Adding your own taxa*."""
-        from .overlay import apply_all, apply_overlay, from_data
+        from .overlay import Overlay, apply_all, apply_overlay, from_data
 
         kinds = {label: source.kind for label, source in self.link_sources.items()}
-        rows, entries = apply_all(self.store.rows(), [overlay] if isinstance(overlay, str | os.PathLike) else list(overlay), kinds)
+        items = [overlay] if isinstance(overlay, str | os.PathLike | Overlay) else list(overlay)
+        rows, entries = apply_all(self.store.rows(), items, kinds)
         if nodes or links or remove or uninformative:
             data = from_data(nodes, links, _ids(remove), _ids(uninformative))
             rows = apply_overlay(rows, data, kinds)
@@ -459,7 +465,7 @@ class Taxonomy:
     @property
     def uninformative(self) -> tuple[str, ...]:
         """The ids of the nodes whose members say nothing (NCBI: unclassified, other, environmental samples): the loader's ``meta["uninformative"]``, which an
-        overlay can extend (``uninformative.tsv``); empty when the taxonomy declares none.  For ``exclude=`` of :meth:`consensus` and :meth:`translate`."""
+        overlay can extend (``uninformative``); empty when the taxonomy declares none.  For ``exclude=`` of :meth:`consensus` and :meth:`translate`."""
         return tuple(self.meta.get("uninformative", ()))  # type: ignore[call-overload]
 
     # -- links ----------------------------------------------------------------
@@ -777,7 +783,7 @@ class Taxonomy:
         adding the fuzzy index to the copy if it has none), which is much faster than a rebuild."""
         from .dbwrite import write_taxonomy
 
-        if self._owned and (fuzzy or not self.store.fuzzy) and not Path(path).exists():  # type: ignore[attr-defined]
+        if self._owned and hasattr(self.store, "copy_to") and (fuzzy or not self.store.fuzzy) and not Path(path).exists():  # type: ignore[attr-defined]
             try:
                 return self.store.copy_to(path, fuzzy)  # type: ignore[attr-defined]
             except FileExistsError:  # another build made the file in the meantime: write into it

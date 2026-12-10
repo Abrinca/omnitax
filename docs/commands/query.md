@@ -69,6 +69,7 @@ omnitax translate --db taxonomies.sqlite -t gtdb:232 --to ncbi --ranks gtdb --ex
 | `--tcp HOST:PORT` | the address of a server |
 | `--url URL` | the base URL of a server, `http://` or `https://`, optionally with a path prefix |
 | `-t`, `--taxonomy NAME` | `kind` (its newest version) or `kind:version`; not needed when there is only one [`$OMNITAX_TAXONOMY`] |
+| `--overlay FILE` | mount an overlay SQLite or JSON file live over `--db` without touching the base file (see [Adding your own taxa](../guides/overlays.md)) |
 | `--timeout SECONDS` | read timeout of a request [none]; connecting always times out after 30 s |
 | `--path-prefix PATH` | the path the server's routes are mounted under, e.g. `/taxonomy`, after the path of `--url` (see [serve](serve.md#mounting-into-your-own-app)) |
 | `--retries N` | send a request again, up to `N` times, when the server answers `429` or `503`, after its `Retry-After` (at least 1, 2, 4... s, at most 30 s) [0] |

@@ -33,7 +33,8 @@ Reference docs as needed: `docs/reference/database.md` (SQLite schema),
 | `remote.py`, `client.py`, `server.py`, `_serve.py` | the HTTP client/server pair, socket handling |
 | `loaders.py` | downloads and parsers for every source, `load()`, `parse_spec()` |
 | `links.py`, `names.py` | link-key matching rules, name normalisation |
-| `overlay.py` | `apply()` / overlay files: validation and editing |
+| `overlay.py` | overlays as small SQLite files with JSON export/import (`export_json`, `import_json`, `write_overlay`, `update_overlay`), validation and materialised `apply()` |
+| `overlay_store.py` | live `OverlayStore` mounted over `SqliteStore` (Delta-Interval Algebra for `subtree`/`links_under`/`within`, query-split FTS5/trigram search, dual-inode hot-reload) |
 | `taxdump.py` | taxdump export (TaxonKit id recipe) |
 | `diff.py` | `diff(old, new)`: changes between two versions (merge of two sorted node streams; reused ids) |
 | `annotate.py`, `cli.py`, `api.py`, `paths.py`, `_download.py` | CLI, `open`/`connect`, helpers |

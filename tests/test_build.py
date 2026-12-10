@@ -110,9 +110,10 @@ def test_apply_data_is_checked_like_files(backend) -> None:
         ncbi.apply(links=[{"key": "A_1"}])
 
 
-def test_apply_a_directory_and_data_together(tmp_path) -> None:
-    (tmp_path / "nodes.tsv").write_text("id\tparent\nx:a\t2\n")
-    ncbi = omnitax.load("ncbi", files=[DATA / "ncbi"]).apply(tmp_path, nodes=[{"id": "x:b", "parent": "x:a"}])
+def test_apply_a_file_and_data_together(tmp_path) -> None:
+    ov = tmp_path / "ov.json"
+    ov.write_text('{"nodes": [{"id": "x:a", "parent": "2"}]}\n')
+    ncbi = omnitax.load("ncbi", files=[DATA / "ncbi"]).apply(ov, nodes=[{"id": "x:b", "parent": "x:a"}])
     assert [t.id for t in ncbi["x:b"].lineage()][-3:] == ["2", "x:a", "x:b"]
 
 

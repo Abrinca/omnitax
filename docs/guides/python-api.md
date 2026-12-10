@@ -267,7 +267,7 @@ small = ncbi.subset(["561"], descendants=True)      # nodes, their ancestors, op
 ncbi.prune(["2157"])                                # without Archaea (keep=True: the node stays, as a leaf)
 ncbi.apply(nodes=[{"id": "my:a", "parent": "562", "name": "A", "color": "red"}, {"id": "my:b", "parent": "my:a"}],
            links=[{"key": "GCA_1.1", "node": "my:b"}], remove=["999"])   # add, change and remove: all edits, one rebuild
-ncbi.apply("abrinca/")                              # the same from overlay files (see "Adding your own taxa")
+ncbi.apply("collection.sqlite")                     # the same from an overlay SQLite or JSON file (see "Adding your own taxa")
 ncbi.with_links(pairs)                              # more (key, node) pairs; kind genome unless given
 ncbi.stats()                                        # nodes, leaves, ranks, leaf_ranks, aliases, links
 small.write("tax.tsv", columns=["id", "rank", "name_lineage"], ranks=omnitax.GTDB_RANKS)
@@ -283,6 +283,7 @@ gtdb.write_taxdump("gtdb-r232/")                    # nodes.dmp, names.dmp, merg
 ```python
 omnitax.taxonomies("taxonomies.sqlite")   # [{'label': 'ncbi:2026-11-26', 'nodes': ..., 'links': ..., 'built': ...}, ...]
 tax = omnitax.open("taxonomies.sqlite", "ncbi")        # newest version of a kind
+tax = omnitax.open("taxonomies.sqlite", "ncbi", overlay="collection.sqlite")   # live overlay, base file untouched
 tax = omnitax.open("taxonomies.sqlite", "gtdb:232")    # a version; no name needed for a file with just one taxonomy
 tax.save("taxonomies.sqlite")                           # add (or replace) kind:version, all or nothing
 tax.save("taxonomies.sqlite", fuzzy=False)             # without the trigram index (no fuzzy or substring search)

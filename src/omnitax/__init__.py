@@ -17,7 +17,7 @@ downloaded or a server is used, ``starlette`` only by :mod:`omnitax.server`.
 
 __version__ = "0.2.0"  # first: modules imported below read it
 
-from . import loaders
+from . import loaders, overlay
 from .api import connect, open, taxonomies
 from .core import GTDB_RANKS, Status, Taxon, Taxonomy
 from .diff import Change
@@ -25,4 +25,4 @@ from .loaders import load
 from .sqlite import LayoutError
 from .store import Unsupported
 
-__all__ = ["GTDB_RANKS", "Change", "LayoutError", "Status", "Taxon", "Taxonomy", "Unsupported", "__version__", "connect", "load", "loaders", "open", "taxonomies"]
+__all__ = ["GTDB_RANKS", "Change", "LayoutError", "Status", "Taxon", "Taxonomy", "Unsupported", "__version__", "connect", "load", "loaders", "open", "overlay", "taxonomies"]
