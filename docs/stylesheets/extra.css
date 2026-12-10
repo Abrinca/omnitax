@@ -16,14 +16,10 @@
 
 .omnitax-hero-logo {
   flex-shrink: 0;
-  width: 64px;
-  height: 64px;
+  width: 96px;
+  height: 96px;
   display: block;
   border-radius: 14px;
-}
-
-[data-md-color-scheme="slate"] .omnitax-hero-logo {
-  box-shadow: 0 0 0 1px rgba(107, 140, 255, 0.22);
 }
 
 .omnitax-hero p {
@@ -59,8 +55,8 @@
   }
 
   .omnitax-hero-logo {
-    width: 52px;
-    height: 52px;
-    border-radius: 11px;
+    width: 76px;
+    height: 76px;
+    border-radius: 17px;
   }
 }

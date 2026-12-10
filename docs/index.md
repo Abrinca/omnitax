@@ -1,9 +1,7 @@
 # omnitax
 
 <div class="omnitax-hero">
-  <object class="omnitax-hero-logo" type="image/svg+xml" data="img/omnitax-animated.svg" width="64" height="64" aria-label="omnitax logo">
-    <img src="img/omnitax.svg" alt="omnitax logo" width="64" height="64">
-  </object>
+  <img class="omnitax-hero-logo replace-animated" src="img/omnitax-animated.svg" width="96" height="96" alt="omnitax logo">
   <p>Biological taxonomies (NCBI, GTDB and a few more) as Python objects, in one SQLite file or behind a small server, with a benchmarked way to translate between NCBI and GTDB.</p>
 </div>
 
