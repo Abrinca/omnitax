@@ -483,3 +483,23 @@ def test_silva_sequence_links_meet_ncbi_through_the_shared_accessions(tmp_path: 
     assert "2 sequences have an NCBI taxid that the NCBI taxonomy does not have" in caplog.text
     silva = silva.with_links(silva_seq_links([silva_map]))
     assert silva.translate("2", ncbi).id == "561"  # half of the keys on 562, half on 561: the genus is the deepest node above the threshold
+
+
+def test_gtdb_ssu_hits_give_genome_links_to_silva_above_an_identity_cut(tmp_path: Path) -> None:
+    """GTDB's metadata: a genome links to the SILVA node of its best SSU hit when that sequence is in the SILVA taxmap and the identity is
+    at least the cut (``none`` and an unknown sequence give nothing)."""
+    from omnitax.loaders import gtdb_silva_links
+
+    taxmap = tmp_path / "taxmap_slv_ssu_ref_nr_138.2.txt"
+    taxmap.write_text("primaryAccession\tstart\tstop\tpath\tname\ttaxid\nA1\t1\t100\tBacteria;\tx\t2\nA2\t1\t100\tBacteria;\tx\t3\n")
+    metadata = tmp_path / "bac120_metadata_r232.tsv"
+    metadata.write_text(
+        "accession\tssu_silva_blast_subject_id\tssu_silva_blast_perc_identity\n"
+        "RS_GCF_1.1\tA1.1.100\t98.5\n"
+        "RS_GCF_2.1\tA2.1.100\t96.0\n"
+        "RS_GCF_3.1\tnone\tnone\n"
+        "RS_GCF_4.1\tZ9.1.100\t99.0\n"
+    )
+    links = [(link.key, link.node, link.kind) for link in gtdb_silva_links([metadata], [taxmap])]
+    assert links == [("RS_GCF_1.1", "2", "genome"), ("RS_GCF_2.1", "3", "genome")]
+    assert [link.key for link in gtdb_silva_links([metadata], [taxmap], min_identity=97.0)] == ["RS_GCF_1.1"]

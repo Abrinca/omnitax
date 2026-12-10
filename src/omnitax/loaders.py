@@ -625,6 +625,30 @@ def ena_seq_links(files: Sequence[str | Path], ncbi: Taxonomy, source: str = "si
             yield Link(key, current[taxid], None, source, "seq")
 
 
+def gtdb_silva_links(
+    metadata: Sequence[str | Path], silva_taxmap: Sequence[str | Path], source: str = "gtdb-silva:232", min_identity: float | None = None, record: Record = lambda _: None
+) -> Iterator[Link]:
+    """The genome links to SILVA of GTDB's metadata files: ``(accession, SILVA node)`` for each genome whose best SSU hit
+    (``ssu_silva_blast_subject_id``) is a sequence of the SILVA taxmap (``taxmap_slv_*``), kind ``genome``.  ``min_identity``: the
+    least percent identity of that hit (``ssu_silva_blast_perc_identity``); ``None`` keeps every hit.  A BLAST best hit, not a
+    classification.  Give them to ``silva.with_links(...)``; the GTDB side has its own genome links."""
+    nodes = dict(_taxmap(silva_taxmap, record))
+    bundle = Files(_local(metadata, record))
+    for accession, subject, identity in _metadata(bundle, bundle.names(), "accession", "ssu_silva_blast_subject_id", "ssu_silva_blast_perc_identity"):
+        node = nodes.get(subject or "")
+        if node is None or (min_identity is not None and not _at_least(identity, min_identity)):
+            continue
+        yield Link(accession, node, None, source, "genome")
+
+
+def _at_least(value: str | None, least: float) -> bool:
+    """``value`` is a number (a percentage in a metadata file, e.g. ``98.5``) and at least ``least``; ``none`` and empty are not."""
+    try:
+        return float(value or "") >= least
+    except ValueError:
+        return False
+
+
 def _greengenes(files: Files) -> Rows:
     rows = (f for n in files.names() for f in files.rows(n) if len(f) > 1 and f[0] != "Feature ID")
     return _lineages(((f[0], f[1]) for f in rows), ";", links=False)
