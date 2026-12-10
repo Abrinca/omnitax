@@ -163,6 +163,7 @@ RefSeq has a continuous release and discrete ones, and the taxonomy changes mont
 versions compares names that changed:
 
 * **The taxonomy** is archived: the `new_taxdump` of the first of every month since 2018-12-01 (and the current one). In omnitax a version is a date, `ncbi:2025-06-01`, and several can live in one file.
+  What the archive shows, and what is inferred: the archive has one snapshot on the first of each month, and the directory index states no update policy, so it is an inference that the current taxonomy is updated continuously and the archive keeps periodic copies. No NCBI page we checked confirms it (the `readme` files describe formats only, and `/pub/taxonomy/readme` does not exist). A date such as `2019-10-15` is therefore not an archive version, and an OTT build that names a date must say which snapshot it means.
 * **The assembly summaries are not archived.** NCBI keeps no older copy, so a build of `ncbi+assemblies` cannot be redone for a past date; omnitax records the sha256 of every
   file it read (`ncbi.provenance`, `ncbi.link_sources["ncbi-assemblies"].provenance`), so that you can tell which snapshot a result came from, not rebuild it.
 * Say the versions: a profile is the pair (genomes, taxonomy), and `Taxonomy.provenance` has what built the file. A fixed benchmark taxonomy (CAMI used a

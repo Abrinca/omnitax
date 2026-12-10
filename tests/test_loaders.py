@@ -232,6 +232,30 @@ def test_ott_synonyms_forwards_and_rank_quirks() -> None:
     assert len(tax.search("Haemophilus sp. CCUG")) == 5 and {t.id for t in tax.search("Haemophilus sp. CCUG", rank="species")} == {"4622", "4621", "158636", "391494", "788108"}
 
 
+def test_ott_sourceinfo_gives_links_to_ncbi_taxids(tmp_path: Path, caplog) -> None:
+    """``ncbi:562`` in ``sourceinfo`` is the link 562 -> node.  A taxid that two nodes carry is ambiguous: no link, and a warning.  A taxid a node lists twice is one link; other labels are no links."""
+    head = "uid\t|\tparent_uid\t|\tname\t|\trank\t|\tsourceinfo\t|\tuniqname\t|\tflags\t|\n"
+    rows = [
+        "1\t|\t\t|\tlife\t|\tno rank\t|\tsilva:0,ncbi:1,gbif:0\t|\t\t|\t\t|\n",
+        "2\t|\t1\t|\tBacteria\t|\tdomain\t|\tncbi:2,additions-1-2\t|\t\t|\t\t|\n",
+        "3\t|\t2\t|\tEscherichia coli\t|\tspecies\t|\tncbi:562,gbif:9\t|\t\t|\t\t|\n",
+        "4\t|\t2\t|\tEscherichia\t|\tgenus\t|\tncbi:562,ncbi:561,ncbi:561\t|\t\t|\t\t|\n",  # 561 twice on one node: one link
+        "5\t|\t2\t|\tHomo\t|\tgenus\t|\tncbi:7x\t|\t\t|\t\t|\n",  # not an integer: no link, and a warning
+        "6\t|\t2\t|\tLeading\t|\tgenus\t|\tncbi:0562\t|\t\t|\t\t|\n",  # a leading zero is not NCBI's 562: no link, and a warning
+    ]
+    (tmp_path / "taxonomy.tsv").write_text(head + "".join(rows), encoding="utf-8")
+    with caplog.at_level("WARNING", logger="omnitax"):
+        tax = omnitax.load("ott", "3.7.3", files=[tmp_path])
+    assert "1 NCBI taxids are carried by more than one node" in caplog.text and "562" in caplog.text
+    assert "2 sourceinfo entries ncbi:VALUE have a value that is not a taxid" in caplog.text and "'7x'" in caplog.text and "'0562'" in caplog.text
+    found = tax.links(["562", "561", "2", "1", "9"], kind="ncbi")
+    assert set(found) == {"561", "2", "1"}  # 562 is on two nodes: ambiguous, no link; 9 is gbif's
+    assert (found["561"].taxon.id, found["561"].source) == ("4", "ott:3.7.3/ncbi")  # one node: a Linked
+    assert tax.stats()["links"] == 3
+    off = omnitax.load("ott", "3.7.3", files=[tmp_path], ncbi_links=False)
+    assert off.stats()["links"] == 0
+
+
 def test_a_blank_line_at_the_end_of_a_dump_or_of_forwards_is_ignored(tmp_path) -> None:
     import shutil
 
@@ -427,3 +451,12 @@ def test_a_genome_whose_version_changed_is_still_the_same_genome() -> None:
     new_nodes, new_links = _release([("RS_GCF_000000001.2", f"{top};g__New;s__n1"), ("RS_GCF_000000001.3", f"{top};g__New;s__n2"), ("RS_GCF_000000002.1", f"{top};g__New;s__n3")])
     _, counts = omnitax.loaders.gtdb_aliases(new_nodes, new_links, [("RS_GCF_000000001.1", f"{top};g__Old;s__o1")])
     assert counts["shared"] == 0  # two stored versions of the number: ambiguous, the genome does not vote
+
+
+def test_ott_sourceinfo_takes_a_very_long_digit_string_without_crashing(tmp_path: Path) -> None:
+    """A long digits-only value (no leading zero) is a key like any other: no exception (``int()`` refuses such strings, so the check does not use it)."""
+    head = "uid\t|\tparent_uid\t|\tname\t|\trank\t|\tsourceinfo\t|\tuniqname\t|\tflags\t|\n"
+    row = "1\t|\t\t|\tlife\t|\tno rank\t|\tncbi:" + "1" * 5000 + ",ncbi:562\t|\t\t|\t\t|\n"
+    (tmp_path / "taxonomy.tsv").write_text(head + row, encoding="utf-8")
+    tax = omnitax.load("ott", "3.7.3", files=[tmp_path])
+    assert tax.stats()["links"] == 2  # 562, and the long value (no NCBI node has that id, so it never matches)

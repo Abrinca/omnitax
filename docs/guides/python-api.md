@@ -55,6 +55,7 @@ ncbi.many(["562", "12", "nope"])     # one batch; merged ids give the current no
 ncbi.lineages(["562", "12", "nope"]) # one batch; each entry is t.lineage(), None for unknown or deleted
 ncbi.lineages(["562", "12", "nope"], ranks=omnitax.GTDB_RANKS)   # one slot per rank, None where missing
 ncbi.names_of(["562", "12", "nope"]) # one batch; each entry is t.names, None for unknown or deleted
+ncbi.roots()                          # the nodes without a parent: [life] for OTT, one for NCBI (GTDB, SILVA, Greengenes get a root of their own)
 ncbi.status(["562", "12", "nope"])   # one batch: what each id is (see below)
 ncbi.lookup(["Homo sapiens", "Morus"])   # {name: [Taxon, ...]}: the nodes each name names exactly (Morus: several)
 ncbi.of_rank("genus")                # every node of a rank, streamed
@@ -132,7 +133,7 @@ ncbi.consensus(ids, ranks=omnitax.GTDB_RANKS, formal=True)     # lifted to a sta
 
 ## Translation
 
-`translate` goes through **keys that both taxonomies share** ([links](#links-genomes-sequences-other-taxonomies-ids)). Today these are genome accessions, so it converts between NCBI and GTDB and between GTDB releases. SILVA, Greengenes2 and Open Tree have no links, so they cannot be translated. The method, the defaults and the benchmark are on the [translation page](translation.md); this is the call:
+`translate` goes through **keys that both taxonomies share** ([links](#links-genomes-sequences-other-taxonomies-ids)). Today these are genome accessions, so it converts between NCBI and GTDB and between GTDB releases. SILVA and Greengenes2 have no links, so they cannot be translated. Open Tree links to NCBI taxids (`ott:3.7.3/ncbi`), so it translates to NCBI; with other taxonomies it has no links. The method, the defaults and the benchmark are on the [translation page](translation.md); this is the call:
 
 ```python
 gtdb = omnitax.open("taxonomies.sqlite", "gtdb:232")    # built with: omnitax build -o taxonomies.sqlite gtdb:232 ncbi+gtdb:232
@@ -160,7 +161,7 @@ A **link** attaches a *key* to a node of a taxonomy; `translate` joins two taxon
 | `seq` | an INSDC sequence accession, with or without a region: `AB000278`, `A16379.1.1485` | the same key; else the same accession whatever the region |
 | a taxonomy kind (`ncbi`, `gbif`, ...) | the id in that taxonomy, `562` | the same key |
 
-One match is a match; several are *ambiguous* (several versions or regions, sources that disagree). `link()` says `None` for those, `links()` answers the candidates, and `translate` lets such a key not vote. Today the loaders make `genome` links only (NCBI's assembly summaries, GTDB's files and metadata, a taxdump's `taxid.map`, which can also be read as `seq` links). `seq` and taxonomy-id links work when you [add them yourself](overlays.md) or through `with_links`; no loader fills them from SILVA, Greengenes2 or Open Tree yet.
+One match is a match; several are *ambiguous* (several versions or regions, sources that disagree). `link()` says `None` for those, `links()` answers the candidates, and `translate` lets such a key not vote. Today the loaders make `genome` links only (NCBI's assembly summaries, GTDB's files and metadata, a taxdump's `taxid.map`, which can also be read as `seq` links). `seq` and taxonomy-id links work when you [add them yourself](overlays.md) or through `with_links`; no loader fills them from SILVA or Greengenes2 yet. Open Tree's `ncbi` links (the NCBI taxids of its nodes, `ott:VERSION/ncbi`) are the only links an OTT loader makes; `load("ott", ..., ncbi_links=False)` leaves them out. An NCBI taxid that two OTT nodes carry is ambiguous like any other key: it gets no link, and the load logs a warning.
 
 ```python
 ncbi.link("GCF_000005845.2")                           # Linked(key, taxon, name, source, kind, attrs), or None

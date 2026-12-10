@@ -103,6 +103,10 @@ def test_nodes(stores) -> None:
     assert found["4"].id == "4"  # the old id of a live node is ignored
 
 
+def test_roots_are_the_same_in_every_store(stores) -> None:
+    assert compare(stores, lambda s: [r.id for r in s.roots()]) == ["1", "6", "7"]  # "7" has a parent that is no node: a root, as at the build
+
+
 def test_ancestors_children_names(stores, reference) -> None:
     lineages = compare(stores, lambda s: s.ancestors(IDS))
     assert [r.id for r in lineages["A"]] == ["1", "2", "3"] and [r.id for r in lineages["7"]] == ["7"]

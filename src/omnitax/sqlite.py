@@ -357,6 +357,9 @@ class _View:
             out[asked] = chain[::-1]
         return out
 
+    def roots(self, db: sqlite3.Connection) -> list[Rec]:
+        return [self._rec(row) for row in db.execute(f"{self._NODE} WHERE n.taxonomy = ? AND n.parent IS NULL ORDER BY n.lft", (self.id,))]
+
     def children(self, db: sqlite3.Connection, ids: Sequence[str]) -> dict[str, list[Rec]]:
         start = self.nodes(db, ids)
         kids: dict[str, list[Rec]] = {}
@@ -734,6 +737,9 @@ class SqliteStore:
 
     def ancestors(self, ids: Sequence[str], attrs: bool = True) -> dict[str, list[Rec]]:
         return self._call("ancestors", ids, attrs)
+
+    def roots(self) -> list[Rec]:
+        return self._call("roots")
 
     def children(self, ids: Sequence[str]) -> dict[str, list[Rec]]:
         return self._call("children", ids)

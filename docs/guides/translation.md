@@ -101,7 +101,7 @@ omnitax adds weighting by leaf (every source species is one vote, however many g
 
 - GTDB releases other than 214.1, 226 and 232, and aliases for names of releases not built with `+aliases`. The alias rule was measured on 214.1 → 232 and 226 → 232 only.
 - Eukaryotes and viruses. GTDB has none; the experiments are bacteria and archaea only.
-- Any pair with SILVA, Greengenes2 or Open Tree. No loader makes links for them yet.
+- Any pair with SILVA or Greengenes2, and Open Tree with anything but NCBI. Open Tree's links to NCBI taxids are loaded (`ott:VERSION/ncbi`, one-to-one, not measured as a conversion: there is no vote to measure); no loader makes links for SILVA or Greengenes2 yet.
 - A comparison with gtdb_to_taxdump's `ncbi-gtdb_map.py` (above).
 - One NCBI date (2026-11) and GTDB releases 214.1, 226 and 232. The truth is the other taxonomy's own placement of each genome, a snapshot, so it is not independent of how that taxonomy was made.
 - Accuracy on real queries. GlobDB and the real clades only show what the answers are. The experiments say how well a genome that is left out is placed among genomes that are in the reference, not how well an unknown organism is classified. And the choice of the defaults is in-sample, with held-out halves of the phyla as the only protection; where they did not support a choice (the guard of GTDB → NCBI, the release default by one tie) the summaries say so.

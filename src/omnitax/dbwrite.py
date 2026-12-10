@@ -218,18 +218,33 @@ def _cycles(rows: list[tuple[str, str | None]], reached: set[str]) -> str:
     return "; ".join(found)
 
 
-def _number_nodes(db: sqlite3.Connection, tid: int) -> None:
-    """The nested intervals of the tree (see :func:`number_tree`).  A tree has no cycles, and a parent that is no node makes a root (logged)."""
+#: How many roots a taxonomy of each kind has when it is right: GTDB, SILVA and Greengenes get one above their top nodes, NCBI and OTT one
+#: top node.  A build that finds another number warns (an overlay can change it on purpose: that is not refused).  Kinds not listed are not checked.
+EXPECTED_ROOTS = {"ncbi": 1, "ott": 1, "gtdb": 1, "silva": 1, "greengenes": 1}
+
+
+def _number_nodes(db: sqlite3.Connection, tid: int) -> list[str]:
+    """The nested intervals of the tree (see :func:`number_tree`) and the roots.  A tree has no cycles, and a parent that is no node makes a
+    root (logged): the roots are the nodes without a parent and those."""
     rows = db.execute("SELECT id, parent FROM node WHERE taxonomy = ? ORDER BY id", (tid,)).fetchall()
     order, size = number_tree(rows)
     if len(order) < len(rows):
         reached = set(order)
         raise ValueError(f"the tree has a cycle (parents that never reach a root; {len(rows) - len(order):,} nodes are in one or below one), for example {_cycles(rows, reached)}")
     known = {i for i, _ in rows}
-    if dangling := [(i, p) for i, p in rows if p is not None and p not in known]:
+    dangling = [(i, p) for i, p in rows if p is not None and p not in known]
+    if dangling:
         log.warning("%s nodes have a parent that is no node and are roots: %s", f"{len(dangling):,}", ", ".join(f"{i!r} (parent {p!r})" for i, p in dangling[:EXAMPLES]))
     for batch in batched(enumerate(order), BATCH):
         db.executemany("UPDATE node SET lft = ?, rgt = ? WHERE taxonomy = ? AND id = ?", [(i + 1, i + size[i], tid, id) for i, id in batch])
+    found = {i for i, p in rows if p is None} | {i for i, _ in dangling}
+    return [i for i in order if i in found]  # tree order, as Store.roots()
+
+
+def _check_roots(kind: str, roots: list[str]) -> None:
+    expected = EXPECTED_ROOTS.get(kind.lower())
+    if expected is not None and len(roots) != expected:
+        log.warning("%s has %d roots, expected %d: %s", kind, len(roots), expected, ", ".join(repr(r) for r in roots[:EXAMPLES]))
 
 
 def _drop(db: sqlite3.Connection, tid: int) -> None:
@@ -455,7 +470,7 @@ def write_taxonomy(
             attrs = _Attrs()
             _insert_nodes(db, tid, rows, attrs)
             log.info("tree")
-            _number_nodes(db, tid)
+            _check_roots(kind, _number_nodes(db, tid))
             _run(db, INDEXES["node"])
             log.info("names, aliases")
             for batch in batched(rows.names, BATCH):  # the names of nodes there are; the node tells the rank

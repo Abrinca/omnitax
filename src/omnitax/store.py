@@ -133,6 +133,10 @@ class Store(Protocol):
         caller will not read ``Rec.attrs``: a store may leave them out (a remote one saves bytes)."""
         ...
 
+    def roots(self) -> list[Rec]:
+        """The roots (nodes without a parent), in tree order: one for a taxonomy with a single top node."""
+        ...
+
     def children(self, ids: Sequence[str]) -> dict[str, list[Rec]]:
         """Children of each id (ids without children are left out)."""
         ...

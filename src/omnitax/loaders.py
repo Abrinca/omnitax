@@ -607,12 +607,44 @@ def _silva(files: Files) -> Rows:
     return Rows([ROOT, *(Rec(id, ids.get(";".join(path[:-1]), ROOT.id), rank, path[-1]) for path, id, rank in taxa)])
 
 
-def _ott(files: Files) -> Rows:
-    """``taxonomy.tsv`` (``uid | parent | name | rank | ...``), ``forwards.tsv`` and ``synonyms.tsv``."""
+def _ott(files: Files, ncbi_source: str | None = None) -> Rows:
+    """``taxonomy.tsv`` (``uid | parent | name | rank | sourceinfo | ...``), ``forwards.tsv`` and ``synonyms.tsv``.
+
+    ``ncbi_source``: the label of the links to NCBI taxids (``ncbi:562`` in ``sourceinfo`` is the link ``562 -> uid``).  A taxid that two
+    nodes carry is ambiguous, as a key of several nodes is anywhere in omnitax: it gets no link (it does not vote in ``translate``), and one
+    warning names how many there are and some of them.  Nothing is changed in the data."""
+
+    def values(f: list[str]) -> dict[str, None]:  # the ncbi: values of one node, each once (a node that lists one twice is not ambiguous)
+        return dict.fromkeys(item[5:] for item in (f[4].split(",") if len(f) > 4 else ()) if item.startswith("ncbi:"))
+
+    def ncbi_links() -> Iterator[Link]:
+        # an NCBI taxid is digits only, as in the GTDB metadata (`ncbi_taxid`): anything else gives no link, and a warning names it
+        def is_taxid(value: str) -> bool:  # digits, no leading zero: "0562" is not NCBI's 562
+            return value.isascii() and value.isdigit() and (value == "0" or value[0] != "0")  # no int(): it refuses very long strings
+
+        bad: Counter[str] = Counter()
+        owner: dict[str, str] = {}  # taxid -> the one node that carries it (two nodes: ambiguous)
+        ambiguous: set[str] = set()
+        for f in _dmp(files, "taxonomy.tsv", skip=1):
+            for value in values(f):
+                if not is_taxid(value):
+                    bad[value] += 1
+                elif owner.setdefault(value, f[0]) != f[0]:
+                    ambiguous.add(value)
+        if bad:
+            log.warning("ott: %d sourceinfo entries ncbi:VALUE have a value that is not a taxid (digits, no leading zero) and give no link (%s)", sum(bad.values()), ", ".join(map(repr, list(bad)[:5])))
+        if ambiguous:
+            log.warning("ott: %d NCBI taxids are carried by more than one node and get no link (%s)", len(ambiguous), ", ".join(sorted(ambiguous, key=int)[:5]))
+        for f in _dmp(files, "taxonomy.tsv", skip=1):
+            for value in values(f):
+                if is_taxid(value) and value not in ambiguous:
+                    yield Link(value, f[0], None, ncbi_source, "ncbi")
+
     return Rows(
         (Rec(f[0], f[1], f[3], f[2]) for f in _dmp(files, "taxonomy.tsv", skip=1)),
         ((f[1], f[0], f[2]) for f in _dmp(files, "synonyms.tsv", skip=1)) if "synonyms.tsv" in files else (),
         (f for f in files.rows("forwards.tsv", skip=1) if f != [""]) if "forwards.tsv" in files else (),  # type: ignore[arg-type]
+        ncbi_links() if ncbi_source else (),
     )
 
 
@@ -842,6 +874,8 @@ def source(
         if kind == "ncbi":
             version = _dump_date(version, bundle.date)
         others = options.pop("aliases", None)
+        if kind == "ott" and options.pop("ncbi_links", True):  # the label is the version asked for (ott:3.7.3/ncbi), as the other sources' are
+            options["ncbi_source"] = f"ott:{version}/ncbi" if version else "ott/ncbi"
         rows = spec.parse(bundle, **options)
         rows = rows._replace(nodes=_nonempty_nodes(rows.nodes, kind))
         if others:
@@ -870,7 +904,8 @@ def load(kind: str, version: str | None = None, files: Sequence[str | Path] | No
     ``progress=``: a callback ``(name, bytes done, total)`` for downloads.
     ``options``: ``ncbi``: ``assemblies=True`` (or ``(accession, taxid[, organism])`` rows) and ``gtdb_links="232"``;
     ``gtdb``: ``representatives=True`` keeps only species-representative genomes (as multitax's
-    ``convert``; downloads the metadata files too); ``custom``: ``columns``, ``sep``, ``header``.
+    ``convert``; downloads the metadata files too); ``ott``: ``ncbi_links=False`` leaves out the NCBI taxids of ``sourceinfo`` (on by default: the
+    links ``ott:VERSION/ncbi``); ``custom``: ``columns``, ``sep``, ``header``.
     """
     with source(kind, version, files, urls=urls, **options) as (rows, version, provenance):
         return Taxonomy.build(rows, kind, version, provenance, path=path, fuzzy=fuzzy)

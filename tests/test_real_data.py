@@ -67,9 +67,19 @@ def test_every_loader_builds_from_its_real_files(ncbi, gtdb, gtdb226) -> None:
     assert greengenes["g__Escherichia"].rank == "genus"
     assert next(greengenes.of_rank("species")).lineage_string().startswith("d__Archaea;p__Nanoarchaeota;c__Nanoarchaeia;o__Woesearchaeales_590;")  # Greengenes2 keeps GTDB's suffixes of names that are not monophyletic
     assert [t.name for t in ott.lookup(["Escherichia coli"])["Escherichia coli"][0].lineage()][-3:] == ["Enterobacteriaceae", "Escherichia-Shigella", "Escherichia coli"]
+    assert [t.id for t in ott.roots()] == ["805080"] and ncbi.roots()[0].id == "1" and len(ncbi.roots()) == 1  # one root each: life, NCBI's 1
     assert [(t.name, t.rank) for t in ictv.lookup(["Betacoronavirus pandemicum"])["Betacoronavirus pandemicum"][0].lineage()][1:4] == [("Riboviria", "realm"), ("Orthornavirae", "kingdom"), ("Pisuviricota", "phylum")]
     for tax in (silva, greengenes, ott, ictv):
         tax.close()
+
+
+def test_open_tree_links_to_the_ncbi_taxids_its_nodes_carry(ncbi) -> None:
+    ott = omnitax.load("ott", "3.7.3", files=[REAL / "ott" / "ott3.7.3.tgz"])
+    assert ott.stats()["links"] == 180  # the ncbi: entries of the subset's sourceinfo
+    coli = ott.links(["562"], kind="ncbi")["562"]
+    assert coli.taxon.id == "474506" and coli.source == "ott:3.7.3/ncbi"  # Escherichia coli, as in NCBI's taxid 562
+    assert ncbi.get("562").name == "Escherichia coli" and ott.translate("474506", ncbi).id == "562"
+    ott.close()
 
 
 def test_open_tree_forwards_and_homonyms(tmp_path) -> None:

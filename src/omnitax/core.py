@@ -351,6 +351,11 @@ class Taxonomy:
         found = self.store.ancestors(list(dict.fromkeys(keys)))
         return [self._lineage_taxa(found[k], ranks) if k in found else None for k in keys]
 
+    def roots(self) -> list[Taxon]:
+        """The roots: nodes without a parent.  A taxonomy with one top node has one (NCBI's ``1``, OTT's ``life``); GTDB, SILVA and Greengenes
+        get a root of their own above several top nodes.  More than one root means a parent that is no node (logged at the build)."""
+        return [self._taxon(r) for r in self.store.roots()]
+
     def names_of(self, ids: Iterable[Id]) -> list[list[tuple[str, str]] | None]:
         """``(name, class)`` lists for ``ids`` in one batch; ``None`` where an id is unknown or deleted."""
         keys = [_id(i) for i in ids]

@@ -65,7 +65,7 @@ maintenance of many loaders.
 - Export formats: taxdump only. Missing: lineage-string tables
   (QIIME2 / MetaPhlAn-style), Newick.
 - Links (keys shared with other taxonomies) only loaded for NCBI assemblies
-  and GTDB; SILVA / Greengenes2 / OTT links designed but not implemented.
+  and GTDB; OTT ↔ NCBI links are loaded (`ott:VERSION/ncbi`); SILVA / Greengenes2 links and the other OTT sources are designed but not implemented.
 
 ### 2. Backends
 - Done and tested against each other. A loaded or edited taxonomy lives in a

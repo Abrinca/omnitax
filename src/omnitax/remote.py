@@ -73,6 +73,17 @@ class RemoteStore:
             out.update({i: [recs[j] for j in chain] for i, chain in answer["lineages"].items()})
         return out
 
+    def roots(self) -> list[Rec]:
+        try:
+            answer = self.client.post(f"{self._path}/roots", {})
+        except NotFound as error:
+            try:
+                self._post("nodes", "ids", ["0"])  # a route every version has: so it is `roots` that the server does not have
+            except NotFound:
+                raise error from None  # the taxonomy is gone: its own 404
+            raise OlderServer("this server has no roots(): it is older than the release that added it (see the changelog, Unreleased); upgrade it", 404) from None
+        return [from_wire(w) for w in answer["roots"]]
+
     def children(self, ids: Sequence[str]) -> dict[str, list[Rec]]:
         return {i: [from_wire(w) for w in ws] for a in self._post("children", "ids", ids) for i, ws in a["children"].items()}
 

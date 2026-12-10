@@ -36,7 +36,7 @@ gtdb.translate("g__Escherichia", ncbi)     # the NCBI node that holds the same g
 
 ## What does not work yet
 
-SILVA, Greengenes2 and Open Tree cannot be translated to anything, because no loader makes links for them. Not supported: native ICTV, GBIF, Catalogue of Life, UNITE, PR2, LTP, RDP, BOLD. Export is a taxdump or a table; there is no Newick or QIIME-style output. Linux only. The [roadmap](https://github.com/Abrinca/omnitax/blob/main/ROADMAP.md) lists what is planned.
+SILVA and Greengenes2 cannot be translated to anything, because no loader makes links for them. Open Tree can be translated to NCBI through the NCBI taxids in its `sourceinfo`. Not supported: native ICTV, GBIF, Catalogue of Life, UNITE, PR2, LTP, RDP, BOLD. Export is a taxdump or a table; there is no Newick or QIIME-style output. Linux only. The [roadmap](https://github.com/Abrinca/omnitax/blob/main/ROADMAP.md) lists what is planned.
 
 ## Where to go next
 

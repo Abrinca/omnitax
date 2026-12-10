@@ -23,7 +23,7 @@ Biological taxonomies (NCBI, GTDB and a few more) as Python objects, in one SQLi
 
 ## What does not work yet
 
-SILVA, Greengenes2 and Open Tree cannot be translated to anything (no loader makes links for them). Not supported: native ICTV, GBIF, Catalogue of Life, UNITE, PR2, LTP, RDP, BOLD. Export is a taxdump or a table; there is no Newick or QIIME-style output. Linux only: Windows and macOS are not supported. See the [roadmap](https://github.com/Abrinca/omnitax/blob/main/ROADMAP.md).
+SILVA and Greengenes2 cannot be translated to anything (no loader makes links for them). Open Tree translates to NCBI through the NCBI taxids in its `sourceinfo`; it has no links to anything else. Not supported: native ICTV, GBIF, Catalogue of Life, UNITE, PR2, LTP, RDP, BOLD. Export is a taxdump or a table; there is no Newick or QIIME-style output. Linux only: Windows and macOS are not supported. See the [roadmap](https://github.com/Abrinca/omnitax/blob/main/ROADMAP.md).
 
 ## Install
 

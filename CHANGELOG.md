@@ -22,6 +22,9 @@ All notable changes to `omnitax` are documented here. The format follows
 ### Added
 
 - `Taxon.parent_id`: the id of the parent without fetching it.
+- `Taxonomy.roots()` and `POST /{taxonomy}/roots`: the nodes without a parent, in tree order. A new endpoint, so the wire format version is unchanged; an older server answers `404`.
+- A build checks the number of roots against what its kind expects (`NCBI`, `OTT`, `GTDB`, `SILVA`, `Greengenes` each have one): another number logs a warning. Other kinds, and overlays, are not refused.
+- Open Tree of Life: the NCBI taxids in `sourceinfo` are loaded as `ncbi` links, source `ott:VERSION/ncbi` (the version asked for; `ott:3.7.3/ncbi`), so OTT translates to NCBI. A taxid that two nodes carry is ambiguous: it gets no link, and the load logs a warning with how many there are. A value that is not a plain integer (`ncbi:abc`, or `ncbi:0562` with a leading zero) gives no link and a warning too. `load("ott", ..., ncbi_links=False)` leaves the links out. The other kinds of `sourceinfo` (GBIF, IRMNG, WoRMS, Index Fungorum, SILVA) are not loaded.
 
 ## [0.2.0] - 2026-11-27
 

@@ -17,6 +17,7 @@ from reference_search import node_key, pref
 import omnitax
 from omnitax import Taxonomy
 from omnitax.dbwrite import write_taxonomy
+from omnitax.store import Rec, Rows
 
 
 def test_save_and_open_several_taxonomies(ncbi_file: Path) -> None:
@@ -815,6 +816,18 @@ def test_a_node_listed_twice_is_an_error_unless_it_is_the_same_row(tmp_path: Pat
     with pytest.raises(ValueError, match="'n4'"):
         write_taxonomy(tmp_path / "z.sqlite", Rows([*nodes, Rec("n4", "r", "genus", "N 4")]), "custom", "t")  # the same id in another batch, another rank
     assert files(tmp_path) == ["t.sqlite", "y.sqlite"]
+
+
+def test_a_build_with_another_number_of_roots_than_its_kind_expects_warns(tmp_path: Path, caplog) -> None:
+    rows = Rows([Rec("1", None, "no rank", "life"), Rec("2", None, "domain", "Bacteria"), Rec("3", "1", "species", "Bacillus")])
+    with caplog.at_level("WARNING", logger="omnitax"):
+        write_taxonomy(tmp_path / "a.sqlite", rows, "ncbi", "2")  # NCBI has one root
+    assert "ncbi has 2 roots, expected 1: '1', '2'" in caplog.text
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="omnitax"):
+        write_taxonomy(tmp_path / "b.sqlite", rows, "custom", "2")  # a kind with no expected number is not checked
+        write_taxonomy(tmp_path / "c.sqlite", Rows([Rec("1", None, "no rank", "life"), Rec("3", "1", "species", "Bacillus")]), "ott", "3.7.3")
+    assert "roots" not in caplog.text
 
 
 def test_parents_that_are_no_nodes_are_roots_and_a_warning_says_so(tmp_path: Path, caplog) -> None:

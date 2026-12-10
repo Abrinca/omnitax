@@ -199,16 +199,16 @@ links to missing nodes; changes to the base's own nodes are one summary warning 
 keep the order they were given in (`link.seq`), which makes the taxdump export of a file the same as that of the files it came from.  In a taxdump, nodes with ids that are not numbers of an otherwise numeric
 taxonomy get the recipe's ids, avoiding every id of the export.
 
-**How SILVA, Greengenes2 and OTT could plug in** (planned, nothing of this is implemented: see the [roadmap](https://github.com/Abrinca/omnitax/blob/main/ROADMAP.md)): each would be a *loader that emits links*, a pure addition.
+**How SILVA, Greengenes2 and the other OTT sources could plug in** (planned; the OTT → NCBI links are implemented, nothing else of this is: see the [roadmap](https://github.com/Abrinca/omnitax/blob/main/ROADMAP.md)): each would be a *loader that emits links*, a pure addition.
 
 * **SILVA to NCBI:** `silva_ena_links(version)` reads `taxmap_slv_*` and `ncbi/taxmap_embl-ebi_ena_*` together and emits `Link(acc.start.stop, silva id, source="silva-ena:138.2", kind="seq")` for the SILVA taxonomy and
   `Link(acc.start.stop, ncbi taxid, ...)` for NCBI.  Sequences are many-to-one (510 000 for 11 000 SILVA nodes): the vote does the rest, merged taxids (1.7 %) follow the aliases.
 * **GTDB to SILVA:** `gtdb_links` also emits `Link(genome accession, silva node, "gtdb-silva:232", "genome")` from `ssu_silva_blast_subject_id` (a SILVA sequence id, resolved to its node), optionally by identity; the genome kind joins it
   to everything that has genomes (NCBI, GG2).
 * **Greengenes2:** its loader emits `genome` links from the `G...` and `RS/GB-...` feature ids and `seq` links from the bare accessions and contigs (`gg2:2024.09`, GTDB r220), as it streams `taxonomy.id.tsv`.
-* **OTT:** `sourceinfo` becomes one source per foreign kind (`ott:3.7.3/ncbi`, `/gbif`, `/irmng`, `/worms`, `/if`) of `ncbi:562`-style links, `silva:ACC` a `seq` source: OTT to NCBI needs nothing else, because
+* **OTT:** `sourceinfo` becomes one source per foreign kind (`ott:3.7.3/ncbi` is done; `/gbif`, `/irmng`, `/worms`, `/if` and `silva:ACC` as a `seq` source are not) of `ncbi:562`-style links: OTT to NCBI needs nothing else, because
   NCBI's own ids are implicit keys (one key per node, the same vote); OTT to GBIF waits for a GBIF taxonomy with its ids as nodes.
-* In each case the source label carries the version coupling (`silva-ena:138.2`, `ott:3.7.3/ncbi` = NCBI 2019-10-15), and `DEFAULTS` gets an entry only when a benchmark has measured the conversion.
+* In each case the source label carries the version coupling (`silva-ena:138.2`, `ott:3.7.3/ncbi`; the NCBI date behind the OTT ids is unverified), and `DEFAULTS` gets an entry only when a benchmark has measured the conversion.
 
 ### The tree as nested intervals
 
@@ -315,7 +315,7 @@ the number of genomes behind it):
   measured on GTDB 232 → NCBI 2026-11 (bacteria and archaea, leave-one-species-out and
   leave-one-genome-out; [experiments/gtdb_to_ncbi](https://github.com/Abrinca/omnitax/blob/main/experiments/gtdb_to_ncbi/summary.md)).  NCBI → GTDB was measured ([experiments/ncbi_to_gtdb](https://github.com/Abrinca/omnitax/blob/main/experiments/ncbi_to_gtdb/summary.md)) and nothing beat the fallback on the held-out halves, so it is not entered; one GTDB release into another was measured ([experiments/gtdb_release_to_release](https://github.com/Abrinca/omnitax/blob/main/experiments/gtdb_release_to_release/summary.md)) and is entered as threshold 0.8, leaf weights and `cap=True` (`Defaults.cap`; `translate(cap=None)` takes it from the table, `cap=False` is off).
   `Taxonomy.defaults_for(other)` shows what applies.  Translation needs keys that both taxonomies share (today genome accessions: NCBI assemblies, GTDB),
-  so SILVA, Greengenes and OTT cannot be translated yet.
+  so SILVA and Greengenes cannot be translated yet (OTT translates to NCBI through its NCBI taxids, as a link source: a 1:1 lookup with no vote, so no `DEFAULTS` entry and no benchmark).
 * `exclude`: subtrees whose members do not vote (for NCBI: *unclassified
   sequences*, *other sequences*, *environmental samples*;
   `tax.uninformative`).

@@ -41,8 +41,10 @@ here under "Decided against" so they are not re-proposed.
   Details: research report (scratch/mappings/report.md, not in git) and
   "How SILVA, Greengenes2 and OTT plug in" in `docs/project/design.md`.
 - **OTT ↔ NCBI / GBIF / SILVA** through `sourceinfo` cross-references
-  (`ncbi:` on 1.96 M nodes, pinned to NCBI 2019-10-15). One-to-one, no
-  voting needed; suggested as the first new pair.
+  (`ncbi:` on the nodes that carry an NCBI taxid; the NCBI date they were made from is unverified: the 2019-10-15 in older notes is not an archive date). One-to-one, no
+  voting needed (so no `DEFAULTS` entry; the conversion is not benchmarked, and no benchmark is planned: NCBI changes rarely). The NCBI links are done (`ott:VERSION/ncbi`, see the
+  changelog); the other sources in `sourceinfo` are listed under "Possible
+  future releases" below.
 - **Greengenes2 ↔ GTDB / NCBI / SILVA** through the genome and INSDC
   accessions inside its feature ids (2024.09 = GTDB r220). ASVs cannot be
   linked.
@@ -57,6 +59,45 @@ here under "Decided against" so they are not re-proposed.
 - **Defaults per conversion** – every new pair gets an experiment in
   `experiments/` and an entry in `consensus.DEFAULTS` (today gtdb → ncbi and
   gtdb → gtdb are entered; ncbi → gtdb is measured and keeps the fallback).
+
+## Possible future releases: more link sources
+
+Ideas for later releases, not commitments. Each one is taken up when a real
+user needs it. None of them is planned for a date.
+
+Open Tree of Life (OTT 3.7.3, the file used in the research) names each of
+its nodes in other databases in its `sourceinfo` column. These are the nodes in OTT that carry an id of that database:
+
+| Source | What it is | Needs first |
+|---|---|---|
+| NCBI (`ncbi`) | NCBI Taxonomy, the taxid of the node | done (`ott:VERSION/ncbi`) |
+| GBIF (`gbif`) | GBIF Backbone Taxonomy, a merged list of names for all life | a GBIF taxonomy loaded with its ids as nodes |
+| IRMNG (`irmng`) | Interim Register of Marine and Nonmarine Genera, a genus-level register of all life | an IRMNG taxonomy with its ids as nodes |
+| WoRMS (`worms`) | World Register of Marine Species, expert-curated marine taxa (AphiaIDs) | a WoRMS taxonomy with its ids as nodes |
+| IF (`if`) | Index Fungorum, the register of fungal names | an IF taxonomy with its ids as nodes |
+| SILVA (`silva`) | SILVA rRNA sequence database and its taxonomy | `seq` links (sequence accessions) and a SILVA taxonomy |
+
+The `sourceinfo` column also holds labels that are not databases
+(`additions-…`, `h2007`, `study713`); a loader must take only the known kinds.
+
+Suggested order:
+
+1. **OTT ↔ NCBI** (`ncbi`): done, see the changelog. It is the pattern for the
+   other sources.
+2. **SILVA** (`silva`): for microbiome work, where the docs' main audience
+   is (GTDB, NCBI, SILVA, Greengenes2). Needs `seq` links and a SILVA
+   taxonomy (see the SILVA item above).
+3. **GBIF, WoRMS, IRMNG, IF**: only when a user asks for one. Each needs a
+   loader for its own taxonomy, its own tests and docs, and a benchmark
+   before it becomes a conversion default (CLAUDE.md: defaults are measured).
+
+Why not all at once: each source is a loader to maintain, and upstream
+formats and URLs change (one SILVA URL already moved). A source without a
+target taxonomy cannot be translated, so the first step for each is a
+loader for that taxonomy as well.
+
+Open question: whether the audience is microbiome work only or biodiversity
+more broadly. That decides whether GBIF or WoRMS comes before the rest.
 
 ## Reproducibility
 
