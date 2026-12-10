@@ -9,6 +9,19 @@ Each experiment has one `summary.md`: the question, the method, the results, the
 - [`silva_to_ncbi`](silva_to_ncbi/summary.md): SILVA 138.2 SSU → NCBI: which threshold gives the deepest correct answers on held-out sequences? The highest yield is at 0.5, but its precision among answers (70.7%) is below the convention's 95%, so nothing is entered and the plain rule applies. The reverse, NCBI → SILVA, is flat (0.4 to 0.9 within 0.04 yield), so nothing is entered for it.
 - [`ncbi_reused_ids`](ncbi_reused_ids/summary.md): NCBI `diff`: what changes between releases, and what are reused ids? `diff` labels reused ids separately (`reused_deleted`, `reused_merged`) instead of counting them as `new`.
 
+## Convention for a DEFAULTS entry
+
+An entry in `DEFAULTS` needs an experiment that meets all of these. They are written before the held-out results are scored.
+
+1. **Held-out data is split by clade, not at random.** Genome pairs hold out whole phyla; sequence pairs hold out whole genera of the source. A random split lets close relatives vote for each other. A random salt split is a stability check only, and never counts as a held-out pass.
+2. **The yield beats the fallback by at least 0.1** on each held-out split and on the full set (yield is on a 0 to 7 scale; 0.1 is a judgement, chosen once and used everywhere).
+3. **Precision among answers is at least 95%** on each held-out split (correct answers over answered ones, not hits over all).
+4. **The same configuration is picked on every held-out split and the in-sample run.** A configuration is the threshold, and any identity cut-off or weighting the entry sets. The in-sample run scores every item on both sides: it is reported, not a pass.
+
+A pair with no clade split cannot get an entry, whatever its numbers: its only held-out evidence would be a random split, which rule 1 excludes.
+5. **The rule, the split and the grid are written in the experiment summary before the held-out results are scored.**
+6. **An entry that fails a rule is allowed only by owner decision.** The summary's Decision names the rule, by how much it failed, and who decided; the `DEFAULTS` comment points to the summary; the exception is listed here.
+
 ## Glossary
 
 - **Hide a genome / hide a species** (leave-one-genome-out / leave-one-species-out): a genome, or all genomes of one species, is taken out of the reference and the method must place it from what is left. The answer is known, so it can be scored.
