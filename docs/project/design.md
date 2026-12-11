@@ -102,9 +102,9 @@ id asked); `meta` is an attribute, not a call:
 | `aliases(ids)` | `{old id: new id or None}`: the alias rows as stored, not followed (`None`: deleted); what tells a deleted id from an unknown one (`Taxonomy.status`) |
 | `ancestors(ids)` | `{id: [Rec]}`, root first, the node last |
 | `children(ids)` | `{id: [Rec]}` |
-| `search(text, rank, match, limit, classes, within)` | `[Hit(rec, name, name_class)]`: exact, then (by `match`) prefix, word start, substring or fuzzy; `within`: the id of a node whose subtree is searched |
+| `search(text, rank, match, limit, classes, within)` | `[Hit(rec, name, name_class)]`: exact, then (by `match`) prefix, word start, substring or fuzzy; `within`: an id or ids of nodes whose subtrees are searched |
 | `subtree(id)` | the node and everything below it as `(Rec, is leaf)`, in pre-order, streamed |
-| `by_name(texts)` | `{text: [Hit]}`: the nodes each text names exactly, any class, best first |
+| `by_name(texts, within=None)` | `{text: [Hit]}`: the nodes each text names exactly, any class, best first, restricted to `within` when given |
 | `names(ids)` | `{id: [(name, class)]}`, the best first |
 | `of_rank(rank)` | every `Rec` of a rank, streamed |
 | `links(kind, bases, attrs=True)` | `{base: [Link]}`: every stored version or region of the bases, in the sources of that kind, with node, name and attributes (`attrs=False`: without, as a translation asks) |
@@ -220,9 +220,9 @@ seconds, from the sorted ids; an edited copy is a new file, so it renumbers).  W
   its memory is the `{accession: node}` of the clade and not a link object per genome (d__Bacteria, 700 000 genomes: 760 MB to 440 MB), a link
   that is alone for its number skips the sort of `match_link`, a Placement is built from the lineages the vote already
   fetched, and the weights of a Placement are rounded to 12 significant digits (sums of fractions carry float noise such as 187784.99999999988);
-* `search(..., within=id)` restricts the names to a subtree.  Every plan joins the node already, so the range is one more
-  condition (`n.lft BETWEEN ? AND ?`); when the subtree has fewer than 20 000 nodes the search reads the names of those nodes
-  (`name_by_node`) in one query, like it does for a rare rank or class.  Names of the best rank are still read first, so a
+* `search(..., within=...)` and `by_name(..., within=...)` restrict the names to one or more subtrees.  Overlapping or adjacent ranges are coalesced into disjoint `(lft, rgt)` spans; every plan joins the node already, so the spans are one more
+  condition (`n.lft BETWEEN ? AND ?`); when the subtrees together have fewer than 20 000 nodes the search reads the names of those nodes
+  (`node_by_lft` into `name_by_node`) in one query, like it does for a rare rank or class.  Names of the best rank are still read first, so a
   subtree that holds a tenth of the names costs ten times the rows of an unrestricted search, and stops at the limit.
 
 ### Provenance

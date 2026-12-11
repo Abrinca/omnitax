@@ -460,6 +460,8 @@ def _assert_stores_equivalent(live: omnitax.Taxonomy, mat: omnitax.Taxonomy, que
         assert live.store.links(kind, bases, attrs=False) == mat.store.links(kind, bases, attrs=False)
 
     assert live.store.by_name(queries["by_name"]) == mat.store.by_name(queries["by_name"])
+    for within in queries.get("by_name_within", ()):
+        assert live.store.by_name(queries["by_name"], within) == mat.store.by_name(queries["by_name"], within), f"mismatch for by_name(within={within!r})"
 
     for text, rank, match, limit, classes, within in queries["searches"]:
         l_hits = live.store.search(text, rank, match, limit, classes, within)
@@ -526,6 +528,7 @@ def test_live_overlay_matches_materialised_on_complex_edits_and_nested_moves(tmp
                     ("seq", ["SEQ_MAG7"]),
                 ],
                 "by_name": ["Escherichia coli", "Escherichia fergusonii", "Escherichia nova", "Abrincaea mira", "abrinca:noname", "nope"],
+                "by_name_within": ["2", "561", "abrinca:genus", ["561", "562"], ["abrinca:sp", "562"], ["12", "abrinca:sp"], []],
                 "searches": [
                     ("escherichia", None, "exact", 10, None, None),
                     ("escherichia", None, "prefix", 10, None, None),
@@ -539,21 +542,46 @@ def test_live_overlay_matches_materialised_on_complex_edits_and_nested_moves(tmp
                     ("rincae", None, "substring", 10, None, None),
                     ("escher", None, "substring", 10, None, "abrinca:genus"),
                     ("escherichia", None, "prefix", 10, None, "561"),  # 562 moved OUT of 561!
+                    ("escherichia", None, "prefix", 10, None, ["561", "12"]),  # 561 + merged alias 12->562 reunited!
+                    ("e", None, "prefix", 20, None, ["abrinca:sp", "561"]),  # added clade + reparented base clade (without moved-out 562)
                     ("escherichia", None, "prefix", 10, None, "2"),  # 562 moved directly under 2, 561 under abrinca:genus under 2
                     ("escherichia", None, "prefix", 10, ["synonym"], None),
                     ("abrinca:noname", None, "exact", 10, None, None),
                 ],
             },
         )
-        # Fuzzy search finds overlay typos too
+        # Fuzzy search finds overlay typos too, including across multi-branch within
         fuzzy_hits = live.search("Abrincea mira", match="fuzzy")
         assert any(h.id == "abrinca:sp" for h in fuzzy_hits)
+        assert [h.id for h in live.search("Abrincea mira", match="fuzzy", within=["562", "abrinca:sp"])] == [h.id for h in mat_ro.search("Abrincea mira", match="fuzzy", within=["562", "abrinca:sp"])]
+        assert live.search("Abrincea mira", match="fuzzy", within=["562", "561"]) == []
+        with pytest.raises(ValueError, match="no node '999' to search within"):
+            live.store.search("e", None, "prefix", 10, None, ["562", "999"])  # 999 was removed by the overlay
+        with pytest.raises(ValueError, match="no node '999' to search within"):
+            live.store.by_name(["Escherichia coli"], ["562", "999"])
 
         # Materialising the live overlaid taxonomy with save() produces an identical flat DB
         flat_path = tmp_path / "flat.sqlite"
         live.save(str(flat_path), fuzzy=True)
         with omnitax.open(flat_path, "ncbi") as flat:
             assert state(flat) == state(mat_ro)
+
+
+def test_overlay_fuzzy_within_falls_back_when_and_match_is_outside_scope(tmp_path) -> None:
+    """An out-of-scope overlay node matching all words (``AND``) must not prevent ``OR`` fallback for in-scope overlay nodes."""
+    from omnitax.dbwrite import write_taxonomy
+    from omnitax.overlay import from_data, materialize, write_overlay
+    from omnitax.store import Rec, Rows
+
+    base_p, ov_p, mat_p = tmp_path / "base.sqlite", tmp_path / "ov.sqlite", tmp_path / "mat.sqlite"
+    write_taxonomy(base_p, Rows([Rec("1", None, "no rank", "root"), Rec("A", "1", "genus", "Alpha"), Rec("B", "1", "genus", "Beta")]), "custom", "t", fuzzy=True)
+    write_overlay(ov_p, from_data(nodes=[
+        {"id": "ov:1", "parent": "A", "rank": "species", "name": "Abrincaea xy"},
+        {"id": "ov:2", "parent": "B", "rank": "species", "name": "Abrincaea"},
+    ]))
+    materialize(base_p, ov_p, mat_p, fuzzy=True)
+    with omnitax.open(base_p, overlay=ov_p) as live, omnitax.open(mat_p) as mat:
+        assert [t.id for t in live.search("Abrincaea xy", match="fuzzy", within="B")] == [t.id for t in mat.search("Abrincaea xy", match="fuzzy", within="B")] == ["ov:2"]
 
 
 def test_open_accepts_json_overlay_directly(tmp_path) -> None:

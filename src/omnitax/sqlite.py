@@ -18,8 +18,10 @@ import os
 import re
 import sqlite3
 import stat
+import sys
 import threading
 import weakref
+from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import cached_property
@@ -38,8 +40,9 @@ CAP_STARTS = 3000  # names that start with a text up to which they are all sorte
 SMALL = 20_000  # nodes of a rank, or names of some classes, up to which searches within them read all of them
 END = "\U0010ffff"  # sorts after every character
 MAX_SEARCH = 100  # most hits of a search
+MAX_SQL_SPANS = 32  # disjoint ``within`` spans inlined into SQL WHERE; larger sets filter ``n.lft`` in Python via bisect
 IDLE_CONNECTIONS = 8  # connections a view keeps for the next call
-_SELECT = "SELECT n.id, n.parent, n.rank, o.name, n.attrs, m.name, m.class"
+_SELECT = "SELECT n.id, n.parent, n.rank, o.name, n.attrs, m.name, m.class, n.lft"
 _OWN = "LEFT JOIN name o ON o.id = n.name"  # the node's own name
 _HIT = f"{_SELECT} FROM name m JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node {_OWN}"
 
@@ -57,6 +60,35 @@ _ERROR, _NOTADB = 1, 26  # SQLite's primary result codes
 def _narrowing(text: str) -> list[str]:
     """The words of ``text`` that the trigram index can narrow the names by: three characters or more, not only digits (it has no such words)."""
     return [w for w in re.findall(r"[^\W_]+", text) if len(w) >= 3 and w.strip("0123456789")]
+
+
+def _coalesce(intervals: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Sort and merge overlapping or adjacent ``(lo, hi)`` integer intervals."""
+    ordered = sorted(intervals)
+    if not ordered:
+        return []
+    merged = [ordered[0]]
+    for lo, hi in ordered[1:]:
+        p_lo, p_hi = merged[-1]
+        if lo <= p_hi + 1:
+            merged[-1] = (p_lo, max(p_hi, hi))
+        else:
+            merged.append((lo, hi))
+    return merged
+
+
+def _span_clause(spans: Sequence[tuple[int, int]]) -> str:
+    """Balanced ``n.lft BETWEEN ? AND ?`` OR-tree for small span sets."""
+    if len(spans) == 1:
+        return "n.lft BETWEEN ? AND ?"
+    mid = len(spans) // 2
+    return f"({_span_clause(spans[:mid])} OR {_span_clause(spans[mid:])})"
+
+
+def _in_spans(lft: int, spans: Sequence[tuple[int, int]]) -> bool:
+    """Whether ``lft`` lies in any of the sorted disjoint ``(lo, hi)`` ``spans`` ($O(\\log S)$)."""
+    i = bisect_right(spans, (lft, sys.maxsize)) - 1
+    return i >= 0 and lft <= spans[i][1]
 
 
 class LayoutError(ValueError):
@@ -385,14 +417,19 @@ class _View:
             found.setdefault(base, []).append(Link(key, node, name, self._source_label[source], kind, json.loads(document) if document else None))
         return found
 
-    def by_name(self, db: sqlite3.Connection, texts: Sequence[str]) -> dict[str, list[Hit]]:
+    def by_name(self, db: sqlite3.Connection, texts: Sequence[str], within: str | Sequence[str] | None = None) -> dict[str, list[Hit]]:
+        spans = self._within_spans(db, within)
         by_lc: dict[str, list[str]] = {}
         for text in texts:
             if lc := normalize(text):
                 by_lc.setdefault(lc, []).append(text)
+        if not by_lc or spans == []:
+            return {}
         sql = _HIT.replace("m.class", "m.class, m.lc", 1).replace("name m", "name m INDEXED BY name_by_lc", 1) + " WHERE m.taxonomy = ? AND m.lc IN ({marks}) ORDER BY m.id"
         found: dict[str, dict[str, Hit]] = {}
         for row in self._in(db, sql, by_lc):
+            if spans is not None and (row[-1] is None or not _in_spans(row[-1], spans)):
+                continue
             found.setdefault(row[7], {}).setdefault(row[0], Hit(self._rec(row), row[5], self._class_name[row[6]]))
         return {text: list(found[lc].values()) for lc, asked in by_lc.items() if lc in found for text in asked}
 
@@ -443,33 +480,59 @@ class _View:
 
     # -- search -------------------------------------------------------------
 
-    def _checked(self, db: sqlite3.Connection, rank: str | None, classes: Sequence[str] | None, within: str | None) -> tuple[int, int] | None:
-        """The ``(lft, rgt)`` of ``within`` (an alias is followed; ``None`` for no ``within``), after checking that the rank, the classes and ``within`` exist."""
+    def _within_spans(self, db: sqlite3.Connection, within: str | Sequence[str] | None) -> list[tuple[int, int]] | None:
+        """Sorted disjoint ``(lft, rgt)`` spans of ``within`` (aliases followed; ``None`` for no filter; ``[]`` when unnumbered)."""
+        ids = [within] if isinstance(within, str) else list(within or ())
+        if not ids:
+            return None
+        keys = list(dict.fromkeys(ids))
+        current = self.nodes(db, keys)
+        if bad := [k for k in keys if k not in current]:
+            raise ValueError(f"no node {bad[0]!r} to search within")
+        return _coalesce(self._spans(db, {rec.id for rec in current.values()}).values())
+
+    def _checked(self, db: sqlite3.Connection, rank: str | None, classes: Sequence[str] | None, within: str | Sequence[str] | None) -> list[tuple[int, int]] | None:
+        """The disjoint ``(lft, rgt)`` spans of ``within`` (``None`` for no ``within``), after checking that the rank, the classes and ``within`` exist."""
         for what, given, known in (("rank", [rank] if rank is not None else [], self.ranks), ("name class", classes or [], self.name_classes)):
             if bad := [g for g in given if g not in known]:
                 raise ValueError(f"no {what} {', '.join(map(repr, bad))} (there are: {', '.join(known)})")
-        if within is None:
-            return None
-        if not (current := self.nodes(db, [within])):
-            raise ValueError(f"no node {within!r} to search within")
-        return self._span(db, current[within].id)
+        return self._within_spans(db, within)
 
-    def search(self, db: sqlite3.Connection, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | None) -> list[Hit]:
-        span = self._checked(db, rank, classes, within)
-        spans = None if span is None else [span]
+    def search(self, db: sqlite3.Connection, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | Sequence[str] | None = None) -> list[Hit]:
+        spans = self._checked(db, rank, classes, within)
         return [hit for _, _, hit in self._search_tiered(db, text, rank, match, limit, classes, spans)]
 
     def _search_scope(self, rank: str | None, classes: Sequence[str] | None, spans: Sequence[tuple[int, int]] | None) -> tuple[tuple[str, list], tuple[str, list]]:
         by_rank = ("AND m.rank = ?", [rank]) if rank else ("", [])
         if spans:
-            if len(spans) == 1:
-                by_rank = (f"{by_rank[0]} AND n.lft BETWEEN ? AND ?", [*by_rank[1], *spans[0]])
-            else:
-                clauses = " OR ".join("n.lft BETWEEN ? AND ?" for _ in spans)
-                by_rank = (f"{by_rank[0]} AND ({clauses})", [*by_rank[1], *(x for pair in spans for x in pair)])
+            by_rank = (f"{by_rank[0]} AND {_span_clause(spans)}", [*by_rank[1], *(x for pair in spans for x in pair)])
         by_class = (f"AND m.class IN ({','.join('?' * len(classes))})", [self._class_id.get(c, -1) for c in classes]) if classes else ("AND m.class != ?", [self._class_id.get("authority", -1)])
         scope = (f"{by_rank[0]} {by_class[0]}", [*by_rank[1], *by_class[1]])
         return scope, scope if classes else by_rank
+
+    def _take_hits(
+        self,
+        db: sqlite3.Connection,
+        found: dict[str, tuple[int, float, Hit]],
+        limit: int,
+        tier: int | None,
+        sql: str | None,
+        params: Sequence[Any],
+        skip: Callable[[str, str], bool] | None,
+        py_spans: Sequence[tuple[int, int]] | None,
+    ) -> None:
+        if not sql or len(found) >= limit:
+            return
+        for row in db.execute(sql, params):
+            if py_spans is not None and (row[-1] is None or not _in_spans(row[-1], py_spans)):
+                continue
+            cls = self._class_name[row[6]]
+            if skip is not None and skip(row[0], cls):
+                continue
+            if row[0] not in found:
+                found[row[0]] = (row[8] if tier is None else tier, 0.0, Hit(self._rec(row), row[5], cls))
+                if len(found) >= limit:
+                    return
 
     def _search_tiered(
         self,
@@ -487,20 +550,15 @@ class _View:
         if not query or spans == []:
             return []
         found: dict[str, tuple[int, float, Hit]] = {}
-        scope, exact = self._search_scope(rank, classes, spans)
+        sql_spans = spans if spans is None or len(spans) <= MAX_SQL_SPANS else None
+        py_spans = spans if spans is not None and sql_spans is None else None
+        scope, exact = self._search_scope(rank, classes, sql_spans)
 
-        def take(tier: int | None, sql: str | None, *params: Any) -> None:
-            for row in db.execute(sql, params) if sql and len(found) < limit else ():
-                cls = self._class_name[row[6]]
-                if skip is not None and skip(row[0], cls):
-                    continue
-                if row[0] not in found:
-                    found[row[0]] = (row[8] if tier is None else tier, 0.0, Hit(self._rec(row), row[5], cls))
-                    if len(found) >= limit:
-                        return
+        def take(tier: int | None, sql: str | None, *params: Any, spans_filter: Sequence[tuple[int, int]] | None = py_spans) -> None:
+            self._take_hits(db, found, limit, tier, sql, params, skip, spans_filter)
 
         if match != "fuzzy" and (small := self._small(rank, classes, spans)):
-            take(None, *self._among(query, small, scope, exact, match))
+            take(None, *self._among(query, small, rank, classes, sql_spans, match), spans_filter=None if small[5] else py_spans)
             return list(found.values())
         take(0, f"{_HIT.replace('name m', 'name m INDEXED BY name_by_lc', 1)} WHERE m.taxonomy = ? AND m.lc = ? {exact[0]} ORDER BY m.id", self.id, query, *exact[1])
         if match != "exact" and len(found) < limit:
@@ -513,47 +571,51 @@ class _View:
         if match == "substring" and len(found) < limit:
             take(5, *self._substring(db, query, scope, limit))
         if match == "fuzzy" and len(found) < limit:
-            for score, hit in self._fuzzy_scored(db, query, scope, limit, skip):
+            for score, hit in self._fuzzy_scored(db, query, scope, limit, skip, py_spans):
                 found.setdefault(hit.rec.id, (6, score, hit))
         return list(found.values())[:limit]
 
-    def _small(self, rank: str | None, classes: Sequence[str] | None, spans: Sequence[tuple[int, int]] | None) -> tuple[str, str, list] | None:
-        """``(from, condition, params)`` that read all the names of a subtree, of a rank, or of classes, when they are few: a
+    def _small(self, rank: str | None, classes: Sequence[str] | None, spans: Sequence[tuple[int, int]] | None) -> tuple[str, list, str, str, list, bool] | None:
+        """``(cte, cte_params, from, condition, params, spans_driven)`` that read all the names of a subtree, of a rank, or of classes, when they are few: a
         search in a kingdom or among acronyms must not walk millions of names to find them."""
         if spans and sum(hi - lo + 1 for lo, hi in spans) < SMALL:
             if len(spans) == 1:
-                return "node n INDEXED BY node_by_lft CROSS JOIN name m INDEXED BY name_by_node ON m.taxonomy = n.taxonomy AND m.node = n.id", "n.lft BETWEEN ? AND ?", list(spans[0])
-            clauses = " OR ".join("n.lft BETWEEN ? AND ?" for _ in spans)
-            return "node n CROSS JOIN name m INDEXED BY name_by_node ON m.taxonomy = n.taxonomy AND m.node = n.id", f"({clauses})", [x for pair in spans for x in pair]
+                return "", [], "node n INDEXED BY node_by_lft CROSS JOIN name m INDEXED BY name_by_node ON m.taxonomy = n.taxonomy AND m.node = n.id", "n.lft BETWEEN ? AND ?", list(spans[0]), True
+            cte = "WITH spans(lo, hi) AS (SELECT CAST(value->>0 AS INT), CAST(value->>1 AS INT) FROM json_each(?)) "
+            source = "spans s CROSS JOIN node n INDEXED BY node_by_lft ON n.lft BETWEEN s.lo AND s.hi CROSS JOIN name m INDEXED BY name_by_node ON m.taxonomy = n.taxonomy AND m.node = n.id"
+            return cte, [json.dumps(spans)], source, "1", [], True
         names = "name m INDEXED BY {} CROSS JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node"
         if rank and self.ranks.get(rank, 0) <= SMALL:
-            return names.format("name_by_rank"), "m.rank = ?", [rank]
+            return "", [], names.format("name_by_rank"), "m.rank = ?", [rank], False
         if classes and sum(self.name_classes.get(c, 0) for c in classes) <= SMALL:
-            return names.format("name_by_class"), f"m.class IN ({','.join('?' * len(classes))})", [self._class_id.get(c, -1) for c in classes]
+            return "", [], names.format("name_by_class"), f"m.class IN ({','.join('?' * len(classes))})", [self._class_id.get(c, -1) for c in classes], False
         return None
 
-    def _among(self, query: str, small: tuple[str, str, list], scope: tuple[str, list], exact: tuple[str, list], match: str) -> tuple:
+    def _among(self, query: str, small: tuple[str, list, str, str, list, bool], rank: str | None, classes: Sequence[str] | None, spans: Sequence[tuple[int, int]] | None, match: str) -> tuple:
         """All kinds of match in one query over the names ``small`` reads: each name gets the number of the first kind
         it matches (equal, starts with, has a word that starts with, is an abbreviation, contains) and they are sorted by it."""
-        source, driver, driver_params = small
+        cte, cte_params, source, driver, driver_params, spans_driven = small
+        _, where = self._search_scope(rank, classes, None if spans_driven else spans)
         authority = self._class_id.get("authority", -1)
-        no_authority = "AND m.class != ?"  # (the word and trigram indexes have no authorities: the other plans do not find them by a word inside)
+        start_filter, start_param = ("", []) if classes else (" AND m.class != ?", [authority])
+        no_authority = " AND m.class != ?"  # (the word and trigram indexes have no authorities: never found by a word inside, abbreviation or substring)
         kinds = [
-            (0, "m.lc = ?", [query], exact),
-            (1, "m.lc >= ? AND m.lc <= ?", [query + " ", query + " " + END], scope),
-            (2, "m.lc >= ? AND m.lc <= ?", [query, query + END], scope),
-            (3, f"instr(m.lc, ?) > 0 {no_authority}", [" " + query, authority], scope),
+            (0, "m.lc = ?", [query]),
+            (1, f"m.lc >= ? AND m.lc <= ?{start_filter}", [query + " ", query + " " + END, *start_param]),
+            (2, f"m.lc >= ? AND m.lc <= ?{start_filter}", [query, query + END, *start_param]),
+            (3, f"instr(m.lc, ?) > 0{no_authority}", [" " + query, authority]),
         ]
         if match == "exact":
             kinds = kinds[:1]
         elif initial := abbreviated(query):
-            kinds.append((4, f"substr(m.lc, 1, 1) = ? AND instr(m.lc, ?) = instr(m.lc, ' ') AND instr(m.lc, ' ') > 0 {no_authority}", [initial[0], " " + initial[1], authority], scope))
+            kinds.append((4, f"substr(m.lc, 1, 1) = ? AND instr(m.lc, ?) = instr(m.lc, ' ') AND instr(m.lc, ' ') > 0{no_authority}", [initial[0], " " + initial[1], authority]))
         if match == "substring" and self.fuzzy and _narrowing(query):
-            kinds.append((5, f"instr(m.lc, ?) > 0 {no_authority}", [query, authority], scope))
-        case = " ".join(f"WHEN {cond} {scoped[0]} THEN {tier}" for tier, cond, _, scoped in kinds)
-        params = [p for _, _, ps, scoped in kinds for p in (*ps, *scoped[1])]
+            kinds.append((5, f"instr(m.lc, ?) > 0{no_authority}", [query, authority]))
+        case = " ".join(f"WHEN {cond} THEN {tier}" for tier, cond, _ in kinds)
+        case_params = [p for _, _, ps in kinds for p in ps]
         select = _SELECT.replace("m.class", f"m.class, m.id AS nid, CASE {case} END AS kind", 1)
-        return f"SELECT * FROM ({select} FROM {source} {_OWN} WHERE n.taxonomy = ? AND m.taxonomy = ? AND {driver}) WHERE kind IS NOT NULL ORDER BY kind, nid", *params, self.id, self.id, *driver_params
+        sql = f"{cte}SELECT * FROM ({select} FROM {source} {_OWN} WHERE n.taxonomy = ? AND m.taxonomy = ? AND {driver} {where[0]}) WHERE kind IS NOT NULL ORDER BY kind, nid"
+        return sql, *cte_params, *case_params, self.id, self.id, *driver_params, *where[1]
 
     def _through_words(self, text: str, condition: str, params: list, scope: tuple[str, list]) -> tuple:
         """``(sql, params)``: the names that have all the words of ``text`` (the last only started, when ``text`` does not end
@@ -642,6 +704,7 @@ class _View:
         scope: tuple[str, list],
         limit: int,
         skip: Callable[[str, str], bool] | None = None,
+        py_spans: Sequence[tuple[int, int]] | None = None,
     ) -> list[tuple[float, Hit]]:
         if not self.fuzzy:
             raise ValueError("this taxonomy has no fuzzy-search index; save it with fuzzy=True")
@@ -653,12 +716,23 @@ class _View:
         for joiner in (" AND ", " OR "):  # all words first; if that finds nothing, any of them
             expression = joiner.join(f"({_phrases(group)})" for group in groups)
             sql = (
-                "SELECT n.id, n.parent, n.rank, o.name, n.attrs, m.name, m.class, m.lc "
+                "SELECT n.id, n.parent, n.rank, o.name, n.attrs, m.name, m.class, m.lc, n.lft "
                 f"FROM (SELECT rowid FROM ft{t} WHERE ft{t} MATCH ?) f JOIN name m ON m.id = f.rowid "
-                f"JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node {_OWN} WHERE 1 {scope[0]} ORDER BY abs(length(m.lc) - ?) LIMIT ?"
+                f"JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node {_OWN} WHERE 1 {scope[0]} ORDER BY abs(length(m.lc) - ?)"
             )
-            fetched = db.execute(sql, [expression, *scope[1], len(text), FUZZY_CANDIDATES]).fetchall()
-            rows = [r for r in fetched if skip is None or not skip(r[0], self._class_name[r[6]])]
+            cursor = db.execute(sql, [expression, *scope[1], len(text)])
+            try:
+                rows = []
+                for r in cursor:
+                    if py_spans is not None and (r[8] is None or not _in_spans(r[8], py_spans)):
+                        continue
+                    if skip is not None and skip(r[0], self._class_name[r[6]]):
+                        continue
+                    rows.append(r)
+                    if len(rows) >= FUZZY_CANDIDATES:
+                        break
+            finally:
+                cursor.close()
             if rows or len(groups) == 1:
                 break
         ordered = " ".join(sorted(words))
@@ -799,14 +873,14 @@ class SqliteStore:
     def links(self, kind: str, bases: Sequence[str], attrs: bool = True) -> dict[str, list[Link]]:
         return self._call("links", kind, bases, attrs)
 
-    def by_name(self, texts: Sequence[str]) -> dict[str, list[Hit]]:
-        return self._call("by_name", texts)
+    def by_name(self, texts: Sequence[str], within: str | Sequence[str] | None = None) -> dict[str, list[Hit]]:
+        return self._call("by_name", texts, within)
 
-    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | None) -> list[Hit]:
+    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | Sequence[str] | None = None) -> list[Hit]:
         """See :meth:`omnitax.store.Store.search`.  The rules of a search are here, for every store (a server calls this): ``ValueError`` for a ``match``
         that is none of :data:`~omnitax.store.MATCHES`, a ``limit`` that is not a number from 1 to :data:`MAX_SEARCH`, a ``text`` over
-        :data:`~omnitax.store.MAX_QUERY` characters, a rank or name class the taxonomy does not have, a ``within`` that is no node (an alias is
-        followed), and fuzzy search without its index.  No ``classes`` (also an empty list) means all."""
+        :data:`~omnitax.store.MAX_QUERY` characters, a rank or name class the taxonomy does not have, a ``within`` id that is no node (an alias is
+        followed), and fuzzy search without its index.  No ``classes`` or ``within`` (also an empty list) means all."""
         if match not in MATCHES:
             raise ValueError(f"match is one of {', '.join(MATCHES)}")
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_SEARCH:

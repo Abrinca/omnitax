@@ -137,10 +137,11 @@ The same name can name two taxa: *Morus* is the mulberry genus (3497) and the ga
 
 ```python
 ncbi.lookup(["Morus"])                                                   # {"Morus": [Taxon 3497, Taxon 37577]}: all of them, never a guess
+ncbi.lookup(["Morus"], within="33090")                                   # {"Morus": [Taxon 3497]}: restricted to Viridiplantae (one or several subtrees)
 ncbi.search("Morus <birds>", match="exact", classes=["unique name"])     # the unique name finds one: 37577
 ```
 
-A name that names two taxa is *ambiguous* everywhere in omnitax: `omnitax annotate --by name` leaves it empty (or takes the best with `--ambiguous first`: the
+A name that names two taxa is *ambiguous* everywhere in omnitax: `omnitax annotate --by name` leaves it empty (unless `--within` restricts the search to clades where only one of them sits, or `--ambiguous first` takes the best: the
 ranking first, then the smaller id) and counts it.
 
 ## 7. Accessions: accession2taxid and assembly summaries

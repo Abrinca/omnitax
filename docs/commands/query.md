@@ -2,9 +2,9 @@
 
 ```text
 omnitax list                                      [WHERE]
-omnitax lookup    ID_OR_NAME...                   [WHERE]
+omnitax lookup    ID_OR_NAME... [--within ID,...]...   [WHERE]
 omnitax lineage   ID... [--standard]              [WHERE]
-omnitax search    TEXT [--match exact|prefix|substring|fuzzy] [--rank RANK] [--class CLASS]... [--within ID] [--limit N]   [WHERE]
+omnitax search    TEXT [--match exact|prefix|substring|fuzzy] [--rank RANK] [--class CLASS]... [--within ID,...]... [--limit N]   [WHERE]
 omnitax link      KEY... [--kind KIND] [--gca-gcf] [--source LABEL]...   [WHERE]
 omnitax translate ID... --to NAME [--weight leaf|genome] [--gca-gcf] [--source LABEL]... [--to-source LABEL]... [--to-overlay FILE] [--via KIND]... [--cap | --no-cap] [--ranks RANKS|gtdb] [--exclude IDS|uninformative]... [--formal] [--details] [--threshold T | --top P] [--min-informative F|off]  [WHERE]
 ```
@@ -20,14 +20,14 @@ stderr, nothing else on one line); wrong options give 2.
   entries as JSON: for each file its URL or path, size, sha256 and whether it matched the publisher's checksum
   (see [provenance](build.md#provenance)).
 - **`lookup`**: each argument is an id (an old, merged id gives the current node) or an exact name,
-  synonyms included. Columns: `id`, `name`, `rank`, `parent`. For a merged id a line on stderr says so (`omnitax: merged: 13137 is now 28248`); the table and the exit status are as for any other id. To tell deleted ids from unknown ones, use [`annotate --add status`](annotate.md).
+  synonyms included. Columns: `id`, `name`, `rank`, `parent`. `--within ID,...` (comma separated, repeatable) keeps only those nodes and their descendants, resolving homonyms across clades. For a merged id a line on stderr says so (`omnitax: merged: 13137 is now 28248`); the table and the exit status are as for any other id. To tell deleted ids from unknown ones, use [`annotate --add status`](annotate.md).
 - **`lineage`**: the lineage of each id, root first: `query`, `id`, `name`, `rank` (for a merged id the `query` is the id you asked and the lines are those of the node it leads to; stderr says so, as for `lookup`). `--standard` gives
   one line per standard rank (domain to species), empty where the lineage has none.
 - **`search`**: autocomplete: names that equal `TEXT` and, by `--match`, that start with it or have a word that does (`prefix`,
   the default: `sapiens` finds *Homo sapiens*, `e. coli` *Escherichia coli*), contain it (`substring`) or resemble it
   (`fuzzy`, tolerating typos such as `escherichia colli`), best first (the [ranking](../guides/python-api.md#search)).
   The output has the `matched` name and its `class` besides the taxon; `--rank species` keeps one rank and `--class name`
-  (repeatable) only names of that class; `--within ID` only the node and its descendants (`name` is the scientific name; the available ones are in the error of an unknown one).
+  (repeatable) only names of that class; `--within ID,...` (comma separated, repeatable, e.g. `--within 2,2157,4751`) only those nodes and their descendants (`name` is the scientific name; the available ones are in the error of an unknown one).
   Without `--class`, authorities (`Name Author, 1870`) only match exactly. A trailing space ends the last word.
 - **`link`**: taxa by key: genomes by accession by default (`GCF_000005845.2`, `RS_GCF_...`, any case: the `key`
   asked, the accession it `found`, the `source`, and `id`, `name`, `rank` of the taxon and the `link_name` (the organism)).

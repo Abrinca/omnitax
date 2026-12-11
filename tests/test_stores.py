@@ -130,9 +130,9 @@ def test_search_agrees_with_the_reference(stores, reference, match, cap, monkeyp
         for rank, classes in ((None, None), ("species", None), (None, ["name"]), ("strain", ["equivalent name", "authority"]), (None, ["synonym", "unique name"]), (None, ["authority"]), ("species", ["authority", "synonym"])):
             for limit in (1, 10):
                 assert stores["sqlite"].search(text, rank, match, limit, classes, None) == reference.search(text, rank, match, limit, classes, None), (text, rank, classes, limit)
-        for within in ("3", "2", "c0"):  # inside a subtree, also with a rank
-            for rank in (None, "species"):
-                assert stores["sqlite"].search(text, rank, match, 10, None, within) == reference.search(text, rank, match, 10, None, within), (text, rank, within)
+        for within in ("3", "2", "c0", ["4", "7"], ["A", "7"], ["2", "4"], []):  # inside one or several subtrees, also with rank, classes and limit
+            for rank, classes, limit in ((None, None, 10), ("species", None, 1), (None, ["authority"], 1), (None, ["authority", "synonym"], 10), (None, ["name"], 1)):
+                assert stores["sqlite"].search(text, rank, match, limit, classes, within) == reference.search(text, rank, match, limit, classes, within), (text, rank, classes, limit, within)
 
 
 def test_the_server_searches_as_the_file_does(stores, reference) -> None:
@@ -140,7 +140,10 @@ def test_the_server_searches_as_the_file_does(stores, reference) -> None:
         for match in ("exact", "prefix", "substring"):
             compare(stores, lambda s, text=text, match=match: s.search(text, None, match, 10, None, None))
         compare(stores, lambda s, text=text: s.search(text, "species", "prefix", 10, ["name", "synonym"], "2"))
+        compare(stores, lambda s, text=text: s.search(text, None, "prefix", 10, None, ["4", "7", "m2"]))
     assert compare(stores, lambda s: s.by_name(["Three", "escherichia coli", "x"])) == reference.by_name(["Three", "escherichia coli", "x"])
+    for within in ("3", ["4", "7"], ["B", "7"], ["m2"], []):
+        assert compare(stores, lambda s, w=within: s.by_name(["Three", "Four", "Seven", "escherichia coli", "Cinco", "x"], w)) == reference.by_name(["Three", "Four", "Seven", "escherichia coli", "Cinco", "x"], within)
 
 
 def same_outcome(stores, call):
@@ -178,7 +181,7 @@ def test_lineages_leave_the_attributes_out_when_asked_to_in_every_store(stores) 
 def test_fuzzy_search_agrees(stores) -> None:
     found = same_outcome(stores, lambda s: s.search("thre", None, "fuzzy", 10, None, None))
     assert [h.rec.id for h in found][:1] == ["3"]
-    for rank, classes, within in ((None, None, None), ("species", None, None), (None, ["synonym"], None), (None, None, "2"), (None, None, "B"), ("strain", ["name", "equivalent name"], "3")):
+    for rank, classes, within in ((None, None, None), ("species", None, None), (None, ["synonym"], None), (None, None, "2"), (None, None, "B"), (None, None, ["4", "m2", "7"]), ("strain", ["name", "equivalent name"], "3")):
         same_outcome(stores, lambda s, a=(rank, classes, within): s.search("escherichai coli", a[0], "fuzzy", 10, a[1], a[2]))
     assert [h.rec.id for h in same_outcome(stores, lambda s: s.search("escherichai coli", None, "fuzzy", 10, None, None))][:1] != []
 
@@ -186,8 +189,10 @@ def test_fuzzy_search_agrees(stores) -> None:
 def test_search_arguments_mean_the_same_in_every_store(stores) -> None:
     plain = same_outcome(stores, lambda s: s.search("t", None, "prefix", 10, None, None))
     assert plain and same_outcome(stores, lambda s: s.search("t", None, "prefix", 10, [], None)) == plain  # no classes (an empty list too) is no filter
+    assert same_outcome(stores, lambda s: s.search("t", None, "prefix", 10, None, [])) == plain  # an empty within list is no filter
     inside = same_outcome(stores, lambda s: s.search("f", None, "prefix", 10, None, "3"))
     assert inside and same_outcome(stores, lambda s: s.search("f", None, "prefix", 10, None, "B")) == inside  # an alias of a node is the node
+    assert same_outcome(stores, lambda s: s.search("f", None, "prefix", 10, None, ["B", "4"])) == inside  # nested clades are unioned without duplicates
     assert same_outcome(stores, lambda s: s.search("", None, "prefix", 10, None, None)) == []
     assert len(same_outcome(stores, lambda s: s.search("e", None, "prefix", 100, None, None))) > 1
 
@@ -198,6 +203,10 @@ def test_search_arguments_mean_the_same_in_every_store(stores) -> None:
         ("t", "genus-no", "prefix", 10, None, None),  # a rank the taxonomy has not
         ("t", None, "prefix", 10, ["no such class"], None),
         ("t", None, "prefix", 10, None, "nope"),  # a node that is none
+        ("t", None, "prefix", 10, None, ""),  # an empty id
+        ("t", None, "prefix", 10, None, ["3", ""]),  # an empty id inside a list (must not raise OlderServer)
+        ("t", None, "prefix", 10, None, ["3", "nope"]),  # one valid and one unknown node
+        ("t", None, "prefix", 10, None, ["3", "C"]),  # one valid and one deleted id
         ("t", None, "prefix", 10, None, "C"),  # a deleted id
         ("t", None, "regex", 10, None, None),
         ("t", None, "prefix", 0, None, None),
@@ -207,6 +216,34 @@ def test_search_arguments_mean_the_same_in_every_store(stores) -> None:
 )
 def test_a_search_that_is_refused_is_refused_by_every_store(stores, arguments) -> None:
     assert isinstance(same_outcome(stores, lambda s: s.search(*arguments)), ValueError)
+
+
+@pytest.mark.parametrize("within", ["nope", "", ["3", ""], ["3", "nope"], "C", ["3", "C"]])
+def test_by_name_with_unknown_within_is_refused_by_every_store(stores, within) -> None:
+    assert isinstance(same_outcome(stores, lambda s: s.by_name(["Three"], within)), ValueError)
+    assert isinstance(same_outcome(stores, lambda s: s.by_name([], within)), ValueError)
+
+
+def test_many_thousands_of_disjoint_within_spans_stay_fast_and_under_sqlite_variable_limit(tmp_path, monkeypatch) -> None:
+    """16,500+ disjoint spans (> 32,766 / 2 SQL variables) work in ``by_name``, ``_small`` and ``MAX_SQL_SPANS`` paths."""
+    nodes = [Rec("000000", None, "no rank", "root")] + [Rec(f"{i:06d}", "000000", "species", f"Species {i}") for i in range(1, 33_201)]
+    path = tmp_path / "big.sqlite"
+    write_taxonomy(path, Rows(nodes), "custom", "big", fuzzy=True)
+    panel = [f"{i:06d}" for i in range(1, 33_200, 2)]  # 16,600 disjoint single-node spans!
+    assert len(panel) * 2 > 32_766
+    import contextlib
+
+    with contextlib.closing(SqliteStore(path)) as store:
+        found = store.by_name(["Species 1", "Species 2", "Species 33199", "Species 33200"], panel)
+        assert {k: [h.rec.id for h in v] for k, v in found.items()} == {"Species 1": ["000001"], "Species 33199": ["033199"]}
+        # Covered nodes (16,600) < SMALL (20,000): exercises json_each CTE in _small
+        expected = ["003319", "033191", "033193", "033195", "033197", "033199"]
+        assert [h.rec.id for h in store.search("species 3319", None, "prefix", 6, None, panel)] == expected
+        # Fuzzy path: exercises py_spans bisect filtering in _fuzzy_scored
+        assert "033199" in [h.rec.id for h in store.search("speces 33199", None, "fuzzy", 5, None, panel)]
+        # SMALL = 0: exercises py_spans bisect filtering in non-_small tiers
+        monkeypatch.setattr("omnitax.sqlite.SMALL", 0)
+        assert [h.rec.id for h in store.search("species 3319", None, "prefix", 6, None, panel)] == expected
 
 
 def test_long_texts_are_ids_that_do_not_exist_and_a_search_text_has_a_limit(stores) -> None:

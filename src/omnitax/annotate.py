@@ -8,7 +8,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from itertools import batched
 
-from .core import Linked, Status, Taxon, Taxonomy, lineage_text
+from .core import Ids, Linked, Status, Taxon, Taxonomy, lineage_text
 from .store import GENOME, GTDB_RANKS, Rec, Unsupported
 
 log = logging.getLogger("omnitax")
@@ -38,16 +38,19 @@ def column_names(header: Sequence[str], add: Sequence[str], prefix: str | None =
     return [f"{prefix}{c}" if prefix is not None else f"omnitax_{c}" if c in header else c for c in add]
 
 
-def check(tax: Taxonomy, by: str = "id", add: Sequence[str] = ("id", "name", "rank"), ambiguous: str = "empty") -> None:
+def check(tax: Taxonomy, by: str = "id", add: Sequence[str] = ("id", "name", "rank"), ambiguous: str = "empty", within: Ids | None = None) -> list[str] | None:
     """Refuse options that ``annotate`` cannot work with (``annotate`` is a generator: it only does so when the first row is asked for)."""
     if by not in BY or ambiguous not in ("empty", "first"):
         raise ValueError(f"by is one of {', '.join(BY)}; ambiguous is empty or first")
     if "status" in add and by != "id":
         raise ValueError("the status column is for --by id (what an id is: current, merged, deleted or not found)")
+    if within is not None and by != "name":
+        raise ValueError("within is for --by name")
     if bad := [c for c in add if c not in COLUMNS and c not in tax.ranks]:
         raise ValueError(f"cannot add {', '.join(bad)}: the columns are {', '.join(COLUMNS)} and the ranks of the taxonomy ({', '.join(tax.ranks)})")
     if "status" in add:
         tax.store.aliases(["0"])  # a server too old to list deleted ids says so now, before a header is written
+    return tax._within_ids(within)
 
 
 def annotate(
@@ -63,15 +66,17 @@ def annotate(
     kind: str = GENOME,
     batch: int = 1000,
     fill: bool = False,
+    within: Ids | None = None,
+    _checked_scope: tuple[list[str] | None] | None = None,
 ) -> Iterator[list[str]]:
     """Each of ``rows`` with ``add`` appended, for the taxon its ``column`` (counting from 0) holds: ``by="id"`` its id (an old,
-    merged id gives the current node; the ``status`` column says what the id is), ``"name"`` its exact name (``Taxonomy.lookup``) or ``"link"`` a key of the ``kind`` given (``Taxonomy.links``, default ``genome``:
+    merged id gives the current node; the ``status`` column says what the id is), ``"name"`` its exact name (``Taxonomy.lookup``, restricted to ``within`` when given) or ``"link"`` a key of the ``kind`` given (``Taxonomy.links``, default ``genome``:
     an assembly accession; with ``gca_gcf`` and ``sources``).  ``add``: ``id``, ``name``, ``rank``, ``lineage`` (ids, ``|``), ``lineage_string``
     (GTDB's ``d__...;s__...``; ``fill=True`` as in :meth:`Taxon.lineage_string`), ``status`` (``by="id"`` only: ``current``, ``merged``, ``deleted`` or ``not found``, see :meth:`Taxonomy.status`) or the name of a rank in the taxonomy (``genus``: the name of the ancestor of that rank).
     A value that is empty or names nothing gives empty cells; one that names several taxa (homonyms, or an accession of several
     versions or sources) gives empty cells too, or with ``ambiguous="first"`` those of the best.  How many were not found or ambiguous is logged
     (warning) when the rows are used up.  Rows are handled ``batch`` at a time."""
-    check(tax, by, add, ambiguous)
+    scope = _checked_scope[0] if _checked_scope is not None else check(tax, by, add, ambiguous, within)
     tally: Counter[str] = Counter()  # empty, missing, unclear, resolved, deleted
     merged = 0  # of the resolved ones: ids that are merged into another
     for block in batched(rows, batch):
@@ -82,7 +87,7 @@ def annotate(
             states = {s.id: s.status for s in statuses}
             found: dict[str, Taxon | None] = {s.id: s.taxon for s in statuses if s.taxon}
         else:
-            found = _resolve(tax, keys, by, ambiguous, sources, gca_gcf, kind)
+            found = _resolve(tax, keys, by, ambiguous, sources, gca_gcf, kind, scope)
         chains = tax.store.ancestors([t.id for t in found.values() if t], attrs=False) if any(found.values()) else {}
         for row in block:
             key = row[column].strip() if len(row) > column else ""
@@ -113,13 +118,14 @@ def _statuses(tax: Taxonomy, keys: list[str], needed: bool) -> list[Status]:
     return [Status(k, "not found" if t is None else "current" if t.id == k else "merged", t) for k, t in zip(keys, tax.many(keys), strict=True)]
 
 
-def _resolve(tax: Taxonomy, keys: list[str], by: str, ambiguous: str, sources: str | Sequence[str] | None, gca_gcf: bool, kind: str) -> dict[str, Taxon | None]:
+def _resolve(tax: Taxonomy, keys: list[str], by: str, ambiguous: str, sources: str | Sequence[str] | None, gca_gcf: bool, kind: str, scope: Sequence[str] | None = None) -> dict[str, Taxon | None]:
     """The taxon of each key that names one; ``None`` for a key that names several and ``ambiguous`` says empty; keys that name nothing are left out."""
     if by == "id":
         return {k: t for k, t in zip(keys, tax.many(keys), strict=True) if t}
     out: dict[str, Taxon | None] = {}
     if by == "name":
-        for key, hits in tax.lookup(keys).items():
+        hits_by_key = tax.lookup(keys) if scope is None else tax._lookup_scoped(keys, scope)
+        for key, hits in hits_by_key.items():
             out[key] = hits[0] if len(hits) == 1 or ambiguous == "first" else None
         return out
     links = tax.links(keys, kind, gca_gcf=gca_gcf, sources=sources)

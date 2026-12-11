@@ -131,6 +131,14 @@ class TestQueries:
     def test_search_within(self, capsys) -> None:
         assert {r[0] for r in _main(capsys, "search", "e", "--within", "561", "--limit", "50")[1][1:]} == {"561", "562", "564", "999", "83333"}
         assert _main(capsys, "search", "e", "--within", "9606")[1][1:] == []
+        # Multi-branch within: comma-separated (whitespace trimmed) and repeated flags
+        assert {r[0] for r in _main(capsys, "search", "h", "--within", "2157, 9605", "--limit", "50")[1][1:]} == {"2242", "9605", "9606"}
+        assert {r[0] for r in _main(capsys, "search", "h", "--within", "2157", "--within", "9605", "--limit", "50")[1][1:]} == {"2242", "9605", "9606"}
+        code, rows, err = _main(capsys, "search", "e", "--within", "561,nope")
+        assert code == 1 and rows == [] and "not found: nope" in err
+        for blank in ("", ","):
+            code, rows, err = _main(capsys, "search", "e", "--within", blank)
+            assert code == 1 and rows == [] and "--within needs a node id" in err
 
     def test_link_sources_on_the_command_line(self, capsys) -> None:
         code, rows, err = _main(capsys, "link", "-t", "multi:t", "GCF_000000002.1", "GCF_000000001.1")
@@ -143,6 +151,9 @@ class TestQueries:
         code, rows, _ = _main(capsys, "lookup", "562", "12", "Homo sapiens", "e. coli")
         assert code == 0 and rows[0] == ["id", "name", "rank", "parent"]
         assert rows[1:] == [["562", "Escherichia coli", "species", "561"], ["562", "Escherichia coli", "species", "561"], ["9606", "Homo sapiens", "species", "9605"], ["562", "Escherichia coli", "species", "561"]]
+        # lookup --within restricts both id and exact-name lookups and disambiguates homonyms
+        code, rows, err = _main(capsys, "lookup", "-t", "names:t", "--within", "10,13", "Morus", "14", "2")
+        assert code == 1 and [r[0] for r in rows[1:]] == ["10", "14"] and "not found: 2" in err
 
     def test_not_found_is_reported_and_exits_1(self, capsys) -> None:
         code, rows, err = _main(capsys, "lookup", "562", "424242", "nobody")

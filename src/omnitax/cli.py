@@ -80,13 +80,15 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--json", action="store_true", help="the full entries as JSON, with the provenance of every source file (URL or path, size, sha256, whether it matched the publisher's checksum)")
         if name in ("lookup", "lineage", "translate", "link"):
             command.add_argument("queries", nargs="+", metavar={"lookup": "ID_OR_NAME", "link": "KEY"}.get(name, "ID"))
+        if name == "lookup":
+            command.add_argument("--within", action="append", metavar="ID,...", help="look only at these nodes and below (comma separated, repeatable)")
         if name == "link":
             command.add_argument("--kind", default=GENOME, metavar="KIND", help="what the keys are: genome (assembly accessions), seq (sequence accessions, with or without a region ACC.start.stop), or the kind of a taxonomy (ncbi: its ids) [genome]")
         if name == "search":
             command.add_argument("text", metavar="TEXT")
             command.add_argument("--match", choices=MATCHES, default="prefix", help="exact: the whole name; prefix: names that start with TEXT, or a word of them does; substring: that contain it; fuzzy: that resemble it [prefix]")
             command.add_argument("--rank", metavar="RANK")
-            command.add_argument("--within", metavar="ID", help="look only at this node and below")
+            command.add_argument("--within", action="append", metavar="ID,...", help="look only at these nodes and below (comma separated, repeatable)")
             command.add_argument("--class", dest="name_class", action="append", metavar="CLASS", help="look only in names of this class (name is the scientific one; repeatable) [all, authorities only for exact]")
             command.add_argument("--limit", type=int, default=10, metavar="N")
         if name == "lineage":
@@ -136,6 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
     annotate.add_argument("--prefix", metavar="TEXT", help="put TEXT before the added column names [none; but omnitax_ before a name the table already has]")
     annotate.add_argument("--no-header", action="store_true", help="the first line is data")
     annotate.add_argument("--ambiguous", choices=("empty", "first"), default="empty", help="a name of several taxa, or a key of several links: leave empty, or take the best [empty]")
+    annotate.add_argument("--within", action="append", metavar="ID,...", help="for --by name: look only at these nodes and below (comma separated, repeatable)")
     annotate.add_argument("--kind", default=GENOME, metavar="KIND", help="for --by link: what the keys are (genome, seq, ncbi, ...) [genome]")
     annotate.add_argument("--gca-gcf", action="store_true", help="for --by link, genomes: GCA_ and GCF_ accessions of one number are one genome")
     annotate.add_argument("--source", action="append", metavar="LABEL", help="for --by link: use only this link source; repeat for several, best first")
@@ -297,11 +300,30 @@ def _taxon_row(taxon: Taxon, *front: object, back: tuple = ()) -> None:
     _row(*front, taxon.id, taxon.name, taxon.rank, taxon.parent_id, *back)
 
 
+def _within_arg(entries: Sequence[str] | None) -> list[str] | None:
+    if not entries:
+        return None
+    out: list[str] = []
+    for item in entries:
+        parts = [p.strip() for p in item.split(",") if p.strip()]
+        if not parts:
+            raise ValueError("--within needs a node id")
+        out.extend(parts)
+    return out
+
+
 def cmd_lookup(args: argparse.Namespace) -> int:
     missing = 0
+    within = _within_arg(args.within)
     with _connect(args) as tax:
+        scope = tax._within_ids(within)
+        by_id, by_name = tax.many(args.queries), tax._lookup_scoped(args.queries, scope)  # batched calls
+        if scope is not None:
+            allowed = set(scope)
+            distinct = list(dict.fromkeys(t.id for t in by_id if t is not None))
+            chains = tax.store.ancestors(distinct, attrs=False) if distinct else {}
+            by_id = [t if t is not None and any(r.id in allowed for r in chains.get(t.id, ())) else None for t in by_id]
         _row("id", "name", "rank", "parent")
-        by_id, by_name = tax.many(args.queries), tax.lookup(args.queries)  # two batched calls
         for query, taxon in zip(args.queries, by_id):
             found = taxon or next(iter(by_name.get(query, ())), None)
             if found is None:
@@ -333,8 +355,8 @@ def cmd_lineage(args: argparse.Namespace) -> int:
 
 def cmd_search(args: argparse.Namespace) -> int:
     with _connect(args) as tax:
+        hits = tax.search(args.text, rank=args.rank, match=args.match, limit=args.limit, classes=args.name_class, within=_within_arg(args.within), details=True)
         _row("id", "name", "rank", "parent", "matched", "class")
-        hits = tax.search(args.text, rank=args.rank, match=args.match, limit=args.limit, classes=args.name_class, within=args.within, details=True)
         for hit in hits:
             _taxon_row(hit.taxon, back=(hit.name, hit.name_class))
     return 0 if hits else 1
@@ -408,8 +430,9 @@ def cmd_annotate(args: argparse.Namespace) -> int:
             rows = csv.reader(chain([first], lines), delimiter=sep)
             header = None if args.no_header else next(rows)
             column = _column(args.column, header)
+            within = _within_arg(args.within)
             tax = stack.enter_context(_connect(args))
-            check(tax, args.by, add, args.ambiguous)  # before anything is written
+            scope = check(tax, args.by, add, args.ambiguous, within)  # before anything is written
             example = header if header is not None else next(rows, None)  # a column that the table does not have gives nothing but empty cells
             if example is not None and column >= len(example):
                 raise ValueError(f"column {column + 1} does not exist: the {'header' if header is not None else 'first row'} of {name} has {len(example)}")
@@ -419,7 +442,7 @@ def cmd_annotate(args: argparse.Namespace) -> int:
             writer = csv.writer(out, delimiter=sep, lineterminator="\n")
             if header is not None:
                 writer.writerow([*header, *column_names(header, add, args.prefix)])
-            writer.writerows(annotate(tax, rows, column, args.by, add, ambiguous=args.ambiguous, sources=args.source, gca_gcf=args.gca_gcf, kind=args.kind, fill=args.fill))
+            writer.writerows(annotate(tax, rows, column, args.by, add, ambiguous=args.ambiguous, sources=args.source, gca_gcf=args.gca_gcf, kind=args.kind, fill=args.fill, within=within, _checked_scope=(scope,)))
         except UnicodeDecodeError as error:
             raise ValueError(f"{name} is not UTF-8 text: {error}") from error
     return 0

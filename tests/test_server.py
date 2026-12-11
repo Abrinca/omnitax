@@ -59,6 +59,11 @@ class TestEndpoints:
         assert client.get("/ncbi:linked/links_under").status_code == 400  # an id is needed
         hits = self._post(client, "search", {"text": "e", "within": "12", "limit": 50})["hits"]  # 12: merged into 562, the answer is its subtree
         assert sorted(h[0] for h in hits) == ["562", "83333"] and self._post(client, "search", {"text": "e", "within": "nope"}) == {"error": "no node 'nope' to search within"}
+        multi = self._post(client, "search", {"text": "h", "within": ["2157", 9605], "limit": 50})["hits"]  # string + integer ids across two subtrees
+        assert {h[0] for h in multi} == {"2242", "9605", "9606"}
+        assert self._post(client, "search", {"text": "e", "within": []}) == self._post(client, "search", {"text": "e"})
+        by_name = self._post(client, "by_name", {"texts": ["Morus", "Homo sapiens"], "within": ["9", 3]}, taxonomy="names:t")
+        assert {k: [w[0] for w in v] for k, v in by_name["hits"].items()} == {"Morus": ["9"]} and by_name["within"] == ["9", "3"]
 
     def test_taxonomies_tell_where_they_came_from(self, client) -> None:
         entry = next(e for e in client.get("/taxonomies").json()["taxonomies"] if e["label"] == "ncbi:current")
@@ -95,6 +100,13 @@ class TestEndpoints:
             ("search", {"text": "a", "rank": "no such rank"}, 400),
             ("search", {"text": "a", "classes": ["no such class"]}, 400),
             ("search", {"text": "a", "within": "no such node"}, 400),
+            ("search", {"text": "a", "within": ["561", "no such node"]}, 400),
+            ("search", {"text": "a", "within": True}, 400),
+            ("search", {"text": "a", "within": [True]}, 400),
+            ("search", {"text": "a", "within": [str(i) for i in range(1001)]}, 400),
+            ("by_name", {"texts": ["a"], "within": "no such node"}, 400),
+            ("by_name", {"texts": ["a"], "within": ["561", "no such node"]}, 400),
+            ("by_name", {"texts": ["a"], "within": True}, 400),
             ("search", {"text": "a", "classes": "synonym"}, 400),
             ("search", {"text": "a", "match": 5}, 400),
             ("search", {"text": "a", "match": "regex"}, 400),
@@ -234,6 +246,62 @@ class TestRemoteStore:
         with pytest.raises(KeyError, match="no taxonomy 'silva'"):
             RemoteStore(store.client, "silva")
         assert store.kind == "ncbi" and store.version == "current"
+
+
+    def test_older_server_within_compatibility(self, ncbi_file) -> None:
+        """Against a 0.3.0-style server (string-only ``within`` on ``/search``, ``within`` ignored on ``/by_name``):
+        single-id ``search(within=...)`` works, multi-id ``search`` raises ``OlderServer``, and ``by_name(within=...)`` filters client-side."""
+        from omnitax.remote import OlderServer
+        from omnitax.store import Unsupported
+
+        client = client_for_app(create_app(ncbi_file))
+        send = client._client.send
+
+        def legacy_server(request, **kw):
+            if request.method == "POST" and request.url.path.endswith("/search"):
+                body = json.loads(request.content)
+                if isinstance(body.get("within"), list):
+                    import httpx
+
+                    return httpx.Response(400, json={"error": "'within' must be a string"}, request=request)
+            if request.method == "POST" and request.url.path.endswith("/by_name"):
+                body = json.loads(request.content)
+                stripped = json.dumps({"texts": body["texts"]}).encode()
+                request = client._client.build_request(request.method, request.url, content=stripped, headers={"content-type": "application/json"})
+            return send(request, **kw)
+
+        client._client.send = legacy_server
+        store = RemoteStore(client, "names:t")
+        # Single-id within (as str or 1-element list) sends a string over the wire and succeeds
+        assert [h.rec.id for h in store.search("morus", None, "prefix", 10, None, "9")] == ["9"]
+        assert [h.rec.id for h in store.search("morus", None, "prefix", 10, None, ["9"])] == ["9"]
+        # Multi-id within on search raises OlderServer (an Unsupported)
+        with pytest.raises(OlderServer, match="takes only one 'within' id") as err:
+            store.search("morus", None, "prefix", 10, None, ["9", "10"])
+        assert isinstance(err.value, Unsupported)
+        # by_name with within falls back to ancestors filtering when the server omits "within" in the response
+        found = store.by_name(["Morus", "Homo sapiens", "Escherichia coli K-12"], ["9", "13"])
+        assert {k: [h.rec.id for h in v] for k, v in found.items()} == {"Morus": ["9"], "Escherichia coli K-12": ["14"]}
+        with pytest.raises(ValueError, match="no node 'nope' to search within"):
+            store.by_name(["Morus"], ["9", "nope"])
+        store.close()
+
+    def test_within_over_max_batch_splits_and_matches_sqlite(self, ncbi_file, monkeypatch) -> None:
+        from omnitax.sqlite import SqliteStore
+
+        monkeypatch.setattr(server, "MAX_BATCH", 2)
+        remote = RemoteStore(client_for_app(create_app(ncbi_file)), "names:t")
+        local = SqliteStore(ncbi_file, "names:t")
+        within = ["2", "7", "10", "13"]  # 4 > max_batch (2)
+        for match, q in (("exact", "morus"), ("prefix", "c"), ("substring", "cherichia"), ("fuzzy", "escherchia")):
+            assert remote.search(q, None, match, 10, None, within) == local.search(q, None, match, 10, None, within), (match, q)
+        assert remote.by_name(["Morus", "Homo sapiens", "baker's yeast"], within) == local.by_name(["Morus", "Homo sapiens", "baker's yeast"], within)
+        with pytest.raises(ValueError, match="no node 'nope' to search within"):
+            remote.search("c", None, "prefix", 10, None, ["2", "7", "10", "nope"])
+        with pytest.raises(ValueError, match="no node 'nope' to search within"):
+            remote.by_name(["Morus"], ["2", "7", "10", "nope"])
+        remote.close()
+        local.close()
 
 
 class TestTheFile:

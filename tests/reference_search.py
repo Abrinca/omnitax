@@ -89,10 +89,19 @@ class ReferenceSearch:
         low, high = bisect_left(self.words, (first,)), bisect_left(self.words, (first + (END if not space else "\0"),))
         return [self.entries[i] for _, i in self.words[low:high]]
 
-    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | None) -> list[Hit]:
+    def _inside(self, within: str | Sequence[str] | None) -> set[str] | None:
+        ids = [within] if isinstance(within, str) else list(within or ())
+        if not ids:
+            return None
+        inside: set[str] = set()
+        for raw in ids:
+            inside |= self.subtree(self.resolve(raw) or raw)
+        return inside
+
+    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | Sequence[str] | None = None) -> list[Hit]:
         query = query_text(text)
         found: dict[str, Hit] = {}
-        inside = self.subtree(self.resolve(within) or within) if within else None
+        inside = self._inside(within)
 
         def take(entries: Iterable[Entry], exact: bool = False) -> None:
             candidates = [e for e in entries if (rank is None or e.rank == rank) and (inside is None or e.node in inside) and (e.cls in classes if classes else exact or e.cls != "authority") and e.node not in found]
@@ -115,13 +124,15 @@ class ReferenceSearch:
             take(e for e in self.entries if query in e.lc and e.cls != "authority")
         return list(found.values())
 
-    def by_name(self, texts: Sequence[str]) -> dict[str, list[Hit]]:
+    def by_name(self, texts: Sequence[str], within: str | Sequence[str] | None = None) -> dict[str, list[Hit]]:
+        inside = self._inside(within)
         out: dict[str, list[Hit]] = {}
         for text in texts:
             if query := normalize(text):
                 best: dict[str, Entry] = {}
                 for e in sorted(self.range(query, query), key=Entry.sort_key):
-                    best.setdefault(e.node, e)
+                    if inside is None or e.node in inside:
+                        best.setdefault(e.node, e)
                 if best:
                     out[text] = [Hit(self.nodes[e.node], e.name, e.cls) for e in best.values()]
         return out

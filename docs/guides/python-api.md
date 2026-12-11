@@ -57,7 +57,7 @@ ncbi.lineages(["562", "12", "nope"], ranks=omnitax.GTDB_RANKS)   # one slot per 
 ncbi.names_of(["562", "12", "nope"]) # one batch; each entry is t.names, None for unknown or deleted
 ncbi.roots()                          # the nodes without a parent: [life] for OTT, one for NCBI (GTDB, SILVA, Greengenes get a root of their own)
 ncbi.status(["562", "12", "nope"])   # one batch: what each id is (see below)
-ncbi.lookup(["Homo sapiens", "Morus"])   # {name: [Taxon, ...]}: the nodes each name names exactly (Morus: several)
+ncbi.lookup(["Homo sapiens", "Morus"])   # {name: [Taxon, ...]}: the nodes each name names exactly (Morus: several; within= restricts to subtrees)
 ncbi.of_rank("genus")                # every node of a rank, streamed
 ncbi.meta["genetic_codes"][str(t.attrs["genetic_code"])]   # tables about the taxonomy (NCBI: divisions, genetic codes)
 ```
@@ -100,7 +100,8 @@ first.id, first.old.name, first.new.name     # ('1001065', 'Mammillaria', 'Coche
 
 ```python
 ncbi.search("escherichia coli", rank="species", match="fuzzy", limit=5)
-ncbi.search("e. coli", within="2")                   # only below a node (Bacteria): an id or a Taxon
+ncbi.search("e. coli", within="2")                           # only below a node (Bacteria): an id or a Taxon
+ncbi.search("bacillus", within=["2", "2157", "4751"])        # or several subtrees (Bacteria, Archaea, Fungi)
 ncbi.search("sapiens", classes=["name", "common name"], details=True)   # [Match(taxon, name, name_class)]
 ```
 
@@ -113,7 +114,7 @@ ncbi.search("sapiens", classes=["name", "common name"], details=True)   # [Match
 | `"substring"` | then names that contain it (needs a word of three letters or more and the trigram index; otherwise it behaves as `prefix`) |
 | `"fuzzy"` | then names that resemble it (typos) |
 
-Case, diacritics and whitespace do not matter, `_` `-` and brackets are blanks, quotes are dropped. Empty text finds nothing, text over 200 characters is an error, and a trailing space ends the last word (`homo ` finds what follows *Homo*, not the genus itself). Without `classes`, an exact match looks in all name classes and the others in all but `authority` (NCBI's 1.2 million "Name Author, 1870" names are noise for autocomplete). Authorities are found by an exact match and by the start of the name, not by a word inside it or a substring. A substring needs a word of three characters or more that is not only digits (`1234` does not find `strain 91234`). `rank=` and `classes=` restrict the search; an unknown rank or class is a `ValueError` (`ncbi.ranks` and `ncbi.name_classes` list them). Substring and fuzzy search need the trigram index (`fuzzy=True`, the default of `save` and `build`). Search always runs within one taxonomy. The ordering rules are in the [design](../project/design.md#consensus-lca-and-translation).
+Case, diacritics and whitespace do not matter, `_` `-` and brackets are blanks, quotes are dropped. Empty text finds nothing, text over 200 characters is an error, and a trailing space ends the last word (`homo ` finds what follows *Homo*, not the genus itself). Without `classes`, an exact match looks in all name classes and the others in all but `authority` (NCBI's 1.2 million "Name Author, 1870" names are noise for autocomplete). Authorities are found by an exact match and by the start of the name, not by a word inside it or a substring. A substring needs a word of three characters or more that is not only digits (`1234` does not find `strain 91234`). `rank=`, `classes=` and `within=` (one id or `Taxon`, or an iterable of them; an unknown id is a `KeyError`) restrict the search; an unknown rank or class is a `ValueError` (`ncbi.ranks` and `ncbi.name_classes` list them). `lookup(names, within=...)` takes the same `within=` filter to disambiguate homonyms across clades. Substring and fuzzy search need the trigram index (`fuzzy=True`, the default of `save` and `build`). Search always runs within one taxonomy. The ordering rules are in the [design](../project/design.md#consensus-lca-and-translation).
 
 ## LCA and consensus
 
@@ -256,7 +257,7 @@ for row in annotate(ncbi, rows, column=1, by="id", add=("name", "genus", "lineag
     print(row)      # ['sample1', '562', 'Escherichia coli', 'Escherichia', 'd__Bacteria;p__Pseudomonadota;...']
 ```
 
-`by` is `"id"` (the column `status` is added with `add=("status",)`), `"name"` (exact, as `lookup`) or `"link"` (keys of `kind=`, genome accessions by default, with `sources=` and `gca_gcf=`). A value that names nothing, or several taxa (`ambiguous="empty"`, or `"first"` for the best), gives empty cells, and the count is logged.
+`by` is `"id"` (the column `status` is added with `add=("status",)`), `"name"` (exact, as `lookup`, with optional `within=` to restrict to one or more subtrees) or `"link"` (keys of `kind=`, genome accessions by default, with `sources=` and `gca_gcf=`). A value that names nothing, or several taxa (`ambiguous="empty"`, or `"first"` for the best), gives empty cells, and the count is logged.
 
 ## Copies and exports
 

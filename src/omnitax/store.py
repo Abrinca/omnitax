@@ -141,11 +141,11 @@ class Store(Protocol):
         """Children of each id (ids without children are left out)."""
         ...
 
-    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | None) -> list[Hit]:
+    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | Sequence[str] | None = None) -> list[Hit]:
         """Nodes by name, each once, best first (see :meth:`omnitax.core.Taxonomy.search` for the
         ranking).  ``text`` is compared as :func:`query_text` makes it; empty gives nothing.  ``classes``
         are the name classes to look in; ``None``: all for an exact match, else all but authorities.
-        ``within``: the id of a node (a current one) whose subtree, itself included, is searched."""
+        ``within``: an id or ids of nodes (aliases are followed) whose subtrees, themselves included, are searched."""
         ...
 
     def subtree(self, id: str) -> Iterator[tuple[Rec, bool]]:
@@ -157,9 +157,10 @@ class Store(Protocol):
         """Every node of a rank (streamed: NCBI has 2.5 million species)."""
         ...
 
-    def by_name(self, texts: Sequence[str]) -> dict[str, list[Hit]]:
+    def by_name(self, texts: Sequence[str], within: str | Sequence[str] | None = None) -> dict[str, list[Hit]]:
         """The nodes each text names exactly (compared as :func:`query_text` makes it, any class), each once, best
-        first, as :meth:`search` with ``match="exact"`` would give them but for many texts at once; texts that name nothing are left out."""
+        first, as :meth:`search` with ``match="exact"`` would give them but for many texts at once; ``within`` restricts
+        to the subtrees of one or more nodes (as in :meth:`search`); texts that name nothing are left out."""
         ...
 
     def names(self, ids: Sequence[str]) -> dict[str, list[tuple[str, str]]]:

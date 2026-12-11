@@ -53,6 +53,12 @@ def test_by_name_is_exact_and_homonyms_are_ambiguous(names, caplog) -> None:
     assert out == [["2", "species"], ["2", "species"], ["", ""], ["13", "species"], ["7", "species"], ["3", "genus"], ["", ""]]  # Morus names two nodes
     assert "7 rows, 5 resolved, 1 names not found, 1 ambiguous" in caplog.text
     assert [r[1] for r in annotate(names, [["Morus"]], by="name", add=("id",), ambiguous="first")] == ["9"]  # the best: equal names, so the smaller id (by number)
+    # within restricts --by name to selected branches, resolving cross-clade homonyms
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="omnitax"):
+        scoped = [r[1:] for r in annotate(names, [["Morus"], ["E. coli"], ["bakers yeast"], ["Homo sapiens"]], by="name", add=("id", "rank"), within=["7", "10", "13"])]
+    assert scoped == [["10", "genus"], ["13", "species"], ["7", "species"], ["", ""]]
+    assert "4 rows, 3 resolved, 1 names not found, 0 ambiguous" in caplog.text
 
 
 def test_by_genome_with_versions_and_sources(backend) -> None:
@@ -77,6 +83,10 @@ def test_bad_options(ncbi) -> None:
         list(annotate(ncbi, [["1"]], add=("nope",)))
     with pytest.raises(ValueError, match="by is one of"):
         list(annotate(ncbi, [["1"]], by="rank"))
+    with pytest.raises(ValueError, match="within is for --by name"):
+        list(annotate(ncbi, [["562"]], by="id", within="2"))
+    with pytest.raises(KeyError):
+        list(annotate(ncbi, [["Escherichia coli"]], by="name", within=["2", "nope"]))
 
 
 def test_rows_are_looked_up_a_batch_at_a_time(ncbi, monkeypatch) -> None:
@@ -116,6 +126,14 @@ class TestCommand:
         out = tmp_path / "out.csv"
         assert cli.main(["annotate", "--by", "name", "--no-header", "--add", "id,species", "-o", str(out)]) == 0
         assert out.read_text().splitlines() == ["Escherichia coli,1,562,Escherichia coli", "Homo sapiens,2,9606,Homo sapiens"] and capsys.readouterr().out == ""
+        monkeypatch.setattr("sys.stdin", io.StringIO("Morus,1\nEscherichia coli,2\nHomo sapiens,3\n"))
+        scoped = tmp_path / "scoped.csv"
+        assert cli.main(["annotate", "-t", "names:t", "--by", "name", "--within", "10,13", "--no-header", "--add", "id", "-o", str(scoped)]) == 0
+        assert scoped.read_text().splitlines() == ["Morus,1,10", "Escherichia coli,2,13", "Homo sapiens,3,"]
+        bad_out = tmp_path / "bad.csv"
+        monkeypatch.setattr("sys.stdin", io.StringIO("562,1\n"))
+        assert cli.main(["annotate", "--by", "id", "--within", "2", "--no-header", "-o", str(bad_out)]) == 1
+        assert "within is for --by name" in capsys.readouterr().err and not bad_out.exists()
 
     def test_the_delimiter_can_be_given_and_a_missing_column_is_an_error(self, tmp_path, capsys) -> None:
         table = tmp_path / "t.txt"

@@ -40,7 +40,7 @@ def tree(backend):
 
 def test_lookup_and_aliases(ncbi) -> None:
     assert ncbi[562] == ncbi["562"] and ncbi[562] is not ncbi["562"]
-    assert ncbi.get("nope") is None and "562" in ncbi and "nope" not in ncbi
+    assert ncbi.get("nope") is None and "562" in ncbi and "nope" not in ncbi and True not in ncbi and None not in ncbi
     with pytest.raises(KeyError):
         ncbi["nope"]
     assert [t and t.id for t in ncbi.many([562, "12", "777", 9606])] == ["562", "562", None, "9606"]
@@ -233,10 +233,63 @@ def test_search_within_a_subtree(names, ncbi) -> None:
     assert found(names, "sapiens", within="4") == ["4"] and found(names, "e. coli", within="13") == ["13", "14"] and found(names, "e", within="13", rank="strain") == ["14"]
     assert found(names, "coli", within="13", match="exact") == [] and found(names, "cherichia c", match="substring", within="14") == ["14"]
     assert found(names, "homo", within="1") == found(names, "homo") and found(names, "homo", within="9") == []
+    assert found(names, "homo", within=()) == found(names, "homo")  # an empty iterable is no filter
+    # Multiple branches (ids, ints, Taxon objects, overlapping clades, fuzzy)
+    assert found(names, "morus", within=["9"]) == ["9"] and found(names, "morus", within=["10"]) == ["10"]
+    assert found(names, "morus", within=["9", "10"]) == found(names, "morus")
+    assert found(names, "c", within=[names["7"], 13], limit=20) == ["13", "7", "14"]  # unified ranking across branches: species (13, 7) before strain (14)
+    assert [t.id for t in ncbi.search("escherichia colli", match="fuzzy", within=["561", "9605"])][:1] == ["562"]
+    assert ncbi.search("homo sapeins", match="fuzzy", within=["561", "2242"]) == []
+    assert [t.id for t in ncbi.search("homo sapeins", match="fuzzy", within=["561", "9605"])][:1] == ["9606"]
     with pytest.raises(KeyError):
         names.search("homo", within="nope")
+    with pytest.raises(KeyError):
+        names.search("homo", within=["2", "nope"])
+    with pytest.raises(ValueError, match="belongs to"):
+        names.search("homo", within=ncbi["2"])  # a Taxon from another taxonomy is refused even if its id exists here
+    with pytest.raises(TypeError, match="bool"):
+        names.search("homo", within=True)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="bool"):
+        names.search("homo", within=[False])  # type: ignore[list-item]
     inside = ncbi.search("e", within="561", limit=50)
     assert {t.id for t in inside} == {"561", "562", "564", "999", "83333"} and "9606" not in {t.id for t in ncbi.search("h", within="9605")} - {"9606"}
+
+
+def test_within_revalidates_taxon_after_hot_reload(tmp_path) -> None:
+    from omnitax.dbwrite import write_taxonomy
+    from omnitax.store import Rec, Rows
+
+    path = tmp_path / "hot.sqlite"
+    write_taxonomy(path, Rows([Rec("1", None, "no rank", "root"), Rec("2", "1", "genus", "Old"), Rec("3", "1", "genus", "Target")]), "custom", "t")
+    with omnitax.open(path) as tax:
+        t2 = tax["2"]
+        # Replace file: delete "2"
+        write_taxonomy(path, Rows([Rec("1", None, "no rank", "root"), Rec("3", "1", "genus", "Target")], aliases=[("2", None)]), "custom", "t")
+        with pytest.raises(KeyError):
+            tax.search("target", within=t2)
+        with pytest.raises(KeyError):
+            tax.lookup(["Target"], within=t2)
+        # Replace file: merge "2" -> "3"
+        write_taxonomy(path, Rows([Rec("1", None, "no rank", "root"), Rec("3", "1", "genus", "Target")], aliases=[("2", "3")]), "custom", "t")
+        assert [t.id for t in tax.search("target", within=t2)] == ["3"]
+        assert [t.id for t in tax.lookup(["Target"], within=t2)["Target"]] == ["3"]
+
+
+def test_lookup_within_disambiguates_homonyms(names, ncbi) -> None:
+    assert {k: [t.id for t in v] for k, v in names.lookup(["Morus", "Homo sapiens", "baker's yeast"]).items()} == {
+        "Morus": ["9", "10"], "Homo sapiens": ["2"], "baker's yeast": ["7"],
+    }
+    # Restricting to yeast (7), angiosperm Morus (10), and E. coli (13) drops bird Morus (9) and Homo sapiens (2)
+    scoped = names.lookup(["Morus", "Homo sapiens", "baker's yeast", "Escherichia coli str. K-12"], within=["7", 10, names["13"]])
+    assert {k: [t.id for t in v] for k, v in scoped.items()} == {
+        "Morus": ["10"], "baker's yeast": ["7"], "Escherichia coli str. K-12": ["14"],
+    }
+    assert names.lookup(["Morus"], within=()) == names.lookup(["Morus"])
+    assert ncbi.lookup(["Escherichia coli"], within="12")["Escherichia coli"][0].id == "562"  # merged alias in within
+    with pytest.raises(KeyError):
+        names.lookup(["Morus"], within=["9", "nope"])
+    with pytest.raises(KeyError):
+        names.lookup([], within="nope")
 
 
 def test_substring_needs_a_word_of_three_letters(names) -> None:

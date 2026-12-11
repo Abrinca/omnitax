@@ -270,20 +270,35 @@ def _names(store: SqliteStore, body: dict[str, Any]) -> Any:
     return {"names": store.names(_strings(body, "ids"))}
 
 
+def _within(body: dict[str, Any]) -> list[str] | None:
+    within = body.get("within")
+    if within is None or within == []:
+        return None
+    if isinstance(within, list):
+        if len(within) > MAX_BATCH:
+            raise RequestError(f"at most {MAX_BATCH} 'within' ids per request")
+        return [_text(v, "every one of 'within'", empty=True) for v in within]
+    return [_text(within, "'within'", empty=True)]
+
+
 def _search(store: SqliteStore, body: dict[str, Any]) -> Any:
     """What a request may be (JSON types) is checked here; the rules of a search are the store's (it answers ``ValueError``: a ``400``)."""
-    text, rank, match, limit, within = body.get("text"), body.get("rank"), body.get("match", "prefix"), body.get("limit", 10), body.get("within")
+    text, rank, match, limit = body.get("text"), body.get("rank"), body.get("match", "prefix"), body.get("limit", 10)
     if not isinstance(text, str) or not isinstance(rank, str | None) or not isinstance(match, str):
         raise RequestError("'text', 'rank' and 'match' must be strings")
     if not isinstance(limit, int) or isinstance(limit, bool):
         raise RequestError("'limit' must be an integer")
     classes = None if body.get("classes") in (None, []) else _strings(body, "classes")  # an empty list is no filter, as in a store
-    hits = store.search(text, rank, match, limit, classes, None if within is None else _text(within, "'within'"))
+    hits = store.search(text, rank, match, limit, classes, _within(body))
     return {"hits": [[*to_wire(hit.rec), hit.name, hit.name_class] for hit in hits]}
 
 
 def _by_name(store: SqliteStore, body: dict[str, Any]) -> Any:
-    return {"hits": {t: [[*to_wire(h.rec), h.name, h.name_class] for h in hits] for t, hits in store.by_name(_strings(body, "texts")).items()}}
+    within = _within(body)
+    answer: dict[str, Any] = {"hits": {t: [[*to_wire(h.rec), h.name, h.name_class] for h in hits] for t, hits in store.by_name(_strings(body, "texts"), within).items()}}
+    if within is not None:
+        answer["within"] = within
+    return answer
 
 
 def _links(store: SqliteStore, body: dict[str, Any]) -> Any:

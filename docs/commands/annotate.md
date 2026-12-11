@@ -2,7 +2,7 @@
 
 ```text
 omnitax annotate [FILE] [--column NAME|N] [--by id|name|link] [--kind KIND] [--add COLUMNS] [--sep CHAR] [--prefix TEXT] [--no-header]
-                 [--ambiguous empty|first] [--gca-gcf] [--source LABEL]... [-o FILE]   [WHERE]
+                 [--ambiguous empty|first] [--within ID,...]... [--gca-gcf] [--source LABEL]... [-o FILE]   [WHERE]
 ```
 
 Reads a delimited table (a file, or standard input), takes the taxa that one column names, appends columns about them
@@ -28,6 +28,7 @@ omnitax annotate counts.tsv --column taxid --add lineage_string --fill     # p__
 | `--prefix TEXT` | put TEXT before every added column name. Without it the names are as given, except one the table already has (an input column `id` and `--add id`), which becomes `omnitax_id` so that headers stay unique |
 | `--no-header` | the first line is data (no header is written either) |
 | `--ambiguous empty\|first` | a name of several nodes (homonyms such as *Morus*), or an accession of several versions or sources that disagree: leave the cells empty, or take the best [empty] |
+| `--within ID,...` | for `--by name`: look only at these nodes and their descendants (comma separated, repeatable), resolving homonyms across clades |
 | `-o`, `--output FILE` | write there |
 
 Values that are empty, or that name no taxon, give empty cells; at the end a line on standard error says how many rows there were and how many resolved, were empty, were not found or were ambiguous

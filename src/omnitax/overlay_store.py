@@ -48,8 +48,10 @@ from .sqlite import (
     FileChanged,
     SqliteStore,
     _close_all,
+    _coalesce,
     _edits,
     _identity,
+    _in_spans,
     _narrowing,
     _phrases,
     _View,
@@ -83,28 +85,8 @@ def _subtract_intervals(base: tuple[int, int], cuts: Sequence[tuple[int, int]]) 
     return out
 
 
-def _coalesce(intervals: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
-    """Sort and merge overlapping or adjacent ``(lo, hi)`` integer intervals."""
-    ordered = sorted(intervals)
-    if not ordered:
-        return []
-    merged = [ordered[0]]
-    for lo, hi in ordered[1:]:
-        p_lo, p_hi = merged[-1]
-        if lo <= p_hi + 1:
-            merged[-1] = (p_lo, max(p_hi, hi))
-        else:
-            merged.append((lo, hi))
-    return merged
-
-
 def _in_intervals(lft: int, intervals: Sequence[tuple[int, int]]) -> bool:
-    for lo, hi in intervals:
-        if lo <= lft <= hi:
-            return True
-        if lft < lo:
-            return False
-    return False
+    return _in_spans(lft, intervals)
 
 
 def _word_terms(text: str) -> str | None:
@@ -677,28 +659,50 @@ class _BoundView:
                 dest.sort(key=lambda g: (g.key, self._source_order.get(g.source, len(self._source_order))))
         return out
 
-    def _overlay_by_name(self, lcs: list[str]) -> dict[str, list[Hit]]:
+    def _overlay_by_name(
+        self,
+        lcs: list[str],
+        within_intervals: Sequence[tuple[int, int]] | None = None,
+        within_ov: set[str] | None = None,
+    ) -> dict[str, list[Hit]]:
         ov_hits: dict[str, list[Hit]] = {}
         with self.ov_conn() as odb:
             for chunk in batched(lcs, CHUNK):
                 marks = ",".join("?" * len(chunk))
                 for node, name, lc, fallback in odb.execute(f"SELECT node, name, lc, fallback FROM overlay_name INDEXED BY overlay_name_by_lc WHERE lc IN ({marks})", chunk):
-                    if (rec := self._overlay_rec(node, fallback)) is not None:
-                        ov_hits.setdefault(lc, []).append(Hit(rec, name, "name"))
+                    if (rec := self._overlay_rec(node, fallback)) is None:
+                        continue
+                    if within_intervals is not None:
+                        if node in self.added:
+                            if within_ov is None or node not in within_ov:
+                                continue
+                        elif (span := self.base_spans.get(node)) is None or not _in_intervals(span[0], within_intervals):
+                            continue
+                    ov_hits.setdefault(lc, []).append(Hit(rec, name, "name"))
         return ov_hits
 
-    def _base_by_name_raw(self, db: sqlite3.Connection, lcs: list[str]) -> dict[str, list[Hit]]:
+    def _base_by_name_raw(
+        self,
+        db: sqlite3.Connection,
+        lcs: list[str],
+        within_intervals: Sequence[tuple[int, int]] | None = None,
+    ) -> dict[str, list[Hit]]:
         """Query base ``name_by_lc`` without pre-deduplicating masked scientific names, so surviving synonyms with the same ``lc`` are kept."""
+        if within_intervals == []:
+            return {}
         sql = _HIT.replace("m.class", "m.class, m.lc", 1).replace("name m", "name m INDEXED BY name_by_lc", 1) + " WHERE m.taxonomy = ? AND m.lc IN ({marks}) ORDER BY m.id"
         found: dict[str, list[Hit]] = {}
         for row in self.base._in(db, sql, lcs):
+            if within_intervals is not None and (row[-1] is None or not _in_intervals(row[-1], within_intervals)):
+                continue
             nid, cls = row[0], self.base._class_name[row[6]]
             if nid in self.removed or (nid in self.renamed and cls == "name"):
                 continue
             found.setdefault(row[7], []).append(Hit(self.modified.get(nid, self.base._rec(row)), row[5], cls))
         return found
 
-    def by_name(self, db: sqlite3.Connection, texts: Sequence[str]) -> dict[str, list[Hit]]:
+    def by_name(self, db: sqlite3.Connection, texts: Sequence[str], within: str | Sequence[str] | None = None) -> dict[str, list[Hit]]:
+        within_intervals, within_ov = self._within_spec(db, within)
         by_lc: dict[str, list[str]] = {}
         for text in texts:
             if lc := normalize(text):
@@ -706,8 +710,8 @@ class _BoundView:
         if not by_lc:
             return {}
         lcs = list(by_lc)
-        base_hits = self._base_by_name_raw(db, lcs)
-        ov_hits = self._overlay_by_name(lcs)
+        base_hits = self._base_by_name_raw(db, lcs, within_intervals)
+        ov_hits = self._overlay_by_name(lcs, within_intervals, within_ov)
         out: dict[str, list[Hit]] = {}
         for lc, asked_texts in by_lc.items():
             best: dict[str, tuple[tuple, Hit]] = {}
@@ -882,19 +886,28 @@ class _BoundView:
         groups = [(self._overlay_similar_words(odb, w) if len(w) >= 3 and i < FUZZY_QUERY_WORDS else []) or [w] for i, w in enumerate(words)]
         if not groups:
             return
-        ov_rows: list[tuple] = []
+        scoped_rows: list[tuple[Rec, str, str]] = []
         for joiner in (" AND ", " OR "):
             expr = joiner.join(f"({_phrases(group)})" for group in groups)
-            ov_rows = odb.execute(
+            cursor = odb.execute(
                 "SELECT m.node, m.name, m.lc, m.fallback FROM (SELECT rowid FROM overlay_ft WHERE overlay_ft MATCH ?) f "
-                "JOIN overlay_name m ON m.id = f.rowid ORDER BY abs(length(m.lc) - ?) LIMIT ?",
-                (expr, len(query), FUZZY_CANDIDATES),
-            ).fetchall()
-            if ov_rows or len(groups) == 1:
+                "JOIN overlay_name m ON m.id = f.rowid ORDER BY abs(length(m.lc) - ?)",
+                (expr, len(query)),
+            )
+            try:
+                scoped_rows = []
+                for nid, name, lc, fallback in cursor:
+                    if (rec := self._overlay_rec(nid, fallback)) is not None and in_scope(nid, rec, "name", False):
+                        scoped_rows.append((rec, name, lc))
+                        if len(scoped_rows) >= FUZZY_CANDIDATES:
+                            break
+            finally:
+                cursor.close()
+            if scoped_rows or len(groups) == 1:
                 break
         ordered = " ".join(sorted(words))
-        for nid, name, lc, fallback in ov_rows:
-            if (rec := self._overlay_rec(nid, fallback)) is not None and in_scope(nid, rec, "name", False) and (score := _fuzzy_score(query, ordered, lc)) >= FUZZY_CUTOFF:
+        for rec, name, lc in scoped_rows:
+            if (score := _fuzzy_score(query, ordered, lc)) >= FUZZY_CUTOFF:
                 record(6, score, rec, name, "name")
 
     def _search_overlay_db(
@@ -982,18 +995,29 @@ class _BoundView:
             self._search_rank_gained(db, query, rank_nodes, match, in_scope, record)
         return found
 
-    def _check_search_args(self, db: sqlite3.Connection, rank: str | None, classes: Sequence[str] | None, within: str | None) -> tuple[list[tuple[int, int]] | None, set[str] | None]:
+    def _within_spec(self, db: sqlite3.Connection, within: str | Sequence[str] | None) -> tuple[list[tuple[int, int]] | None, set[str] | None]:
+        ids = [within] if isinstance(within, str) else list(within or ())
+        if not ids:
+            return None, None
+        keys = list(dict.fromkeys(ids))
+        found = self.nodes(db, keys)
+        if bad := [k for k in keys if k not in found]:
+            raise ValueError(f"no node {bad[0]!r} to search within")
+        pieces: list[tuple[int, int]] = []
+        ov_nodes: set[str] = set()
+        for root_id in dict.fromkeys(rec.id for rec in found.values()):
+            iv, ov = self._effective_subtree_spec(db, root_id)
+            pieces.extend(iv)
+            ov_nodes |= ov
+        return _coalesce(pieces), ov_nodes
+
+    def _check_search_args(self, db: sqlite3.Connection, rank: str | None, classes: Sequence[str] | None, within: str | Sequence[str] | None) -> tuple[list[tuple[int, int]] | None, set[str] | None]:
         for what, given, known in (("rank", [rank] if rank is not None else [], self.ranks), ("name class", classes or [], self.name_classes)):
             if bad := [g for g in given if g not in known]:
                 raise ValueError(f"no {what} {', '.join(map(repr, bad))} (there are: {', '.join(known)})")
-        if within is None:
-            return None, None
-        resolved = self._resolve_id(db, within)
-        if resolved is None:
-            raise ValueError(f"no node {within!r} to search within")
-        return self._effective_subtree_spec(db, resolved)
+        return self._within_spec(db, within)
 
-    def search(self, db: sqlite3.Connection, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | None) -> list[Hit]:
+    def search(self, db: sqlite3.Connection, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | Sequence[str] | None = None) -> list[Hit]:
         within_intervals, within_ov = self._check_search_args(db, rank, classes, within)
         query = query_text(text)
         if not query:
@@ -1209,10 +1233,10 @@ class OverlayStore:
     def links(self, kind: str, bases: Sequence[str], attrs: bool = True) -> dict[str, list[Link]]:
         return self._call("links", kind, bases, attrs)
 
-    def by_name(self, texts: Sequence[str]) -> dict[str, list[Hit]]:
-        return self._call("by_name", texts)
+    def by_name(self, texts: Sequence[str], within: str | Sequence[str] | None = None) -> dict[str, list[Hit]]:
+        return self._call("by_name", texts, within)
 
-    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | None) -> list[Hit]:
+    def search(self, text: str, rank: str | None, match: str, limit: int, classes: Sequence[str] | None, within: str | Sequence[str] | None = None) -> list[Hit]:
         if match not in MATCHES:
             raise ValueError(f"match is one of {', '.join(MATCHES)}")
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_SEARCH:

@@ -76,6 +76,8 @@ class Linked(NamedTuple):
 
 
 def _id(node: Id) -> str:
+    if isinstance(node, bool):
+        raise TypeError("node id cannot be a bool")
     return node.id if isinstance(node, Taxon) else str(node)
 
 
@@ -340,7 +342,7 @@ class Taxonomy:
         return taxon
 
     def __contains__(self, id: object) -> bool:
-        return isinstance(id, str | int | Taxon) and self.get(id) is not None
+        return isinstance(id, str | int | Taxon) and not isinstance(id, bool) and (not isinstance(id, Taxon) or id.taxonomy is self) and self.get(id) is not None
 
     def get(self, id: Id) -> Taxon | None:
         return self.many([id])[0]
@@ -388,17 +390,35 @@ class Taxonomy:
 
         return diff(self, new)
 
+    def _within_ids(self, within: Ids | None) -> list[str] | None:
+        if within is None:
+            return None
+        items = [within] if isinstance(within, str | int | Taxon) else list(within)
+        if not items:
+            return None
+        keys: list[str] = []
+        for x in items:
+            if isinstance(x, Taxon) and x.taxonomy is not self:
+                raise ValueError(f"{x!r} belongs to {x.taxonomy!r}, not {self!r}")
+            keys.append(_id(x))
+        unique = list(dict.fromkeys(keys))
+        non_empty = [k for k in unique if k]
+        found = self.store.nodes(non_empty) if non_empty else {}
+        if bad := [k for k in unique if k not in found]:
+            raise KeyError(bad[0])
+        return list(dict.fromkeys(found[k].id for k in unique))
+
     @overload
-    def search(self, text: str, rank: str | None = None, match: str = "prefix", limit: int = 10, classes: Sequence[str] | None = None, within: Id | None = None, details: Literal[False] = False) -> list[Taxon]: ...
+    def search(self, text: str, rank: str | None = None, match: str = "prefix", limit: int = 10, classes: Sequence[str] | None = None, within: Ids | None = None, details: Literal[False] = False) -> list[Taxon]: ...
     @overload
-    def search(self, text: str, rank: str | None = None, match: str = "prefix", limit: int = 10, classes: Sequence[str] | None = None, within: Id | None = None, *, details: Literal[True]) -> list[Match]: ...
+    def search(self, text: str, rank: str | None = None, match: str = "prefix", limit: int = 10, classes: Sequence[str] | None = None, within: Ids | None = None, *, details: Literal[True]) -> list[Match]: ...
     def search(self, text, rank=None, match="prefix", limit=10, classes=None, within=None, details=False):
         """Nodes by name, for autocomplete: each once, best first, as taxa (``details=True``: as
         :class:`Match`, with the name that matched and its class).  ``rank`` keeps one rank and ``classes``
         the name classes to look in (a class, or classes); both must be there in the taxonomy (:attr:`ranks`,
         :attr:`name_classes`).  Without ``classes``, an exact match looks in all classes and the others in
-        all but ``authority`` (NCBI's "Name Author, 1870": noise for autocomplete); asked for, they are found by an exact match and by the start of the name, not by a word inside it or a substring.  ``within`` (an id or taxon;
-        ``KeyError`` when unknown) keeps the nodes at or below it.  Searching several taxonomies at once is not supported.
+        all but ``authority`` (NCBI's "Name Author, 1870": noise for autocomplete); asked for, they are found by an exact match and by the start of the name, not by a word inside it or a substring.  ``within`` (an id, taxon or iterable of them;
+        ``KeyError`` when unknown) keeps the nodes at or below them.  Searching several taxonomies at once is not supported.
 
         ``text`` is compared as ``omnitax.names.normalize`` makes it: case, diacritics and the whitespace
         kind do not matter, ``_`` ``-`` and brackets are blanks, quotes and apostrophes are dropped
@@ -430,15 +450,19 @@ class Taxonomy:
         for what, given, known in (("rank", [rank] if rank is not None else [], self.ranks), ("name class", classes or [], self.name_classes)):
             if bad := [g for g in given if g not in known]:
                 raise ValueError(f"no {what} {', '.join(map(repr, bad))} in {self!r} (there are: {', '.join(known)})")
-        hits = self.store.search(text, rank, match, limit, classes, self[within].id if within is not None else None)
+        hits = self.store.search(text, rank, match, limit, classes, self._within_ids(within))
         return [Match(self._taxon(h.rec), h.name, h.name_class) for h in hits] if details else [self._taxon(h.rec) for h in hits]
 
-    def lookup(self, names: Iterable[str]) -> dict[str, list[Taxon]]:
-        """The nodes each name names exactly (as ``search(match="exact")``: any class, case and the like do not matter),
-        best first, for many names in one batch; a name that names nothing is left out, one that names several nodes
-        (homonyms: ``Morus``) has them all."""
+    def _lookup_scoped(self, names: Iterable[str], scope: Sequence[str] | None) -> dict[str, list[Taxon]]:
         names = list(dict.fromkeys(names))
-        return {name: [self._taxon(h.rec) for h in hits] for name, hits in self.store.by_name(names).items()}
+        return {name: [self._taxon(h.rec) for h in hits] for name, hits in self.store.by_name(names, scope).items()}
+
+    def lookup(self, names: Iterable[str], *, within: Ids | None = None) -> dict[str, list[Taxon]]:
+        """The nodes each name names exactly (as ``search(match="exact")``: any class, case and the like do not matter),
+        best first, for many names in one batch; ``within`` (an id, taxon or iterable of them; ``KeyError`` when unknown)
+        keeps the nodes at or below them; a name that names nothing is left out, one that names several nodes
+        (homonyms: ``Morus``) has them all."""
+        return self._lookup_scoped(names, self._within_ids(within))
 
     def of_rank(self, rank: str) -> Iterator[Taxon]:
         """Every node of ``rank``, streamed."""
