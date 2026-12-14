@@ -6,6 +6,10 @@ All notable changes to `omnitax` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-14
+
+Files built with 0.3.0 (and 0.2.0) open as they are, and the wire format version is unchanged.
+
 ### Added
 
 - Multi-branch `within` on `Taxonomy.search(within=...)`, `Taxonomy.lookup(names, within=...)`, `annotate(..., by="name", within=...)`, `Store.search`, `Store.by_name`, `POST /{taxonomy}/search`, `POST /{taxonomy}/by_name`, and `--within ID,...` (comma-separated and repeatable) on `omnitax search`, `omnitax lookup` and `omnitax annotate --by name`. Live overlays (`OverlayStore`) support multi-branch `within` on both `search` and `by_name`. The file layout and `API_VERSION` are unchanged: a single `within` id on `search` continues to work against older servers, several `within` ids on `search` against an older server raise `omnitax.Unsupported` (`OlderServer`), and `by_name` with `within` against an older server filters through lineages on the client.
