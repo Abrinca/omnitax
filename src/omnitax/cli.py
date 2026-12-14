@@ -316,10 +316,16 @@ def cmd_lookup(args: argparse.Namespace) -> int:
     missing = 0
     within = _within_arg(args.within)
     with _connect(args) as tax:
-        scope = tax._within_ids(within)
-        by_id, by_name = tax.many(args.queries), tax._lookup_scoped(args.queries, scope)  # batched calls
-        if scope is not None:
-            allowed = set(scope)
+        if within is None:
+            by_id, by_name = tax.many(args.queries), tax.lookup(args.queries)
+        else:
+            combined = tax.many([*within, *args.queries])  # one /nodes batch for within + id queries
+            scope_taxa, by_id = combined[: len(within)], combined[len(within) :]
+            for raw, resolved in zip(within, scope_taxa, strict=True):
+                if resolved is None:
+                    raise KeyError(raw)
+            allowed = {t.id for t in scope_taxa if t is not None}
+            by_name = tax._lookup_scoped(args.queries, list(allowed))
             distinct = list(dict.fromkeys(t.id for t in by_id if t is not None))
             chains = tax.store.ancestors(distinct, attrs=False) if distinct else {}
             by_id = [t if t is not None and any(r.id in allowed for r in chains.get(t.id, ())) else None for t in by_id]

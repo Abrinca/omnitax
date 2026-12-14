@@ -354,6 +354,20 @@ class TestServe:
     def test_the_socket_is_private_to_user_and_group(self, server) -> None:
         assert (server["socket"].stat().st_mode & 0o777) == 0o660
 
+    def test_tcp_socket_sets_nodelay_for_kept_alive_requests(self, server) -> None:
+        from omnitax._serve import _bind
+
+        with _bind(socket.AF_INET, ("127.0.0.1", 0)) as sock:
+            assert sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY) == 1
+        # Ten kept-alive requests without TCP_NODELAY would pay >= 9 * 40 ms = 360 ms of delayed ACKs
+        url = f"http://127.0.0.1:{server['port']}"
+        with omnitax.connect(url=url, taxonomy="ncbi:current") as tax:
+            tax.search("escherichia", within="2")  # warm up connection
+            t0 = time.monotonic()
+            for _ in range(10):
+                assert tax.search("escherichia", within="2")[0].id == "561"
+            assert (time.monotonic() - t0) < 0.32
+
     def test_cli_against_the_server(self, server, capsys) -> None:
         _, rows, _ = _main(capsys, "lookup", "--socket", str(server["socket"]), "-t", "ncbi:current", "562")
         assert rows[1] == ["562", "Escherichia coli", "species", "561"]

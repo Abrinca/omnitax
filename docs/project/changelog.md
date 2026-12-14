@@ -12,6 +12,9 @@ All notable changes to `omnitax` are documented here. The format follows
 
 ### Fixed
 
+- `omnitax serve --tcp`: pre-bound TCP sockets now set `TCP_NODELAY`, avoiding the 40 ms Nagle / delayed-ACK pause on kept-alive HTTP connections after the first request.
+- `Taxonomy.search(..., within=...)` and `Taxonomy.lookup(..., within=...)` no longer send a preliminary `/nodes` request before `/search` or `/by_name`: `within` is validated by the search call itself (1 request instead of 2).
+- `SqliteStore.search`: faster prefix and fuzzy searches inside medium subtrees (`1,500` to `60,000` nodes, such as Archaea) when few names match: queries with a 3-letter word use the word/prefix indexes instead of scanning every name in the subtree, multi-tier FTS prefix scans share a single pass, FTS queries filter node membership through a Bloom-filtered `node_by_lft` subquery before joining `node`, and corrected fuzzy vocabulary words are cached per view.
 - Small-scope searches (`< 20,000` nodes) across multiple `within` intervals keep the `node_by_lft` index scan instead of scanning all nodes of the taxonomy.
 - Live overlays (`OverlayStore`): fuzzy search with `within` or `rank` falls back to matching any query word when an all-words match lies outside the requested scope, matching a materialised file.
 

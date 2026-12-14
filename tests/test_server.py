@@ -207,6 +207,36 @@ class TestRemoteStore:
         assert len(posts) == 3 + 3  # the lineages of three ids in two requests, then the node found
         tax.close()
 
+    def test_search_and_lookup_with_within_send_one_request(self, ncbi_file) -> None:
+        client = client_for_app(create_app(ncbi_file))
+        paths: list[str] = []
+        send = client._client.send
+
+        def spy(request, **kw):
+            paths.append(request.url.path)
+            return send(request, **kw)
+
+        client._client.send = spy
+        with Taxonomy(RemoteStore(client, "ncbi:current")) as tax:
+            paths.clear()
+            assert [t.id for t in tax.search("escherichia", within="2")] == ["561", "562", "999", "564", "83333"]
+            assert paths == ["/ncbi:current/search"]
+            paths.clear()
+            assert [t.id for t in tax.lookup(["Escherichia coli"], within=["2", "2157"])["Escherichia coli"]] == ["562"]
+            assert paths == ["/ncbi:current/by_name"]
+            paths.clear()
+            with pytest.raises(KeyError) as err:
+                tax.search("escherichia", within=["2", "nope"])
+            assert err.value.args == ("nope",) and paths == ["/ncbi:current/search"]
+            paths.clear()
+            with pytest.raises(KeyError) as err:
+                tax.search("   ", within="nope")
+            assert err.value.args == ("nope",) and paths == ["/ncbi:current/search"]
+            paths.clear()
+            with pytest.raises(KeyError) as err:
+                tax.lookup([], within="nope")
+            assert err.value.args == ("nope",) and paths == ["/ncbi:current/nodes"]
+
     def test_consensus_asks_for_no_attrs_but_lineages_keep_them(self, ncbi_file) -> None:
         client = client_for_app(create_app(ncbi_file))
         bodies: list[dict] = []

@@ -36,8 +36,11 @@ from .store import EMPTY, MATCHES, MAX_ALIAS_HOPS, MAX_DEPTH, MAX_QUERY, Hit, Li
 
 CHUNK = 500  # ids per IN (...)
 CACHED_NODES = 100_000  # records a view keeps for the next lineage that passes through them (a replaced file makes a new view)
+CACHED_WORDS = 4096  # corrected query words a view remembers for the next keystroke
 CAP_STARTS = 3000  # names that start with a text up to which they are all sorted (more: read in order of rank)
-SMALL = 20_000  # nodes of a rank, or names of some classes, up to which searches within them read all of them
+SMALL = 20_000  # nodes of a subtree or rank, or names of classes, up to which a query without a 3-letter word reads them all
+TINY = 1500  # nodes/names up to which every non-fuzzy query reads them all in one pass
+BLOOM_NODES = 60_000  # subtree size up to which FTS queries filter ``m.node`` through an in-memory Bloom/ephemeral set before probing ``node``
 END = "\U0010ffff"  # sorts after every character
 MAX_SEARCH = 100  # most hits of a search
 MAX_SQL_SPANS = 32  # disjoint ``within`` spans inlined into SQL WHERE; larger sets filter ``n.lft`` in Python via bisect
@@ -89,6 +92,17 @@ def _in_spans(lft: int, spans: Sequence[tuple[int, int]]) -> bool:
     """Whether ``lft`` lies in any of the sorted disjoint ``(lo, hi)`` ``spans`` ($O(\\log S)$)."""
     i = bisect_right(spans, (lft, sys.maxsize)) - 1
     return i >= 0 and lft <= spans[i][1]
+
+
+def _bloom_in(taxonomy: int, spans: Sequence[tuple[int, int]]) -> tuple[str, list[Any]]:
+    """``m.node IN (...)`` clause over ``node_by_lft`` (single ``BETWEEN`` or ``json_each`` range join so multi-span scopes never scan the whole index)."""
+    if len(spans) == 1:
+        return "m.node IN (SELECT n.id FROM node n INDEXED BY node_by_lft WHERE n.taxonomy = ? AND n.lft BETWEEN ? AND ?)", [taxonomy, *spans[0]]
+    return (
+        "m.node IN (SELECT n.id FROM json_each(?) s CROSS JOIN node n INDEXED BY node_by_lft "
+        "WHERE n.taxonomy = ? AND n.lft BETWEEN CAST(s.value->>0 AS INT) AND CAST(s.value->>1 AS INT))",
+        [json.dumps(spans), taxonomy],
+    )
 
 
 class LayoutError(ValueError):
@@ -173,6 +187,7 @@ def _open(path: Path) -> sqlite3.Connection:
     if version != LAYOUT:
         db.close()
         raise LayoutError(path, version)
+    db.execute("PRAGMA cache_size = -16384")  # up to 16 MB on demand (vs SQLite's 2 MB default)
     return db
 
 
@@ -226,6 +241,30 @@ def pick(entries: Sequence[Mapping], label: str | None, where: str = "here") -> 
     return max(found, key=lambda e: (_version_key(e["version"]), e["id"]))  # ties: the one added last
 
 
+def _fts_terms(text: str) -> str | None:
+    """FTS5 ``MATCH`` expression for the words of ``text`` (the last word as a prefix when unfinished and long enough)."""
+    tokens = re.findall(r"[^\W_]+", text)
+    if not tokens:
+        return None
+    terms = [f'"{token}"' for token in tokens]
+    if text[-1].isalnum():  # the last word is unfinished: its start is a term, unless it is short and others narrow the names (a short start matches thousands of terms)
+        if len(tokens) == 1 or len(tokens[-1]) >= 3:
+            terms[-1] += "*"
+        else:
+            terms.pop()
+    return " AND ".join(terms)
+
+
+def _similar_ratio(sm: difflib.SequenceMatcher, n: int, candidate: str, cutoff: float) -> float:
+    """``sm.ratio()`` against ``candidate`` when it can reach ``cutoff``, else ``0.0`` (lossless length and multiset upper bounds)."""
+    if 2 * min(n, len(candidate)) < cutoff * (n + len(candidate)):
+        return 0.0
+    sm.set_seq2(candidate)
+    if sm.quick_ratio() < cutoff:
+        return 0.0
+    return sm.ratio()
+
+
 def _word_hits(tid: int) -> str:
     """:data:`_HIT` starting from the word index, which yields the names in order of rank: ``CROSS JOIN`` keeps SQLite from
     starting at the names instead and matching the index once for each."""
@@ -272,6 +311,7 @@ class _View:
             self._class_name = {i: name for name, i in self._class_id.items()}
         self._name_ids = (entry["name_from"], entry["name_to"])  # the names of this taxonomy are these ids, in order of rank
         self._recs: dict[str, Rec] = {}
+        self._words: dict[str, list[str]] = {}
 
     @contextmanager
     def conn(self) -> Iterator[sqlite3.Connection]:
@@ -557,37 +597,37 @@ class _View:
         def take(tier: int | None, sql: str | None, *params: Any, spans_filter: Sequence[tuple[int, int]] | None = py_spans) -> None:
             self._take_hits(db, found, limit, tier, sql, params, skip, spans_filter)
 
-        if match != "fuzzy" and (small := self._small(rank, classes, spans)):
+        if match != "fuzzy" and (small := self._small(query, rank, classes, spans)):
             take(None, *self._among(query, small, rank, classes, sql_spans, match), spans_filter=None if small[5] else py_spans)
             return list(found.values())
         take(0, f"{_HIT.replace('name m', 'name m INDEXED BY name_by_lc', 1)} WHERE m.taxonomy = ? AND m.lc = ? {exact[0]} ORDER BY m.id", self.id, query, *exact[1])
         if match != "exact" and len(found) < limit:
-            if not query.endswith(" "):
-                take(1, *self._starts(db, query + " ", scope, rank, classes))
-            take(2, *self._starts(db, query, scope, rank, classes))
-            take(3, *self._through_words(query, "instr(m.lc, ?) > 0", [" " + query], scope))
-            if initial := abbreviated(query):
-                take(4, *self._through_words(initial[1], "substr(m.lc, 1, 1) = ? AND instr(m.lc, ?) = instr(m.lc, ' ') AND instr(m.lc, ' ') > 0", [initial[0], " " + initial[1]], scope))
+            self._prefix_tiers(db, query, found, limit, rank, classes, scope, spans, py_spans, skip)
+            if len(found) < limit and (initial := abbreviated(query)):
+                take(4, *self._through_words(initial[1], "substr(m.lc, 1, 1) = ? AND instr(m.lc, ?) = instr(m.lc, ' ') AND instr(m.lc, ' ') > 0", [initial[0], " " + initial[1]], rank, classes, spans))
         if match == "substring" and len(found) < limit:
-            take(5, *self._substring(db, query, scope, limit))
+            take(5, *self._substring(db, query, rank, classes, spans))
         if match == "fuzzy" and len(found) < limit:
-            for score, hit in self._fuzzy_scored(db, query, scope, limit, skip, py_spans):
+            for score, hit in self._fuzzy_scored(db, query, rank, classes, spans, limit, skip, py_spans):
                 found.setdefault(hit.rec.id, (6, score, hit))
         return list(found.values())[:limit]
 
-    def _small(self, rank: str | None, classes: Sequence[str] | None, spans: Sequence[tuple[int, int]] | None) -> tuple[str, list, str, str, list, bool] | None:
+    def _small(self, query: str, rank: str | None, classes: Sequence[str] | None, spans: Sequence[tuple[int, int]] | None) -> tuple[str, list, str, str, list, bool] | None:
         """``(cte, cte_params, from, condition, params, spans_driven)`` that read all the names of a subtree, of a rank, or of classes, when they are few: a
-        search in a kingdom or among acronyms must not walk millions of names to find them."""
-        if spans and sum(hi - lo + 1 for lo, hi in spans) < SMALL:
+        tiny scope is always read in one pass; a medium one (up to ``SMALL``, such as Archaea) only when the query has no 3-letter word for the word index."""
+        asked = list(classes or ())
+        can_fts = "authority" not in asked and max(map(len, re.findall(r"[^\W_]+", query)), default=0) >= 3
+        cap = min(SMALL, TINY) if can_fts else SMALL
+        if spans and sum(hi - lo + 1 for lo, hi in spans) < cap:
             if len(spans) == 1:
                 return "", [], "node n INDEXED BY node_by_lft CROSS JOIN name m INDEXED BY name_by_node ON m.taxonomy = n.taxonomy AND m.node = n.id", "n.lft BETWEEN ? AND ?", list(spans[0]), True
             cte = "WITH spans(lo, hi) AS (SELECT CAST(value->>0 AS INT), CAST(value->>1 AS INT) FROM json_each(?)) "
             source = "spans s CROSS JOIN node n INDEXED BY node_by_lft ON n.lft BETWEEN s.lo AND s.hi CROSS JOIN name m INDEXED BY name_by_node ON m.taxonomy = n.taxonomy AND m.node = n.id"
             return cte, [json.dumps(spans)], source, "1", [], True
         names = "name m INDEXED BY {} CROSS JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node"
-        if rank and self.ranks.get(rank, 0) <= SMALL:
+        if rank and self.ranks.get(rank, 0) <= cap:
             return "", [], names.format("name_by_rank"), "m.rank = ?", [rank], False
-        if classes and sum(self.name_classes.get(c, 0) for c in classes) <= SMALL:
+        if classes and sum(self.name_classes.get(c, 0) for c in classes) <= cap:
             return "", [], names.format("name_by_class"), f"m.class IN ({','.join('?' * len(classes))})", [self._class_id.get(c, -1) for c in classes], False
         return None
 
@@ -613,47 +653,167 @@ class _View:
             kinds.append((5, f"instr(m.lc, ?) > 0{no_authority}", [query, authority]))
         case = " ".join(f"WHEN {cond} THEN {tier}" for tier, cond, _ in kinds)
         case_params = [p for _, _, ps in kinds for p in ps]
-        select = _SELECT.replace("m.class", f"m.class, m.id AS nid, CASE {case} END AS kind", 1)
-        sql = f"{cte}SELECT * FROM ({select} FROM {source} {_OWN} WHERE n.taxonomy = ? AND m.taxonomy = ? AND {driver} {where[0]}) WHERE kind IS NOT NULL ORDER BY kind, nid"
+        inner = f"SELECT n.id, n.parent, n.rank, n.name AS own, n.attrs, m.name AS mname, m.class AS mclass, m.id AS nid, CASE {case} END AS kind, n.lft"
+        sql = (
+            f"{cte}SELECT u.id, u.parent, u.rank, o.name, u.attrs, u.mname, u.mclass, u.nid, u.kind, u.lft "
+            f"FROM ({inner} FROM {source} WHERE n.taxonomy = ? AND m.taxonomy = ? AND {driver} {where[0]}) u "
+            "LEFT JOIN name o ON o.id = u.own WHERE u.kind IS NOT NULL ORDER BY u.kind, u.nid"
+        )
         return sql, *cte_params, *case_params, self.id, self.id, *driver_params, *where[1]
 
-    def _through_words(self, text: str, condition: str, params: list, scope: tuple[str, list]) -> tuple:
-        """``(sql, params)``: the names that have all the words of ``text`` (the last only started, when ``text`` does not end
-        in a space or punctuation) and meet ``condition``, in the order of rank, through the word index.  It yields them in
-        order and the caller stops at the ``limit``: nothing is sorted.  """
-        tokens = re.findall(r"[^\W_]+", text)
-        if not tokens:
-            return (None,)
+    def _fts_sql(
+        self,
+        expression: str,
+        condition: str,
+        cond_params: Sequence[Any],
+        rank: str | None,
+        classes: Sequence[str] | None,
+        spans: Sequence[tuple[int, int]] | None,
+    ) -> tuple[str, list[Any]]:
+        """SQL and parameters for an ``ft`` scan in rank order; medium ``spans`` filter ``m.node`` via a Bloom-filtered ``node_by_lft`` subquery before joining ``node``."""
         t = self.id
-        terms = [f'"{token}"' for token in tokens]
-        if text[-1].isalnum():  # the last word is unfinished: its start is a term, unless it is short and others narrow the names (a short start matches thousands of terms)
-            if len(tokens) == 1 or len(tokens[-1]) >= 3:
-                terms[-1] += "*"
-            else:
-                terms.pop()
-        return f"{_word_hits(t)} WHERE ft{t} MATCH ? AND m.taxonomy = ? AND {condition} {scope[0]} ORDER BY f.rowid", " AND ".join(terms), t, *params, *scope[1]
+        extra = f"AND {condition}" if condition else ""
+        if spans and sum(hi - lo + 1 for lo, hi in spans) <= BLOOM_NODES:
+            name_scope, _ = self._search_scope(rank, classes, None)
+            in_clause, in_params = _bloom_in(t, spans)
+            sql = (
+                "SELECT n.id, n.parent, n.rank, o.name, n.attrs, h.name, h.class, h.lc, n.lft FROM ("
+                f"SELECT m.id, m.node, m.name, m.class, m.lc FROM ft{t} f CROSS JOIN name m ON m.id = f.rowid "
+                f"WHERE ft{t} MATCH ? AND m.taxonomy = ? {extra} {name_scope[0]} AND {in_clause} "
+                f"ORDER BY f.rowid) h CROSS JOIN node n ON n.taxonomy = ? AND n.id = h.node {_OWN}"
+            )
+            return sql, [expression, t, *cond_params, *name_scope[1], *in_params, t]
+        sql_spans = spans if spans is None or len(spans) <= MAX_SQL_SPANS else None
+        scope, _ = self._search_scope(rank, classes, sql_spans)
+        sql = f"{_word_hits(t).replace('m.class', 'm.class, m.lc', 1)} WHERE ft{t} MATCH ? AND m.taxonomy = ? {extra} {scope[0]} ORDER BY f.rowid"
+        return sql, [expression, t, *cond_params, *scope[1]]
 
-    def _starts(self, db: sqlite3.Connection, query: str, scope: tuple[str, list], rank: str | None, classes: Sequence[str] | None) -> tuple:
-        """The names that start with ``query`` in the order of rank.  A few (fewer than ``CAP_STARTS``) are sorted.
-        For more, nothing is sorted, the names are read in order of rank and checked until the ``limit``
-        is reached: through the word index when a word has three letters or more (``escherichia c`` reads
-        the names with the word ``escherichia``), else through all names (``e``: the better names of a letter
-        are common among the best names), or those of the ``rank`` asked for (``name_by_rank``).  The word index
-        has no authorities: when they are asked for, the names of their class (alone) or all names are read."""
+    def _through_words(
+        self,
+        text: str,
+        condition: str,
+        params: list,
+        rank: str | None,
+        classes: Sequence[str] | None,
+        spans: Sequence[tuple[int, int]] | None,
+    ) -> tuple:
+        """``(sql, params)``: the names that have all the words of ``text`` and meet ``condition``, in the order of rank, through the word index."""
+        terms = _fts_terms(text)
+        if not terms:
+            return (None,)
+        sql, bound = self._fts_sql(terms, condition, params, rank, classes, spans)
+        return sql, *bound
+
+    def _prefix_count(self, db: sqlite3.Connection, prefix: str) -> int:
+        (count,) = db.execute(
+            f"SELECT count(*) FROM (SELECT 1 FROM name m INDEXED BY name_by_lc WHERE m.taxonomy = ? AND m.lc >= ? AND m.lc <= ? LIMIT {CAP_STARTS})",
+            (self.id, prefix, prefix + END),
+        ).fetchone()
+        return count
+
+    def _lc_range(self, prefix: str, scope: tuple[str, list]) -> tuple[str, list[Any]]:
+        return f"{_HIT.replace('name m', 'name m INDEXED BY name_by_lc', 1)} WHERE m.taxonomy = ? AND m.lc >= ? AND m.lc <= ? {scope[0]} ORDER BY m.id", [self.id, prefix, prefix + END, *scope[1]]
+
+    def _starts_scan(self, prefix: str, scope: tuple[str, list], rank: str | None, asked: list[str]) -> tuple[str, list[Any]]:
         span = "m.lc >= ? AND m.lc <= ?"
-        (count,) = db.execute(f"SELECT count(*) FROM (SELECT 1 FROM name m INDEXED BY name_by_lc WHERE m.taxonomy = ? AND {span} LIMIT {CAP_STARTS})", (self.id, query, query + END)).fetchone()
-        if count < CAP_STARTS:
-            return f"{_HIT.replace('name m', 'name m INDEXED BY name_by_lc', 1)} WHERE m.taxonomy = ? AND {span} {scope[0]} ORDER BY m.id", self.id, query, query + END, *scope[1]
-        asked = list(classes or ())
-        authority = "authority" in asked  # the word index leaves the authorities out: not read through it
-        if asked == ["authority"]:  # the names of that one class, in order of rank
-            return f"{_HIT.replace('name m', 'name m INDEXED BY name_by_class', 1).replace('JOIN node', 'CROSS JOIN node')} WHERE m.taxonomy = ? AND {span} {scope[0]} ORDER BY m.id", self.id, query, query + END, *scope[1]
-        if not authority and max(map(len, re.findall(r"[^\W_]+", query)), default=0) >= 3:
-            return self._through_words(query, span, [query, query + END], scope)
+        if asked == ["authority"]:
+            return f"{_HIT.replace('name m', 'name m INDEXED BY name_by_class', 1).replace('JOIN node', 'CROSS JOIN node')} WHERE m.taxonomy = ? AND {span} {scope[0]} ORDER BY m.id", [self.id, prefix, prefix + END, *scope[1]]
         order, bounds = ("INDEXED BY name_by_rank", ()) if rank else ("NOT INDEXED", self._name_ids)
-        return f"{_HIT.replace('name m', f'name m {order}', 1).replace('JOIN node', 'CROSS JOIN node')} WHERE m.taxonomy = ? AND {span} {scope[0]} {'' if rank else 'AND m.id BETWEEN ? AND ?'} ORDER BY m.id", self.id, query, query + END, *scope[1], *bounds
+        return f"{_HIT.replace('name m', f'name m {order}', 1).replace('JOIN node', 'CROSS JOIN node')} WHERE m.taxonomy = ? AND {span} {scope[0]} {'' if rank else 'AND m.id BETWEEN ? AND ?'} ORDER BY m.id", [self.id, prefix, prefix + END, *scope[1], *bounds]
 
-    def _substring(self, db: sqlite3.Connection, query: str, scope: tuple[str, list], limit: int) -> tuple:
+    def _fts_prefix_pass(
+        self,
+        db: sqlite3.Connection,
+        query: str,
+        tiers: tuple[int, ...],
+        found: dict[str, tuple[int, float, Hit]],
+        limit: int,
+        rank: str | None,
+        classes: Sequence[str] | None,
+        spans: Sequence[tuple[int, int]] | None,
+        py_spans: Sequence[tuple[int, int]] | None,
+        skip: Callable[[str, str], bool] | None,
+    ) -> None:
+        """Scan the FTS postings of ``query`` at most once for ``tiers`` (``(1, 2, 3)`` or ``(2, 3)``), stopping early if the leading tier fills ``limit``."""
+        terms = _fts_terms(query)
+        if not terms or len(found) >= limit:
+            return
+        sql, params = self._fts_sql(terms, "", (), rank, classes, spans)
+        top = tiers[0]
+        later: dict[int, dict[str, tuple[int, float, Hit]]] = {t: {} for t in tiers[1:]}
+        q_space, w_space = query + " ", " " + query
+        cursor = db.execute(sql, params)
+        try:
+            for row in cursor:
+                if py_spans is not None and (row[-1] is None or not _in_spans(row[-1], py_spans)):
+                    continue
+                cls = self._class_name[row[6]]
+                if skip is not None and skip(row[0], cls):
+                    continue
+                lc = row[7]
+                tier = 1 if top == 1 and lc.startswith(q_space) else 2 if lc.startswith(query) else 3 if w_space in lc else 0
+                if tier == top:
+                    if row[0] not in found:
+                        found[row[0]] = (top, 0.0, Hit(self._rec(row), row[5], cls))
+                        if len(found) >= limit:
+                            return
+                elif tier and row[0] not in found and row[0] not in later[tier] and len(later[tier]) < limit:
+                    later[tier][row[0]] = (tier, 0.0, Hit(self._rec(row), row[5], cls))
+        finally:
+            cursor.close()
+        for t in tiers[1:]:
+            for nid, item in later[t].items():
+                if len(found) >= limit:
+                    return
+                found.setdefault(nid, item)
+
+    def _prefix_tiers(
+        self,
+        db: sqlite3.Connection,
+        query: str,
+        found: dict[str, tuple[int, float, Hit]],
+        limit: int,
+        rank: str | None,
+        classes: Sequence[str] | None,
+        scope: tuple[str, list],
+        spans: Sequence[tuple[int, int]] | None,
+        py_spans: Sequence[tuple[int, int]] | None,
+        skip: Callable[[str, str], bool] | None,
+    ) -> None:
+        asked = list(classes or ())
+        can_fts = "authority" not in asked and max(map(len, re.findall(r"[^\W_]+", query)), default=0) >= 3
+        top_tier = 2 if query.endswith(" ") else 1
+        if top_tier == 1 and self._prefix_count(db, query + " ") < CAP_STARTS:
+            self._take_hits(db, found, limit, 1, *self._lc_range(query + " ", scope), skip, py_spans)
+            top_tier = 2
+        if len(found) >= limit:
+            return
+        if top_tier == 1:
+            if can_fts:
+                self._fts_prefix_pass(db, query, (1, 2, 3), found, limit, rank, classes, spans, py_spans, skip)
+                return
+            self._take_hits(db, found, limit, 1, *self._starts_scan(query + " ", scope, rank, asked), skip, py_spans)
+        if len(found) >= limit:
+            return
+        if self._prefix_count(db, query) < CAP_STARTS:
+            self._take_hits(db, found, limit, 2, *self._lc_range(query, scope), skip, py_spans)
+        elif can_fts:
+            self._fts_prefix_pass(db, query, (2, 3), found, limit, rank, classes, spans, py_spans, skip)
+            return
+        else:
+            self._take_hits(db, found, limit, 2, *self._starts_scan(query, scope, rank, asked), skip, py_spans)
+        if len(found) < limit:
+            sql, *params = self._through_words(query, "instr(m.lc, ?) > 0", [" " + query], rank, classes, spans)
+            self._take_hits(db, found, limit, 3, sql, params, skip, py_spans)
+
+    def _substring(
+        self,
+        db: sqlite3.Connection,
+        query: str,
+        rank: str | None,
+        classes: Sequence[str] | None,
+        spans: Sequence[tuple[int, int]] | None,
+    ) -> tuple:
         """Names that contain ``query``, through the trigram index of the vocabulary (the words that contain
         its longest word) and the word index (the names with those words), checked on the whole text.
         Without a word of three letters or more, or without the index, there is nothing to narrow
@@ -665,12 +825,16 @@ class _View:
         found = [w for (w,) in db.execute(f"SELECT w FROM fw{t} WHERE id IN (SELECT rowid FROM fg{t} WHERE fg{t} MATCH ? LIMIT {SUBSTRING_WORDS})", (_phrases([max(words, key=len)]),))]
         if not found:
             return (None,)
-        return f"{_word_hits(t)} WHERE ft{t} MATCH ? AND m.taxonomy = ? AND instr(m.lc, ?) > 0 {scope[0]} ORDER BY f.rowid", _phrases(found), t, query, *scope[1]
+        sql, params = self._fts_sql(_phrases(found), "instr(m.lc, ?) > 0", [query], rank, classes, spans)
+        return sql, *params
 
     def _similar_words(self, db: sqlite3.Connection, word: str) -> list[str]:
         """The vocabulary words closest to ``word`` (itself first when it exists).  Candidates are
         the words sharing many trigrams, and those containing its left or right half whole
         (a single typo spoils at most one half); they are re-ranked by similarity."""
+        cache = self._words
+        if (cached := cache.get(word)) is not None:
+            return cached
         n = len(word)
         exact = db.execute(f"SELECT w FROM fw{self.id} WHERE w = ?", (word,)).fetchone()
         grams = sorted({word[i : i + 3] for i in range(n - 2)})
@@ -690,18 +854,49 @@ class _View:
             for chunk in batched(_edits(word), CHUNK):
                 candidates.update(w for (w,) in db.execute(f"SELECT w FROM fw{t} WHERE w IN ({','.join('?' * len(chunk))})", chunk))
         candidates.discard(word)
-        scored = sorted(((difflib.SequenceMatcher(None, word, w).ratio(), w) for w in candidates), reverse=True)
-        close = [w for score, w in scored if score >= FUZZY_WORD_CUTOFF]
-        return ([word] if exact else []) + close[: 4 if exact else 5]  # a typo's correction needs room next to the exact word
+        sm = difflib.SequenceMatcher(None, word, "")
+        scored = sorted(((r, w) for w in candidates if (r := _similar_ratio(sm, n, w, FUZZY_WORD_CUTOFF)) >= FUZZY_WORD_CUTOFF), reverse=True)
+        result = ([word] if exact else []) + [w for _, w in scored[: 4 if exact else 5]]  # a typo's correction needs room next to the exact word
+        if len(cache) >= CACHED_WORDS:
+            self._words = cache = {}
+        cache[word] = result
+        return result
 
-    def _fuzzy(self, db: sqlite3.Connection, text: str, scope: tuple[str, list], limit: int) -> list[Hit]:
-        return [hit for _, hit in self._fuzzy_scored(db, text, scope, limit)]
+    def _fuzzy_candidates_sql(
+        self,
+        expression: str,
+        text_len: int,
+        rank: str | None,
+        classes: Sequence[str] | None,
+        spans: Sequence[tuple[int, int]] | None,
+    ) -> tuple[str, list[Any]]:
+        t = self.id
+        if spans and sum(hi - lo + 1 for lo, hi in spans) <= BLOOM_NODES:
+            name_scope, _ = self._search_scope(rank, classes, None)
+            in_clause, in_params = _bloom_in(t, spans)
+            sql = (
+                "SELECT n.id, n.parent, n.rank, o.name, n.attrs, h.name, h.class, h.lc, n.lft FROM ("
+                f"SELECT m.node, m.name, m.class, m.lc FROM (SELECT rowid FROM ft{t} WHERE ft{t} MATCH ?) f "
+                f"JOIN name m ON m.id = f.rowid WHERE 1 {name_scope[0]} AND {in_clause} "
+                f"ORDER BY abs(length(m.lc) - ?)) h CROSS JOIN node n ON n.taxonomy = ? AND n.id = h.node {_OWN}"
+            )
+            return sql, [expression, *name_scope[1], *in_params, text_len, t]
+        sql_spans = spans if spans is None or len(spans) <= MAX_SQL_SPANS else None
+        scope, _ = self._search_scope(rank, classes, sql_spans)
+        sql = (
+            "SELECT n.id, n.parent, n.rank, o.name, n.attrs, m.name, m.class, m.lc, n.lft "
+            f"FROM (SELECT rowid FROM ft{t} WHERE ft{t} MATCH ?) f JOIN name m ON m.id = f.rowid "
+            f"JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node {_OWN} WHERE 1 {scope[0]} ORDER BY abs(length(m.lc) - ?)"
+        )
+        return sql, [expression, *scope[1], text_len]
 
     def _fuzzy_scored(
         self,
         db: sqlite3.Connection,
         text: str,
-        scope: tuple[str, list],
+        rank: str | None,
+        classes: Sequence[str] | None,
+        spans: Sequence[tuple[int, int]] | None,
         limit: int,
         skip: Callable[[str, str], bool] | None = None,
         py_spans: Sequence[tuple[int, int]] | None = None,
@@ -712,15 +907,11 @@ class _View:
         groups = [(self._similar_words(db, w) if len(w) >= 3 and i < FUZZY_QUERY_WORDS else []) or [w] for i, w in enumerate(words)]
         if not groups:
             return []
-        t, rows = self.id, []
+        rows: list[tuple] = []
         for joiner in (" AND ", " OR "):  # all words first; if that finds nothing, any of them
             expression = joiner.join(f"({_phrases(group)})" for group in groups)
-            sql = (
-                "SELECT n.id, n.parent, n.rank, o.name, n.attrs, m.name, m.class, m.lc, n.lft "
-                f"FROM (SELECT rowid FROM ft{t} WHERE ft{t} MATCH ?) f JOIN name m ON m.id = f.rowid "
-                f"JOIN node n ON n.taxonomy = m.taxonomy AND n.id = m.node {_OWN} WHERE 1 {scope[0]} ORDER BY abs(length(m.lc) - ?)"
-            )
-            cursor = db.execute(sql, [expression, *scope[1], len(text)])
+            sql, params = self._fuzzy_candidates_sql(expression, len(text), rank, classes, spans)
+            cursor = db.execute(sql, params)
             try:
                 rows = []
                 for r in cursor:
@@ -736,13 +927,17 @@ class _View:
             if rows or len(groups) == 1:
                 break
         ordered = " ".join(sorted(words))
+        sm_raw = difflib.SequenceMatcher(None, text, "")
+        sm_ord = difflib.SequenceMatcher(None, ordered, "")
+        n_raw, n_ord = len(text), len(ordered)
         scored: dict[str, tuple[float, Hit]] = {}
         for row in rows:
             cls = self._class_name[row[6]]
             lc = row[7]
+            best_so_far = scored.get(row[0], (FUZZY_CUTOFF, None))[0]
             score = max(  # the same words in another order count as well
-                difflib.SequenceMatcher(None, text, lc).ratio(),
-                difflib.SequenceMatcher(None, ordered, " ".join(sorted(re.findall(r"[^\W_]+", lc)))).ratio(),
+                _similar_ratio(sm_raw, n_raw, lc, best_so_far),
+                _similar_ratio(sm_ord, n_ord, " ".join(sorted(re.findall(r"[^\W_]+", lc))), best_so_far),
             )
             if score >= FUZZY_CUTOFF and score > scored.get(row[0], (0, None))[0]:
                 scored[row[0]] = (score, Hit(self._rec(row), row[5], cls))

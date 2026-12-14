@@ -121,11 +121,22 @@ def test_ancestors_children_names(stores, reference) -> None:
 QUERIES = ["three", "t", "ur", "tres", "x", "", " ", "t ", "e. coli", "e coli k", "escherichia coli", "escherichia ", "escherichia-coli", "mueller", "müller", "muller s", "mayo", "de mayo", "cinco de", "four", "f", "o s", "coli k 12", "k-12", "m", "\U0010ffff", "migula", "castellani", "escherichia coli m", "e. coli m", "1234", "91234", "strain 1234", "12345 four"]  # (an authority's word inside; digits only)
 
 
-@pytest.mark.parametrize("cap", [(3000, 20_000), (0, 0), (3000, 0)])  # (0, 0): every prefix is one of very many names, every rank and class one of many; the plans must agree with the reference whatever the size
+@pytest.mark.parametrize(
+    "cap",
+    [
+        (3000, 20_000, 1500, 60_000),
+        (3000, 20_000, 0, 60_000),  # TINY = 0: 3-letter words use FTS even in tiny scopes while <3-letter/authority queries use _small
+        (1, 0, 0, 60_000),  # CAP_STARTS = 1: exercises Tier-1 _lc_range followed by _fts_prefix_pass((2, 3)) and _bloom_in on 1 and >=2 spans
+        (0, 0, 0, 0),  # every prefix >= CAP_STARTS, _small off, BLOOM_NODES off
+        (3000, 0, 0, 60_000),
+    ],
+)
 @pytest.mark.parametrize("match", ["exact", "prefix", "substring"])  # fuzzy has no reference
 def test_search_agrees_with_the_reference(stores, reference, match, cap, monkeypatch) -> None:
     monkeypatch.setattr("omnitax.sqlite.CAP_STARTS", cap[0])
     monkeypatch.setattr("omnitax.sqlite.SMALL", cap[1])
+    monkeypatch.setattr("omnitax.sqlite.TINY", cap[2])
+    monkeypatch.setattr("omnitax.sqlite.BLOOM_NODES", cap[3])
     for text in QUERIES:
         for rank, classes in ((None, None), ("species", None), (None, ["name"]), ("strain", ["equivalent name", "authority"]), (None, ["synonym", "unique name"]), (None, ["authority"]), ("species", ["authority", "synonym"])):
             for limit in (1, 10):

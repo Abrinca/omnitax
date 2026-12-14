@@ -51,6 +51,7 @@ def _bind(family: int, address: Any) -> socket.socket:
             os.chmod(address, SOCKET_MODE)
         else:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             sock.bind(address)
     except BaseException:
         sock.close()

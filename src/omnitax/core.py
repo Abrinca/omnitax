@@ -8,6 +8,7 @@ Taxonomies are read-only: ``subset``, ``prune``, ``apply`` and
 
 from __future__ import annotations
 
+import ast
 import gzip
 import math
 import os
@@ -73,6 +74,23 @@ class Linked(NamedTuple):
     source: str
     kind: str = GENOME
     attrs: Mapping[str, object] | None = None
+
+
+def _call_within(call: Callable[[], Any]) -> Any:
+    """Run ``call``, turning a store's ``no node '...' to search within`` ``ValueError`` into ``KeyError`` without an extra ``nodes()`` round-trip."""
+    try:
+        return call()
+    except ValueError as error:
+        msg = str(error)
+        marker, suffix = "no node ", " to search within"
+        if marker in msg and msg.endswith(suffix):
+            try:
+                bad = ast.literal_eval(msg[msg.index(marker) + len(marker) : -len(suffix)])
+            except (ValueError, SyntaxError):
+                raise error from None
+            if isinstance(bad, str):
+                raise KeyError(bad) from None
+        raise
 
 
 def _id(node: Id) -> str:
@@ -390,7 +408,7 @@ class Taxonomy:
 
         return diff(self, new)
 
-    def _within_ids(self, within: Ids | None) -> list[str] | None:
+    def _raw_within(self, within: Ids | None) -> list[str] | None:
         if within is None:
             return None
         items = [within] if isinstance(within, str | int | Taxon) else list(within)
@@ -401,7 +419,12 @@ class Taxonomy:
             if isinstance(x, Taxon) and x.taxonomy is not self:
                 raise ValueError(f"{x!r} belongs to {x.taxonomy!r}, not {self!r}")
             keys.append(_id(x))
-        unique = list(dict.fromkeys(keys))
+        return list(dict.fromkeys(keys))
+
+    def _within_ids(self, within: Ids | None) -> list[str] | None:
+        unique = self._raw_within(within)
+        if unique is None:
+            return None
         non_empty = [k for k in unique if k]
         found = self.store.nodes(non_empty) if non_empty else {}
         if bad := [k for k in unique if k not in found]:
@@ -450,19 +473,21 @@ class Taxonomy:
         for what, given, known in (("rank", [rank] if rank is not None else [], self.ranks), ("name class", classes or [], self.name_classes)):
             if bad := [g for g in given if g not in known]:
                 raise ValueError(f"no {what} {', '.join(map(repr, bad))} in {self!r} (there are: {', '.join(known)})")
-        hits = self.store.search(text, rank, match, limit, classes, self._within_ids(within))
+        scope = self._raw_within(within)
+        hits = _call_within(lambda: self.store.search(text, rank, match, limit, classes, scope))
         return [Match(self._taxon(h.rec), h.name, h.name_class) for h in hits] if details else [self._taxon(h.rec) for h in hits]
 
     def _lookup_scoped(self, names: Iterable[str], scope: Sequence[str] | None) -> dict[str, list[Taxon]]:
         names = list(dict.fromkeys(names))
-        return {name: [self._taxon(h.rec) for h in hits] for name, hits in self.store.by_name(names, scope).items()}
+        found = _call_within(lambda: self.store.by_name(names, scope))
+        return {name: [self._taxon(h.rec) for h in hits] for name, hits in found.items()}
 
     def lookup(self, names: Iterable[str], *, within: Ids | None = None) -> dict[str, list[Taxon]]:
         """The nodes each name names exactly (as ``search(match="exact")``: any class, case and the like do not matter),
         best first, for many names in one batch; ``within`` (an id, taxon or iterable of them; ``KeyError`` when unknown)
         keeps the nodes at or below them; a name that names nothing is left out, one that names several nodes
         (homonyms: ``Morus``) has them all."""
-        return self._lookup_scoped(names, self._within_ids(within))
+        return self._lookup_scoped(names, self._raw_within(within))
 
     def of_rank(self, rank: str) -> Iterator[Taxon]:
         """Every node of ``rank``, streamed."""
